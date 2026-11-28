@@ -160,23 +160,23 @@ html[data-theme^="molacode"] {
   --molacode-question-line: rgba(243, 195, 99, 0.45);
   --molacode-accent-border: rgba(184, 230, 59, 0.42);
   --molacode-hover-subtle: rgba(255, 255, 255, 0.06);
-  /* 顶部浮层提示、同步状态胶囊与断线重连横幅的语义 Token（禁止直接把亮绿 --success 当底配白字）。 */
-  --molacode-toast-bg: rgba(34, 38, 34, 0.97);
-  --molacode-toast-text: #eef3ec;
-  --molacode-toast-border: rgba(255, 255, 255, 0.14);
-  --molacode-toast-accent: var(--accent);
-  --molacode-toast-dot-glow: rgba(184, 230, 59, 0.55);
-  --molacode-toast-shadow: 0 12px 32px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 255, 255, 0.06);
-  --molacode-toast-warn-bg: rgba(40, 29, 14, 0.97);
-  --molacode-toast-warn-text: #fde68a;
-  --molacode-toast-warn-border: rgba(245, 158, 11, 0.42);
-  --molacode-toast-warn-accent: #f59e0b;
-  --molacode-toast-warn-dot-glow: rgba(245, 158, 11, 0.65);
+  /* 顶部浮层提示、同步状态胶囊与断线重连微胶囊采用反相表面（暗色用柔和浅鼠尾草白、亮色用深森林绿），确保浮在气泡上方时一眼分离且无硬边条。 */
+  --molacode-toast-bg: rgba(232, 239, 229, 0.96);
+  --molacode-toast-text: #15241b;
+  --molacode-toast-border: rgba(255, 255, 255, 0.35);
+  --molacode-toast-accent: #1d563b;
+  --molacode-toast-dot-glow: rgba(29, 86, 59, 0.32);
+  --molacode-toast-shadow: 0 8px 24px rgba(0, 0, 0, 0.45), 0 1px 3px rgba(0, 0, 0, 0.28);
+  --molacode-toast-warn-bg: rgba(243, 222, 168, 0.97);
+  --molacode-toast-warn-text: #3b2305;
+  --molacode-toast-warn-border: rgba(243, 222, 168, 0.55);
+  --molacode-toast-warn-accent: #b86b08;
+  --molacode-toast-warn-dot-glow: rgba(184, 107, 8, 0.38);
   --molacode-toast-warn-shadow: var(--molacode-toast-shadow);
-  --molacode-reconnect-bg: #2b1f0d;
-  --molacode-reconnect-text: #fde68a;
-  --molacode-reconnect-border: rgba(245, 158, 11, 0.5);
-  --molacode-reconnect-shadow: 0 8px 20px rgba(0, 0, 0, 0.48);
+  --molacode-reconnect-bg: rgba(243, 222, 168, 0.97);
+  --molacode-reconnect-text: #3b2305;
+  --molacode-reconnect-border: rgba(243, 222, 168, 0.55);
+  --molacode-reconnect-shadow: 0 4px 16px rgba(0, 0, 0, 0.38);
 }
 
 /* 默认隐藏非 MolaCode 主题下的新品牌元素。 */

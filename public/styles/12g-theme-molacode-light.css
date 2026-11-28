@@ -106,23 +106,23 @@ html[data-theme="molacode-light"] {
   --molacode-question-line: rgba(180, 114, 16, 0.32);
   --molacode-accent-border: rgba(23, 75, 48, 0.34);
   --molacode-hover-subtle: rgba(24, 44, 32, 0.06);
-  /* 亮色浮层提示：常规深墨高对比胶囊，慢同步警告态暖琥珀宣纸。 */
-  --molacode-toast-bg: rgba(20, 38, 28, 0.96);
-  --molacode-toast-text: #f3f7f2;
-  --molacode-toast-border: rgba(149, 204, 56, 0.38);
-  --molacode-toast-accent: #95cc38;
-  --molacode-toast-dot-glow: rgba(149, 204, 56, 0.55);
-  --molacode-toast-shadow: 0 12px 28px rgba(15, 28, 20, 0.22);
-  --molacode-toast-warn-bg: rgba(255, 251, 235, 0.98);
-  --molacode-toast-warn-text: #78350f;
-  --molacode-toast-warn-border: rgba(217, 119, 6, 0.42);
-  --molacode-toast-warn-accent: #d97706;
-  --molacode-toast-warn-dot-glow: rgba(217, 119, 6, 0.45);
-  --molacode-toast-warn-shadow: 0 10px 26px rgba(120, 53, 15, 0.14);
-  --molacode-reconnect-bg: #fef3c7;
-  --molacode-reconnect-text: #92400e;
-  --molacode-reconnect-border: rgba(217, 119, 6, 0.45);
-  --molacode-reconnect-shadow: 0 6px 18px rgba(120, 53, 15, 0.14);
+  /* 亮色浮层提示采用反相深森林胶囊，与下方纯白/薄荷气泡清晰分层；警告与重连态使用深暖琥珀胶囊。 */
+  --molacode-toast-bg: rgba(27, 43, 34, 0.96);
+  --molacode-toast-text: #f1f5f0;
+  --molacode-toast-border: rgba(255, 255, 255, 0.08);
+  --molacode-toast-accent: #b8e63b;
+  --molacode-toast-dot-glow: rgba(184, 230, 59, 0.48);
+  --molacode-toast-shadow: 0 8px 24px rgba(17, 34, 24, 0.22), 0 1px 3px rgba(17, 34, 24, 0.12);
+  --molacode-toast-warn-bg: rgba(59, 40, 13, 0.96);
+  --molacode-toast-warn-text: #fce7b2;
+  --molacode-toast-warn-border: rgba(232, 176, 56, 0.26);
+  --molacode-toast-warn-accent: #e8b038;
+  --molacode-toast-warn-dot-glow: rgba(232, 176, 56, 0.45);
+  --molacode-toast-warn-shadow: 0 8px 22px rgba(45, 28, 8, 0.22);
+  --molacode-reconnect-bg: rgba(59, 40, 13, 0.96);
+  --molacode-reconnect-text: #fce7b2;
+  --molacode-reconnect-border: rgba(232, 176, 56, 0.28);
+  --molacode-reconnect-shadow: 0 4px 14px rgba(45, 28, 8, 0.2);
 }
 
 /* 亮色品牌鲜绿斜杠与登录页 */

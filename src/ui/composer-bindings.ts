@@ -202,7 +202,7 @@ export function bindComposerUi(options: ComposerBindingsOptions) {
   options.msgInput.addEventListener('input', () => {
     if (options.isMobileInputMode()) options.mobileEnterDebug.logInput(options.msgInput.value);
     options.autoResize();
-    options.quickMessagesController.render();
+    options.quickMessagesController.updateSaveButton();
     options.hideCmdMenu();
   });
 

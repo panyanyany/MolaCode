@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 
 import { normalizeQuickMessagesConfig } from '../../srv/quick-messages';
+import { setupSettingsHandlers } from '../../srv/settings-handlers';
+import { createQuickMessagesController } from '../../src/ui/quick-messages';
+import { QUICK_MESSAGE_SAVE_VERSION } from '../../src/shared/quick-message-protocol';
 import {
   importQuickMessageConfig,
   normalizeQuickMessageConfig,
@@ -81,4 +84,178 @@ test('quick message import preserves existing items when limit is reached', () =
   assert.equal(result.addedItems, 0);
   assert.equal(result.limitedItems, 1);
   assert.deepEqual(result.config.items.map((item) => item.text), ['已有消息']);
+});
+
+test('quick message import and server save preserve a new group beyond the former 24-item cap', () => {
+  // 模拟已有 23 条、一次导入 10 条的情况，走完浏览器序列化及服务端规范化。
+  const existing = Array.from({ length: 23 }, (_, index) => `已有消息 ${index + 1}`);
+  const texts = Array.from({ length: 10 }, (_, index) => `新消息 ${index + 1}`);
+  const result = importQuickMessageConfig(normalizeQuickMessageConfig(existing), {
+    groups: [{ id: 'new-group', name: '测试分组' }],
+    items: texts.map((text, index) => ({ text, groupId: 'new-group', order: index + 1 })),
+  });
+
+  assert.equal(result.addedItems, 10);
+  assert.equal(result.limitedItems, 0);
+  const saved = normalizeQuickMessagesConfig(serializeQuickMessageConfig(result.config));
+  assert.deepEqual(saved.items.map((item) => item.text), [...existing, ...texts]);
+  assert.deepEqual(saved.items.slice(23).map((item) => item.groupId), Array(10).fill(saved.groups[0].id));
+});
+
+const nearlyFullMessages = Array.from({ length: 254 }, (_, index) => `已有消息 ${index + 1}`);
+
+test('批量导入填满剩余名额并统计超限条数', () => {
+  const result = importQuickMessageConfig(normalizeQuickMessageConfig(nearlyFullMessages), ['新消息', '超限消息']);
+
+  assert.equal(result.addedItems, 1);
+  assert.equal(result.limitedItems, 1);
+  assert.deepEqual(result.config.items.map((item) => item.text), [...nearlyFullMessages, '新消息']);
+});
+
+function createControllerHarness(
+  context: TestContext,
+  overrides: Partial<Parameters<typeof createQuickMessagesController>[0]> = {},
+) {
+  const writes = context.mock.fn();
+  const send = context.mock.fn();
+  const notifications: string[] = [];
+  const previousStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: { getItem: () => null, setItem: writes },
+  });
+  context.after(() => {
+    if (previousStorage) Object.defineProperty(globalThis, 'localStorage', previousStorage);
+    else Reflect.deleteProperty(globalThis, 'localStorage');
+  });
+
+  const controller = createQuickMessagesController({
+    storageKey: 'quick-messages-test',
+    limit: 255,
+    getAuthToken: () => null,
+    send,
+    showToast: (message) => notifications.push(message),
+    panel: null, list: null, toggle: null, saveButton: null, groupTabs: null,
+    addGroupButton: null, exportButton: null, importButton: null, importInput: null,
+    input: { value: '' } as HTMLTextAreaElement,
+    autoResize: context.mock.fn(),
+    sendMessage: context.mock.fn(),
+    ...overrides,
+  });
+  return { controller, writes, send, notifications };
+}
+
+test('手动保存达到 255 条后提示并保留已有消息，仍可置顶已有消息', (context) => {
+  const full = normalizeQuickMessageConfig([...nearlyFullMessages, '第 255 条']);
+  const { controller, writes, notifications } = createControllerHarness(context);
+  controller.applyFromServer(full);
+  writes.mock.resetCalls();
+
+  assert.equal(controller.save('超限消息', { source: 'history' }), false);
+  assert.match(notifications.at(-1) ?? '', /255 条上限/);
+  assert.equal(writes.mock.callCount(), 0);
+  assert.equal(controller.has('第 255 条'), true);
+  assert.equal(controller.has('超限消息'), false);
+  assert.equal(controller.save('第 255 条'), true);
+});
+
+test('服务端接受 255 条并拒绝第 256 条，发送错误提示且保留已保存配置', (context) => {
+  const send = context.mock.fn();
+  const write = context.mock.fn();
+  const sender = {};
+  const handlers = setupSettingsHandlers({
+    quickMessagesConfigPath: 'quick-messages.json',
+    writeCachedJsonConfig: write,
+    wsSend: send,
+  });
+
+  const full = normalizeQuickMessageConfig([...nearlyFullMessages, '第 255 条']);
+  handlers.handleSaveQuickMessages(sender, { ...full, saveVersion: QUICK_MESSAGE_SAVE_VERSION });
+  assert.equal(write.mock.callCount(), 1);
+  assert.equal(send.mock.calls[0].arguments[1].items.length, 255);
+
+  handlers.handleSaveQuickMessages(sender, { ...full, items: [...full.items, { text: '第 256 条' }] });
+  assert.equal(write.mock.callCount(), 1);
+  const [recipient, notice] = send.mock.calls[1].arguments;
+  assert.equal(recipient, sender);
+  assert.equal(notice.type, 'quick_messages_save_error');
+  assert.match(notice.message, /255 条/);
+});
+
+test('旧客户端提交截断快照时保护已保存消息，新客户端可正常删除消息', (context) => {
+  const sender = {};
+  const current = normalizeQuickMessagesConfig(nearlyFullMessages.slice(0, 33));
+  const write = context.mock.fn();
+  const send = context.mock.fn();
+  const notifyUpgrade = context.mock.fn();
+  const handlers = setupSettingsHandlers({
+    quickMessagesConfigPath: 'quick-messages.json',
+    readCachedJsonConfig: () => current,
+    writeCachedJsonConfig: write,
+    wsSend: send,
+    notifyQuickMessagesClientUpgrade: notifyUpgrade,
+  });
+  const truncated = { ...current, items: current.items.slice(0, 24) };
+
+  handlers.handleSaveQuickMessages(sender, truncated);
+  assert.equal(write.mock.callCount(), 0);
+  assert.deepEqual(notifyUpgrade.mock.calls[0].arguments, [sender]);
+  assert.match(send.mock.calls[0].arguments[1].message, /刷新页面/);
+
+  handlers.handleSaveQuickMessages(sender, { ...truncated, saveVersion: QUICK_MESSAGE_SAVE_VERSION });
+  assert.deepEqual(write.mock.calls[0].arguments[1], truncated);
+});
+
+test('本地存储配额错误后仍接受服务端配置并发送保存请求', (context) => {
+  const { controller, writes, send } = createControllerHarness(context, { getAuthToken: () => 'test-token' });
+  context.mock.method(console, 'warn', () => {});
+  writes.mock.mockImplementation(() => {
+    throw new DOMException('quota exceeded', 'QuotaExceededError');
+  });
+
+  controller.applyFromServer(normalizeQuickMessageConfig(['已有消息']));
+  assert.equal(controller.save('新消息'), true);
+  assert.deepEqual(send.mock.calls[0].arguments[0].items.map((item: { text: string }) => item.text), ['新消息', '已有消息']);
+});
+
+test('通过文件输入部分导入时提示超限条数，并发送完整配置', async (context) => {
+  const importInput = Object.assign(new EventTarget(), {
+    files: [{ text: async () => JSON.stringify({
+      groups: [],
+      items: [{ text: '后导入', order: 2 }, { text: '先导入', order: 1 }],
+    }) }],
+    value: 'fixture.json',
+  });
+  const { controller, send, notifications } = createControllerHarness(context, {
+    getAuthToken: () => 'test-token',
+    importInput: importInput as unknown as HTMLInputElement,
+  });
+  controller.applyFromServer(normalizeQuickMessageConfig(nearlyFullMessages));
+
+  importInput.dispatchEvent(new Event('change'));
+  await new Promise<void>((resolve) => setImmediate(resolve));
+
+  assert.match(notifications.at(-1) ?? '', /255 条上限.*超限未导入 1 条/);
+  const payload = send.mock.calls[0].arguments[0];
+  assert.equal(payload.saveVersion, QUICK_MESSAGE_SAVE_VERSION);
+  assert.deepEqual(payload.items.map((item: { text: string }) => item.text), [...nearlyFullMessages, '先导入']);
+});
+
+test('输入更新及关闭面板渲染只更新按钮，跳过列表和分组', (context) => {
+  const input = { value: '输入内容' } as HTMLTextAreaElement;
+  const saveButton = { disabled: true } as HTMLButtonElement;
+  const panel = { hidden: false } as HTMLElement;
+  const toggle = { setAttribute: context.mock.fn() } as unknown as HTMLElement;
+  const list = { innerHTML: '原列表' } as HTMLElement;
+  const groupTabs = { innerHTML: '原分组' } as HTMLElement;
+  const { controller } = createControllerHarness(context, { input, saveButton, panel, toggle, list, groupTabs });
+
+  controller.render();
+  assert.equal(panel.hidden, true);
+  assert.equal(saveButton.disabled, false);
+  input.value = '';
+  controller.updateSaveButton();
+  assert.equal(saveButton.disabled, true);
+  assert.equal(list.innerHTML, '原列表');
+  assert.equal(groupTabs.innerHTML, '原分组');
 });

@@ -1,3 +1,5 @@
+import { QUICK_MESSAGE_LIMIT } from '../shared/quick-message-protocol';
+
 export type QuickMessageGroup = {
   id: string;
   name: string;
@@ -53,7 +55,7 @@ function asOrder(value: unknown, fallback: number): number {
   return Number.isFinite(next) ? next : fallback;
 }
 
-export function normalizeQuickMessageConfig(input: any, limit = 24): QuickMessageConfig {
+export function normalizeQuickMessageConfig(input: any, limit = QUICK_MESSAGE_LIMIT): QuickMessageConfig {
   const rawGroups = Array.isArray(input?.groups) ? input.groups : [];
   const groups: QuickMessageGroup[] = [];
   const groupIds = new Set<string>();
@@ -94,7 +96,7 @@ export function normalizeQuickMessageConfig(input: any, limit = 24): QuickMessag
   return { groups, items: items.slice(0, limit) };
 }
 
-export function serializeQuickMessageConfig(config: QuickMessageConfig, limit = 24): QuickMessageConfig {
+export function serializeQuickMessageConfig(config: QuickMessageConfig, limit = QUICK_MESSAGE_LIMIT): QuickMessageConfig {
   return normalizeQuickMessageConfig(config, limit);
 }
 
@@ -159,9 +161,9 @@ function validateImportConfig(input: any): QuickMessageConfig {
 export function importQuickMessageConfig(
   current: QuickMessageConfig,
   input: unknown,
-  limit = 24,
+  limit = QUICK_MESSAGE_LIMIT,
 ): QuickMessageImportResult {
-  // 按分组名称合并，保留本地已有消息；新增项按文件顺序加入并重新生成本地 ID。
+  // 按分组名称合并并保留已有消息，新增项沿用导入配置规范化后的顺序。
   const imported = validateImportConfig(input);
   const next = normalizeQuickMessageConfig(current, limit);
   const groupsByName = new Map(next.groups.map((group) => [group.name, group]));

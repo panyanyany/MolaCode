@@ -357,6 +357,9 @@ const settingsApi = setupSettingsHandlers({
   sendNotification,
   writeCachedJsonConfig,
   quickMessagesConfigPath: QUICK_MESSAGES_CONFIG_PATH,
+  notifyQuickMessagesClientUpgrade: (ws: any) => {
+    wsSend(ws, { type: 'asset_version_changed', name: 'app.next.js', version: getPublicAssetVersion('app.next.js') });
+  },
   debugSettingsConfigPath: DEBUG_SETTINGS_CONFIG_PATH,
   modelConfigPath: MODEL_CONFIG_PATH,
   projectsConfigPath: PROJECTS_CONFIG_PATH,

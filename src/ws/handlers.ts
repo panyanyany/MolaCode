@@ -1986,6 +1986,7 @@ const SERVER_MESSAGE_HANDLERS: Record<string, (msg: any) => void | SnapshotAppli
   steer_result: handleSteerResultMessage,
   notify_config: (msg) => { emitWsEvent('notify_config', msg.config); },
   quick_messages_config: (msg) => { emitWsEvent('quick_messages_config', { groups: msg.groups || [], items: msg.items || [] }); },
+  quick_messages_save_error: (msg) => { showToast(msg.message); },
   debug_settings_config: (msg) => { emitWsEvent('debug_settings_config', msg.settings || {}); },
   notify_test_result: (msg) => { emitWsEvent('notify_test_result', msg); },
   tunnel_status: (msg) => { emitWsEvent('tunnel_status', msg); },

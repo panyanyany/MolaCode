@@ -18,6 +18,7 @@ import { generateUUID, deepClone, formatFileSize, escapeHtml, normalizeSafeHref,
 import { AGENT_LABELS, canSteerAgent, CUSTOM_MODEL_OPTION_VALUE, DEFAULT_AGENT } from './constants';
 import type { AgySessionOptionsMessage } from './shared/agy-session-options';
 import { listOpencodeModelRefs } from './shared/opencode-directory';
+import { QUICK_MESSAGE_LIMIT } from './shared/quick-message-protocol';
 import { emitWsEvent, clearWsEvent, onWsEvent } from './ws/events';
 import {
   applyDebugSettings,
@@ -156,7 +157,6 @@ const INPUT_MAX_HEIGHT_FALLBACK = 200;
 const RECONNECT_MAX_ATTEMPTS = 8;
 const REMEMBERED_PASSWORD_STORAGE_KEY = 'webcoding-remembered-password';
 const QUICK_MESSAGE_STORAGE_KEY = 'webcoding-quick-messages';
-const QUICK_MESSAGE_LIMIT = 24;
 
 const MODE_PICKER_OPTIONS = [
   { value: 'yolo', label: 'YOLO', desc: '跳过所有权限检查' },
@@ -560,7 +560,7 @@ const voiceInputController = createVoiceInputController({
   input: msgInput,
   button: voiceInputBtn,
   autoResize: () => autoResize(),
-  onInputUpdated: () => quickMessagesController.render(),
+  onInputUpdated: () => quickMessagesController.updateSaveButton(),
   showToast: (message) => showToast(message),
 });
 const workspaceUiController = createWorkspaceUiController({
@@ -1072,7 +1072,7 @@ function sendMessage() {
       sendRuntimeSteeringMessage(sessionState.currentSessionId, text, { nextLocalId, appendUserMessage, send });
       msgInput.value = '';
       autoResize();
-      quickMessagesController.render();
+      quickMessagesController.updateSaveButton();
     }
     return;
   }
@@ -1145,7 +1145,7 @@ function sendMessage() {
   composeState.pendingAttachments = [];
   renderPendingAttachments();
   autoResize();
-  quickMessagesController.render();
+  quickMessagesController.updateSaveButton();
   if (!composeState.isGenerating) startGenerating('user_send');
 }
 

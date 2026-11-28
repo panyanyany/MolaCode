@@ -4,6 +4,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { QUICK_MESSAGE_LIMIT, normalizeQuickMessagesConfig } from './quick-messages';
+import { QUICK_MESSAGE_SAVE_VERSION } from '../src/shared/quick-message-protocol';
+
+const LEGACY_QUICK_MESSAGE_LIMIT = 24;
 
 const DEFAULT_DEBUG_SETTINGS = {
   sessionReply: true,
@@ -35,6 +38,7 @@ export function setupSettingsHandlers(deps) {
     sendNotification,
     writeCachedJsonConfig,
     quickMessagesConfigPath,
+    notifyQuickMessagesClientUpgrade,
     debugSettingsConfigPath,
     modelConfigPath,
     projectsConfigPath,
@@ -57,12 +61,6 @@ export function setupSettingsHandlers(deps) {
     const defaults = { groups: [], items: [] };
     writeCachedJsonConfig(quickMessagesConfigPath, defaults);
     return defaults;
-  }
-
-  function saveQuickMessages(payload) {
-    const next = normalizeQuickMessagesConfig(payload, QUICK_MESSAGE_LIMIT);
-    writeCachedJsonConfig(quickMessagesConfigPath, next);
-    return next;
   }
 
   function validateFeishuWebhook(rawUrl) {
@@ -146,7 +144,23 @@ export function setupSettingsHandlers(deps) {
   }
 
   function handleSaveQuickMessages(ws, payload) {
-    const next = saveQuickMessages(payload || {});
+    // 多保留一条用于判断溢出，避免将截断后的配置写回并广播。
+    const next = normalizeQuickMessagesConfig(payload || {}, QUICK_MESSAGE_LIMIT + 1);
+    if (next.items.length > QUICK_MESSAGE_LIMIT) {
+      wsSend(ws, { type: 'quick_messages_save_error', message: `快捷消息最多保存 ${QUICK_MESSAGE_LIMIT} 条，本次保存未生效` });
+      return;
+    }
+    // 旧页面会先截断收到的完整配置，再整份写回，必须在持久化前拦截。
+    if (payload?.saveVersion !== QUICK_MESSAGE_SAVE_VERSION) {
+      const current = readCachedJsonConfig(quickMessagesConfigPath);
+      const legacyWindow = normalizeQuickMessagesConfig(current, LEGACY_QUICK_MESSAGE_LIMIT + 1);
+      if (legacyWindow.items.length > LEGACY_QUICK_MESSAGE_LIMIT) {
+        wsSend(ws, { type: 'quick_messages_save_error', message: '快捷消息配置已扩容，请刷新页面后再保存' });
+        notifyQuickMessagesClientUpgrade?.(ws);
+        return;
+      }
+    }
+    writeCachedJsonConfig(quickMessagesConfigPath, next);
     plog?.('INFO', 'quick_messages_saved', { itemCount: next.items.length, groupCount: next.groups.length });
     const message = { type: 'quick_messages_config', groups: next.groups, items: next.items };
     const clients = typeof getAuthenticatedClients === 'function' ? getAuthenticatedClients() : [ws];

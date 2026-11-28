@@ -1,7 +1,9 @@
 import crypto from 'node:crypto';
+import { QUICK_MESSAGE_LIMIT } from '../src/shared/quick-message-protocol';
+
+export { QUICK_MESSAGE_LIMIT } from '../src/shared/quick-message-protocol';
 
 export const DEFAULT_QUICK_MESSAGE_GROUP_ID = '';
-export const QUICK_MESSAGE_LIMIT = 24;
 
 export function normalizeQuickMessageText(value: any): string {
   return String(value || '').replace(/\r\n/g, '\n').trim();

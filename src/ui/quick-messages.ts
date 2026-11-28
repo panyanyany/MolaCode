@@ -15,6 +15,7 @@ import {
 } from './quick-message-schema';
 import { copyText } from './chat/clipboard';
 import { createToolbarItemActionMenu } from './toolbar-item-actions';
+import { QUICK_MESSAGE_SAVE_VERSION } from '../shared/quick-message-protocol';
 
 type QuickMessagesControllerOptions = {
   storageKey: string;
@@ -97,7 +98,13 @@ export function createQuickMessagesController(options: QuickMessagesControllerOp
   let openItemMenuId: string | null = null;
 
   function persist() {
-    localStorage.setItem(options.storageKey, JSON.stringify(serializeQuickMessageConfig(config, options.limit)));
+    const serialized = JSON.stringify(serializeQuickMessageConfig(config, options.limit));
+    // 浏览器缓存写入失败时，页面仍可使用当前配置并同步服务端。
+    try {
+      localStorage.setItem(options.storageKey, serialized);
+    } catch (error) {
+      console.warn('[quick-messages] local cache write failed', error);
+    }
   }
 
   // 导出当前规范化配置，保留分组、排序和立即发送状态。
@@ -119,7 +126,10 @@ export function createQuickMessagesController(options: QuickMessagesControllerOp
       persist();
       render();
       syncToServer();
-      options.showToast(`快捷消息导入完成：新增 ${result.addedItems} 条，新增 ${result.addedGroups} 个分组，重复跳过 ${result.skippedItems} 条，超限未导入 ${result.limitedItems} 条`);
+      const summary = `快捷消息导入完成：新增 ${result.addedItems} 条，新增 ${result.addedGroups} 个分组，重复跳过 ${result.skippedItems} 条`;
+      options.showToast(result.limitedItems > 0
+        ? `${summary}。已达 ${options.limit} 条上限，超限未导入 ${result.limitedItems} 条`
+        : summary);
     } catch (error) {
       if (error instanceof QuickMessageImportError) {
         options.showToast(`快捷消息导入失败：${error.message}`);
@@ -134,7 +144,7 @@ export function createQuickMessagesController(options: QuickMessagesControllerOp
     if (!options.getAuthToken()) return;
     if (!syncOptions.force && !loadedFromServer) return;
     const next = serializeQuickMessageConfig(config, options.limit);
-    options.send({ type: 'save_quick_messages', groups: next.groups, items: next.items });
+    options.send({ type: 'save_quick_messages', saveVersion: QUICK_MESSAGE_SAVE_VERSION, ...next });
   }
 
   function normalizeState(): void {
@@ -357,12 +367,18 @@ export function createQuickMessagesController(options: QuickMessagesControllerOp
     });
   }
 
+  // 输入变化只影响保存按钮，避免按键触发分组和消息行重建。
+  function updateSaveButton() {
+    if (options.saveButton) options.saveButton.disabled = !normalizeQuickMessageText(options.input.value);
+  }
+
   function render() {
     normalizeState();
     if (!options.panel || !options.list || !options.toggle || !options.saveButton) return;
     options.panel.hidden = !panelOpen;
     options.toggle.setAttribute('aria-expanded', panelOpen ? 'true' : 'false');
-    options.saveButton.disabled = !normalizeQuickMessageText(options.input?.value || '');
+    updateSaveButton();
+    if (!panelOpen) return;
     renderTabs();
     renderList();
   }
@@ -378,6 +394,7 @@ export function createQuickMessagesController(options: QuickMessagesControllerOp
 
   return {
     render,
+    updateSaveButton,
     has(text = '') {
       const normalized = normalizeQuickMessageText(text);
       return !!normalized && config.items.some((item) => item.text === normalized);
@@ -389,6 +406,11 @@ export function createQuickMessagesController(options: QuickMessagesControllerOp
         return false;
       }
       const existing = config.items.find((item) => item.text === normalized);
+      // 达到上限时保留已有消息，仍允许移动或置顶已存在的消息。
+      if (!existing && config.items.length >= options.limit) {
+        options.showToast(`快捷消息已达 ${options.limit} 条上限，请删除一条后再添加`);
+        return false;
+      }
       const targetGroupId = saveOptions.source === 'history'
         ? existing?.groupId || null
         : getActiveGroupIdForItem();
@@ -398,9 +420,10 @@ export function createQuickMessagesController(options: QuickMessagesControllerOp
           ? { ...item, groupId: targetGroupId, order: nextOrder }
           : item);
       } else {
-        config.items = [{ id: createQuickMessageId('qm'), text: normalized, groupId: targetGroupId, order: nextOrder, immediateSend: false }]
-          .concat(config.items)
-          .slice(0, options.limit);
+        config.items = [
+          { id: createQuickMessageId('qm'), text: normalized, groupId: targetGroupId, order: nextOrder, immediateSend: false },
+          ...config.items,
+        ];
       }
       persist();
       render();

@@ -1,28 +1,38 @@
-/* === 融合紧凑 Command Composer === */
+/* === 独立浮动输入台（14px 圆角卡片 + 柔和投影 + 内嵌输入槽） === */
 html[data-theme^="molacode"] .input-area {
-  background: linear-gradient(180deg, rgba(9, 15, 12, 0.4), #090f0c 26%);
-  border-top: 1px solid var(--line);
-  padding: 5px var(--molacode-gutter) max(8px, var(--safe-bottom));
+  position: relative;
+  z-index: 15;
+  width: min(var(--molacode-content-width), calc(100% - var(--molacode-gutter) * 2));
+  margin: 6px auto max(12px, var(--safe-bottom));
+  padding: 10px 12px;
+  background: var(--composer-card-bg);
+  border: 1px solid var(--composer-card-border);
+  border-radius: 14px;
+  box-shadow: var(--composer-card-shadow);
 }
-html[data-theme^="molacode"] :is(.input-toolbar, .input-wrapper, .session-user-input, .attachment-tray, .quick-message-panel) {
-  max-width: min(var(--molacode-content-width), 100%);
+html[data-theme^="molacode"] :is(.input-toolbar, .input-wrapper, .session-user-input, .attachment-tray, .quick-message-panel, .session-debug-panel) {
+  max-width: 100%;
+}
+html[data-theme^="molacode"] .model-picker-panel {
+  width: 100%;
+  max-width: 100%;
 }
 html[data-theme^="molacode"] .input-toolbar {
   --toolbar-icon-size: 28px;
   --toolbar-state-width: 70px;
   --toolbar-provider-width: 82px;
   --toolbar-model-width: 106px;
-  gap: 4px;
-  margin: 0 auto 4px;
+  gap: 5px;
+  margin: 0 auto 8px;
 }
 html[data-theme^="molacode"] .input-toolbar-btn {
-  height: 25px;
-  padding: 0 7px;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  background: rgba(17, 27, 22, 0.85);
-  color: var(--text-secondary);
-  font: 550 11px/1 var(--font-ui);
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: var(--composer-btn-bg);
+  color: var(--composer-btn-color);
+  font: 550 11.5px/1 var(--font-ui);
   box-shadow: none;
 }
 html[data-theme^="molacode"] .input-toolbar-btn svg { width: 13px; height: 13px; }
@@ -30,57 +40,82 @@ html[data-theme^="molacode"] .attach-btn.input-toolbar-btn,
 html[data-theme^="molacode"] .quick-message-toggle.input-toolbar-btn,
 html[data-theme^="molacode"] .command-toggle.input-toolbar-btn,
 html[data-theme^="molacode"] .voice-input-btn.input-toolbar-btn {
-  height: 25px;
+  height: 26px;
 }
 html[data-theme^="molacode"] .input-toolbar-btn:hover:not(:disabled) {
-  border-color: rgba(212, 239, 67, 0.35);
-  background: rgba(212, 239, 67, 0.08);
-  color: var(--text-primary);
+  border-color: var(--line-strong);
+  background: var(--composer-btn-hover-bg);
+  color: var(--composer-btn-hover-color);
 }
 html[data-theme^="molacode"] #model-picker-btn.input-toolbar-btn[aria-expanded="true"],
-html[data-theme^="molacode"] .input-toolbar-btn[aria-expanded="true"] {
+html[data-theme^="molacode"] .input-toolbar-btn[aria-expanded="true"],
+html[data-theme^="molacode"] .input-toolbar-btn[aria-expanded="true"]:hover:not(:disabled) {
   background: var(--accent-light);
   border-color: var(--molacode-accent-border);
   color: var(--accent);
 }
+html[data-theme^="molacode"] .voice-input-btn:is(.recording, [aria-pressed="true"]),
+html[data-theme^="molacode"] .voice-input-btn:is(.recording, [aria-pressed="true"]):hover:not(:disabled) {
+  background: var(--danger-soft);
+  border-color: var(--composer-abort-border);
+  color: var(--danger);
+}
 html[data-theme^="molacode"] .input-wrapper {
-  border: 1px solid var(--line-strong);
+  border: 0;
   border-radius: 10px;
-  background: #0f1813;
-  padding: 5px 8px;
-  gap: 6px;
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.28);
-  transition: border-color 140ms ease, box-shadow 140ms ease;
+  background: transparent;
+  padding: 0;
+  gap: 8px;
+  box-shadow: none;
 }
 html[data-theme^="molacode"] .input-wrapper:focus-within {
-  border-color: var(--molacode-accent-border-strong);
-  box-shadow: var(--accent-glow);
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+html[data-theme^="molacode"] .input-wrapper.drag-active #msg-input {
+  border-color: var(--accent);
+  box-shadow: var(--input-drag-shadow);
 }
 html[data-theme^="molacode"] #msg-input {
+  min-height: 36px;
+  padding: 7px 12px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: var(--input-shell-background);
   font-size: 14px;
-  line-height: 1.45;
-  padding: 3px 2px;
+  line-height: 1.48;
+  transition: background 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
+}
+html[data-theme^="molacode"] #msg-input:focus {
+  outline: none;
+  background: var(--input-shell-focus-background);
+  border-color: var(--composer-input-focus-border);
+  box-shadow: var(--accent-glow);
 }
 html[data-theme^="molacode"] :is(.send-btn, .abort-btn) {
-  width: 32px;
-  height: 32px;
+  width: 36px;
+  height: 36px;
   border: 0;
-  border-radius: 7px;
+  border-radius: 8px;
   box-shadow: none;
 }
 html[data-theme^="molacode"] .send-btn {
   background: var(--accent);
   color: var(--button-primary-text);
-  box-shadow: 0 2px 12px rgba(212, 239, 67, 0.22);
+  box-shadow: var(--composer-send-shadow);
 }
 html[data-theme^="molacode"] .send-btn:hover {
   background: var(--accent-hover);
-  box-shadow: 0 0 16px rgba(212, 239, 67, 0.38);
+  box-shadow: var(--composer-send-hover-shadow);
 }
 html[data-theme^="molacode"] .abort-btn {
   background: var(--danger-soft);
   color: var(--danger);
-  border: 1px solid rgba(255, 140, 115, 0.45);
+  border: 1px solid var(--composer-abort-border);
+}
+html[data-theme^="molacode"] .abort-btn:hover {
+  background: var(--danger-soft-strong);
 }
 html[data-theme^="molacode"] .attachment-chip {
   padding: 5px 9px;
@@ -96,7 +131,7 @@ html[data-theme^="molacode"] .option-picker {
   border-radius: 12px;
   background: var(--panel-background);
   backdrop-filter: blur(14px);
-  box-shadow: var(--panel-shadow);
+  box-shadow: var(--panel-shadow-soft);
 }
 html[data-theme^="molacode"] .quick-message-panel-header { margin-bottom: 8px; gap: 8px; }
 html[data-theme^="molacode"] .quick-message-panel-title {
@@ -193,7 +228,7 @@ html[data-theme^="molacode"] .quick-message-chip:hover {
 }
 /* 立即发送项改用精致左侧珊瑚强调条，告别厚重深红实心偏移框。 */
 html[data-theme^="molacode"] .quick-message-chip.immediate-send {
-  border-color: rgba(198, 63, 42, 0.25);
+  border-color: var(--composer-abort-border);
   border-inline-start: 3px solid var(--danger);
   background: var(--danger-soft);
   box-shadow: none;

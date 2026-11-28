@@ -3,7 +3,7 @@
   html[data-theme^="molacode"] .sidebar {
     width: min(308px, calc(100vw - 52px));
     min-width: min(308px, calc(100vw - 52px));
-    background: rgba(11, 18, 14, 0.98);
+    background: rgba(27, 43, 34, 0.98);
     backdrop-filter: blur(16px);
   }
   html[data-theme^="molacode"] .sidebar-header {
@@ -48,6 +48,9 @@
   html[data-theme^="molacode"] .session-item-more-btn:hover {
     background: var(--molacode-hover-subtle);
     color: var(--text-primary);
+  }
+  html[data-theme^="molacode"] .session-item.active .session-item-more-btn {
+    color: var(--sidebar-active-meta);
   }
 
   html[data-theme^="molacode"] .app-topbar {
@@ -138,9 +141,12 @@
     font-size: 10.5px;
   }
 
-  /* 移动端输入区紧致化：保留所有可达控件且 320/390px 下不溢出、不截断模型名。 */
+  /* 移动端输入区紧致化：独立浮动卡片与消息区左右安全区严格对齐，320/390px 下不溢出、不截断模型名。 */
   html[data-theme^="molacode"] .input-area {
-    padding: 5px 8px max(7px, var(--safe-bottom));
+    width: calc(100% - max(6px, env(safe-area-inset-left)) - max(6px, env(safe-area-inset-right)));
+    margin: 4px max(6px, env(safe-area-inset-right)) max(8px, var(--safe-bottom)) max(6px, env(safe-area-inset-left));
+    padding: 7px 8px 8px;
+    border-radius: 12px;
   }
   html[data-theme^="molacode"] .input-toolbar {
     display: flex;
@@ -148,7 +154,7 @@
     gap: 3px;
     height: auto;
     overflow: visible;
-    margin-bottom: 4px;
+    margin-bottom: 6px;
     --toolbar-icon-size: 28px;
     --toolbar-model-width: 112px;
     --toolbar-state-width: 56px;
@@ -160,7 +166,8 @@
     font-size: 10.5px;
   }
   html[data-theme^="molacode"] :is(.send-btn, .abort-btn) { width: 36px; height: 36px; }
-  html[data-theme^="molacode"] .input-wrapper { padding: 4px 6px; border-radius: 9px; }
+  html[data-theme^="molacode"] .input-wrapper { padding: 0; gap: 6px; border-radius: 9px; }
+  html[data-theme^="molacode"] #msg-input { padding: 6px 10px; }
 
   /* 移动端 Git 面板单行紧凑化（不再垂直堆成 150px 虚线卡片） */
   html[data-theme^="molacode"] .git-panel { top: 38px; border-top: 1px solid var(--line); }

@@ -1,7 +1,7 @@
 /* === IDE 级紧凑 Git 面板（告别 150px 虚线大卡片） === */
 html[data-theme^="molacode"] .git-panel {
   border-left: 1px solid var(--line);
-  background: #0c1410;
+  background: #1b1e1a;
 }
 html[data-theme^="molacode"] .git-panel-header {
   height: 42px;
@@ -163,7 +163,7 @@ html[data-theme^="molacode"] .git-panel-code {
 /* === 紧凑文件面板 === */
 html[data-theme^="molacode"] .file-workspace {
   border-left: 1px solid var(--line);
-  background: #0c1410;
+  background: #1b1e1a;
 }
 html[data-theme^="molacode"] .files-header {
   min-height: 42px;
@@ -188,7 +188,7 @@ html[data-theme^="molacode"] .files-tabs {
 }
 html[data-theme^="molacode"] .files-tabs:empty { display: none; }
 html[data-theme^="molacode"] .files-tab button { padding: 5px 8px; font-size: 11.5px; }
-html[data-theme^="molacode"] .files-tree { flex: 0 0 196px; background: #0a110e; }
+html[data-theme^="molacode"] .files-tree { flex: 0 0 196px; background: #161815; }
 html[data-theme^="molacode"] .file-tree-controls { padding: 6px; gap: 5px; }
 html[data-theme^="molacode"] .file-tree-controls input[type="search"] {
   padding: 4px 7px;
@@ -223,7 +223,7 @@ html[data-theme^="molacode"] .settings-modal-sticky-head {
   top: 0;
   z-index: 6;
   padding: 14px 18px 10px;
-  background: rgba(15, 24, 19, 0.94);
+  background: rgba(34, 37, 33, 0.96);
   backdrop-filter: blur(12px);
   border-bottom: 1px solid var(--line);
 }
@@ -291,7 +291,7 @@ html[data-theme^="molacode"] .settings-select {
   font-size: 13px;
   border: 1px solid var(--line-strong);
   border-radius: 7px;
-  background-color: rgba(9, 15, 12, 0.86);
+  background-color: #1a1c19;
   color: var(--text-primary);
 }
 html[data-theme^="molacode"] .settings-select {
@@ -349,3 +349,75 @@ html[data-theme^="molacode"] :is(#unified-template-edit, #unified-template-del) 
 }
 html[data-theme^="molacode"] #unified-template-del { color: var(--danger); }
 html[data-theme^="molacode"] #settings-overlay .settings-status:empty { display: none; }
+/* 上游弹窗主按钮使用 var(--blue) 配 var(--text-primary)，在 MolaCode 下显式改用主按钮高对比前景。 */
+html[data-theme^="molacode"] :is(.modal-btn-primary, .project-picker-action-btn.primary, .fc-submit-btn) {
+  color: var(--button-primary-text);
+}
+
+/* === 顶部浮层提示、同步状态胶囊、重连横幅与会话加载卡片（语义 Token 驱动高对比） === */
+html[data-theme^="molacode"] .toast-notification {
+  background: var(--molacode-toast-bg);
+  backdrop-filter: blur(12px);
+  color: var(--molacode-toast-text);
+  padding: 9px 14px;
+  border: 1px solid var(--molacode-toast-border);
+  border-left: 3px solid var(--molacode-toast-accent);
+  border-radius: 10px;
+  font-family: var(--font-ui);
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  text-transform: none;
+  box-shadow: var(--molacode-toast-shadow);
+}
+html[data-theme^="molacode"] .toast-notification.session-sync-hint {
+  gap: 9px;
+  padding: 8px 14px;
+  text-align: left;
+}
+html[data-theme^="molacode"] .toast-notification.session-sync-hint .session-sync-dot {
+  background: var(--molacode-toast-accent);
+  box-shadow: 0 0 8px var(--molacode-toast-dot-glow);
+}
+/* 慢同步/等待确认警告态：高对比琥珀色，不与成功态混用，禁止亮绿底配白字。 */
+html[data-theme^="molacode"] .toast-notification.session-sync-hint.warning {
+  background: var(--molacode-toast-warn-bg);
+  border-color: var(--molacode-toast-warn-border);
+  border-left: 3px solid var(--molacode-toast-warn-accent);
+  color: var(--molacode-toast-warn-text);
+  box-shadow: var(--molacode-toast-warn-shadow);
+}
+html[data-theme^="molacode"] .toast-notification.session-sync-hint.warning .session-sync-dot {
+  background: var(--molacode-toast-warn-accent);
+  box-shadow: 0 0 8px var(--molacode-toast-warn-dot-glow);
+}
+html[data-theme^="molacode"] body.ws-reconnecting::before {
+  background: var(--molacode-reconnect-bg);
+  color: var(--molacode-reconnect-text);
+  border: 1px solid var(--molacode-reconnect-border);
+  border-top: none;
+  border-radius: 0 0 8px 8px;
+  font-family: var(--font-ui);
+  text-transform: none;
+  box-shadow: var(--molacode-reconnect-shadow);
+}
+html[data-theme^="molacode"] .session-loading-card {
+  border: 1px solid var(--line-strong);
+  border-radius: 12px;
+  background: var(--loading-card-bg);
+}
+html[data-theme^="molacode"] .session-loading-badge {
+  border: 1px solid var(--molacode-accent-border);
+  border-radius: 6px;
+  color: var(--accent);
+}
+html[data-theme^="molacode"] .session-loading-title {
+  font-family: var(--font-ui);
+  font-size: 18px;
+  text-transform: none;
+  letter-spacing: -0.01em;
+}
+html[data-theme^="molacode"] .session-loading-bar {
+  border: 1px solid var(--line);
+  border-radius: 999px;
+}

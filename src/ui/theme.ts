@@ -9,7 +9,7 @@ export type Theme = keyof typeof THEME_LABELS;
 const DEFAULT_THEME: Theme = 'molacode';
 const THEME_STORAGE_KEY = 'webcoding-theme';
 
-/** 判断是否属于 MolaCode 紧凑主题家族（深色墨绿或亮色瓷绿）。 */
+/** 判断是否属于 MolaCode 紧凑主题家族（深森林炭灰深色或鼠尾草羊皮纸亮色）。 */
 export function isMolaCodeTheme(value: unknown): boolean {
   return value === 'molacode' || value === 'molacode-light';
 }

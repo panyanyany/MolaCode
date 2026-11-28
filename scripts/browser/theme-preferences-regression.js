@@ -1,4 +1,4 @@
-// 在真实 App 的认证夹具中验收默认主题、切换持久化和窄屏控制入口。
+// 在真实 App 的认证夹具中验收深浅双模式三层表面、切换持久化、高对比浮层与窄屏控制入口。
 async (page) => {
   const url = 'http://127.0.0.1:8127/?session=traffic-session';
   const ready = async (view) => {
@@ -6,19 +6,158 @@ async (page) => {
     await view.waitForFunction(() => window.SessionTrafficSmoke?.inspect().loadedSessionId === 'traffic-session');
   };
   const assert = (value, message) => { if (!value) throw new Error(message); };
+
+  // 共享页面内高对比与三层表面验收器（支持 rgba 透明度合成、try/finally 恢复临时 DOM、分项精确报错）。
+  const verifyThemeVisuals = async (view, expected) => {
+    await view.locator('#settings-btn').click();
+    await view.locator('#unified-save-btn').waitFor({ state: 'visible' });
+    let failures;
+    try {
+      failures = await view.evaluate((spec) => {
+      const parseRgba = (str) => {
+        const m = String(str || '').match(/rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)/i);
+        return m ? [Number(m[1]), Number(m[2]), Number(m[3]), m[4] === undefined ? 1 : Number(m[4])] : [0, 0, 0, 1];
+      };
+      const composite = (fg, bg) => {
+        const a = fg[3];
+        return [fg[0] * a + bg[0] * (1 - a), fg[1] * a + bg[1] * (1 - a), fg[2] * a + bg[2] * (1 - a), 1];
+      };
+      const luminance = ([r, g, b]) => [r, g, b].map((v) => {
+        const c = v / 255;
+        return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+      }).reduce((sum, c, i) => sum + c * [0.2126, 0.7152, 0.0722][i], 0);
+      const contrastRatio = (fgStr, bgStr, backdropStr) => {
+        const backdrop = parseRgba(backdropStr || 'rgb(0, 0, 0)');
+        const bg = composite(parseRgba(bgStr), backdrop);
+        const fg = composite(parseRgba(fgStr), bg);
+        const l1 = luminance(fg);
+        const l2 = luminance(bg);
+        return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+      };
+      const errors = [];
+      const checkContrast = (label, fgStr, bgStr, backdropStr, min = 4.5) => {
+        const ratio = contrastRatio(fgStr, bgStr, backdropStr);
+        if (!(ratio >= min)) errors.push(`${label} 对比度不足: ${ratio.toFixed(2)} < ${min} (fg=${fgStr}, bg=${bgStr})`);
+      };
+
+      const sidebarBg = getComputedStyle(document.querySelector('#sidebar')).backgroundColor;
+      const chatBg = getComputedStyle(document.querySelector('.chat-main')).backgroundColor;
+      const inputBg = getComputedStyle(document.querySelector('.input-area')).backgroundColor;
+      if (sidebarBg !== spec.sidebarBg) errors.push(`${spec.name} 侧栏底色不符: ${sidebarBg} !== ${spec.sidebarBg}`);
+      if (chatBg !== spec.chatBg) errors.push(`${spec.name} 主画布底色不符: ${chatBg} !== ${spec.chatBg}`);
+      if (inputBg !== spec.inputBg) errors.push(`${spec.name} 浮动输入台底色不符: ${inputBg} !== ${spec.inputBg}`);
+
+      const activeItem = document.querySelector('.session-item.active');
+      if (!activeItem) {
+        errors.push(`${spec.name} 缺少选中会话 .session-item.active`);
+      } else {
+        const activeBg = getComputedStyle(activeItem).backgroundColor;
+        const activeTitle = activeItem.querySelector('.session-item-title');
+        const activeMeta = activeItem.querySelector('.session-item-updated');
+        const activeCount = activeItem.querySelector('.session-item-updated-count');
+        if (!activeTitle || !activeMeta) {
+          errors.push(`${spec.name} 选中会话缺少标题或时间节点`);
+        } else {
+          checkContrast(`${spec.name} 选中会话标题`, getComputedStyle(activeTitle).color, activeBg, sidebarBg);
+          checkContrast(`${spec.name} 选中会话时间`, getComputedStyle(activeMeta).color, activeBg, sidebarBg);
+          if (activeCount) checkContrast(`${spec.name} 选中会话计数`, getComputedStyle(activeCount).color, activeBg, sidebarBg);
+        }
+      }
+
+      const sendBtn = document.querySelector('#send-btn');
+      const abortBtn = document.querySelector('#abort-btn');
+      const newChatBtn = document.querySelector('#new-chat-btn');
+      const gitBadge = document.querySelector('#git-badge');
+      const saveBtn = document.querySelector('#unified-save-btn');
+      for (const [label, el, backdrop] of [
+        ['发送按钮', sendBtn, inputBg],
+        ['停止按钮', abortBtn, inputBg],
+        ['新建按钮', newChatBtn, sidebarBg],
+        ['Git 徽标', gitBadge, chatBg],
+        ['设置保存按钮', saveBtn, chatBg],
+      ]) {
+        if (!el) {
+          errors.push(`${spec.name} 缺少 ${label}`);
+        } else {
+          const s = getComputedStyle(el);
+          checkContrast(`${spec.name} ${label}`, s.color, s.backgroundColor, backdrop);
+        }
+      }
+
+      const hint = document.querySelector('#session-sync-hint');
+      const prevHintHidden = hint.hidden;
+      const prevHintClass = hint.className;
+      try {
+        hint.hidden = false;
+        hint.className = 'toast-notification session-sync-hint show';
+        const normalStyle = getComputedStyle(hint);
+        checkContrast(`${spec.name} 顶部同步提示`, normalStyle.color, normalStyle.backgroundColor, chatBg);
+        if (normalStyle.textTransform !== 'none') errors.push(`${spec.name} 同步提示不应强制大写: ${normalStyle.textTransform}`);
+
+        hint.className = 'toast-notification session-sync-hint warning show';
+        const warnStyle = getComputedStyle(hint);
+        checkContrast(`${spec.name} 顶部慢同步警告`, warnStyle.color, warnStyle.backgroundColor, chatBg);
+        if (warnStyle.textTransform !== 'none') errors.push(`${spec.name} 警告提示不应强制大写: ${warnStyle.textTransform}`);
+      } finally {
+        hint.className = prevHintClass;
+        hint.hidden = prevHintHidden;
+      }
+
+      const hadReconnecting = document.body.classList.contains('ws-reconnecting');
+      try {
+        document.body.classList.add('ws-reconnecting');
+        const reconnectStyle = getComputedStyle(document.body, '::before');
+        checkContrast(`${spec.name} 断线重连横幅`, reconnectStyle.color, reconnectStyle.backgroundColor, chatBg);
+      } finally {
+        if (!hadReconnecting) document.body.classList.remove('ws-reconnecting');
+      }
+
+      const loadingOverlay = document.querySelector('#session-loading-overlay');
+      const prevLoadingHidden = loadingOverlay.hidden;
+      try {
+        loadingOverlay.hidden = false;
+        const card = loadingOverlay.querySelector('.session-loading-card');
+        const title = loadingOverlay.querySelector('.session-loading-title');
+        checkContrast(`${spec.name} 会话加载卡片标题`, getComputedStyle(title).color, getComputedStyle(card).backgroundColor, chatBg);
+      } finally {
+        loadingOverlay.hidden = prevLoadingHidden;
+      }
+
+      return errors;
+      }, expected);
+    } finally {
+      await view.locator('#settings-overlay .settings-close').click();
+    }
+    assert(failures.length === 0, failures.join('；'));
+  };
+
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto(url);
   await ready(page);
-  assert(await page.locator('html').getAttribute('data-theme') === 'molacode', '新用户默认使用墨绿主题');
-  assert(await page.locator('.brand-molacode').isVisible(), '显示墨绿主题标识');
+  assert(await page.locator('html').getAttribute('data-theme') === 'molacode', '新用户默认使用深色主题');
+  assert(await page.locator('.brand-molacode').isVisible(), '显示 MolaCode 主题标识');
   assert(await page.locator('#theme-toggle-btn').isVisible(), 'MolaCode 主题显示顶栏深浅切换按钮');
   assert(await page.locator('#sidebar').evaluate(el => el.getBoundingClientRect().width) === 244, '默认桌面侧栏收紧');
   assert(await page.evaluate(() => localStorage.getItem('webcoding-theme')) === null, '默认值没有误写为用户偏好');
+  await verifyThemeVisuals(page, {
+    name: '深色模式',
+    sidebarBg: 'rgb(27, 43, 34)',
+    chatBg: 'rgb(21, 22, 20)',
+    inputBg: 'rgb(43, 46, 42)',
+  });
+
   await page.locator('#theme-toggle-btn').click();
-  assert(await page.locator('html').getAttribute('data-theme') === 'molacode-light', '顶栏一键切换到亮色瓷绿主题');
+  assert(await page.locator('html').getAttribute('data-theme') === 'molacode-light', '顶栏一键切换到亮色主题');
   await page.reload();
   await ready(page);
-  assert(await page.locator('html').getAttribute('data-theme') === 'molacode-light', '刷新保留亮色瓷绿主题');
+  assert(await page.locator('html').getAttribute('data-theme') === 'molacode-light', '刷新保留亮色主题');
+  await verifyThemeVisuals(page, {
+    name: '亮色模式',
+    sidebarBg: 'rgb(220, 231, 220)',
+    chatBg: 'rgb(245, 241, 232)',
+    inputBg: 'rgb(255, 255, 255)',
+  });
+
   await page.locator('#settings-btn').click();
   await page.locator('#theme-select').selectOption('localhost');
   assert(await page.locator('html').getAttribute('data-theme') === 'localhost', '极简主题仍可切换');
@@ -34,7 +173,7 @@ async (page) => {
   await page.locator('#theme-select').selectOption('molacode');
   await page.reload();
   await ready(page);
-  assert(await page.locator('html').getAttribute('data-theme') === 'molacode', '刷新保留墨绿主题');
+  assert(await page.locator('html').getAttribute('data-theme') === 'molacode', '刷新保留深色主题');
 
   const mobile = await page.context().browser().newContext({
     viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true,
@@ -72,18 +211,6 @@ async (page) => {
     assert(await view.locator('.sidebar-ctx-menu').getByRole('button', { name: /重命名/ }).isVisible(), '侧栏更多菜单仍可打开');
     await view.locator('#sidebar-overlay').click({ position: { x: 365, y: 390 } });
     await view.locator('#settings-btn').click();
-    const save = view.locator('#unified-save-btn');
-    const hasReadableContrast = control => control.evaluate(element => {
-      const luminance = color => color.match(/\d+/g).slice(0, 3).map(value => {
-        const channel = Number(value) / 255;
-        return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
-      }).reduce((sum, channel, index) => sum + channel * [0.2126, 0.7152, 0.0722][index], 0);
-      const style = getComputedStyle(element);
-      const colors = [luminance(style.color), luminance(style.backgroundColor)];
-      return (Math.max(...colors) + 0.05) / (Math.min(...colors) + 0.05) >= 4.5;
-    });
-    assert(await hasReadableContrast(save), '设置保存按钮文字与底色的对比度至少为 4.5');
-    assert(await hasReadableContrast(view.locator('#git-badge')), 'Git 数字徽标文字与底色的对比度至少为 4.5');
     assert(await view.locator('#unified-status').isHidden(), '空渠道状态不占用设置面板空间');
     await view.locator('#settings-overlay .settings-close').click();
     const supportsSpeech = await view.evaluate(() =>
@@ -134,6 +261,7 @@ async (page) => {
       await view.setViewportSize({ width, height: 844 });
       assert(await view.evaluate(() => {
         const chat = document.querySelector('.messages').getBoundingClientRect();
+        const input = document.querySelector('.input-area').getBoundingClientRect();
         const user = document.querySelector('.messages > .msg.user');
         const assistant = document.querySelector('#streaming-msg');
         const fillsRow = message => {
@@ -146,11 +274,12 @@ async (page) => {
         const assistantAvatar = assistant.querySelector('.msg-avatar').getBoundingClientRect();
         const userAvatar = user.querySelector('.msg-avatar').getBoundingClientRect();
         const midpoint = chat.left + chat.width / 2;
-        return fillsRow(user) && fillsRow(assistant) &&
+        const inputAligned = Math.abs(input.left - 6) <= 1 && Math.abs(innerWidth - input.right - 6) <= 1;
+        return fillsRow(user) && fillsRow(assistant) && inputAligned &&
           assistantAvatar.right < midpoint && userAvatar.left > midpoint &&
           assistantAvatar.bottom <= assistant.querySelector('.msg-bubble').getBoundingClientRect().top &&
           userAvatar.bottom <= user.querySelector('.msg-bubble').getBoundingClientRect().top;
-      }), `${width}px 下双方气泡铺满消息区，头像分别位于左上和右上`);
+      }), `${width}px 下双方气泡与浮动输入台对齐 6px 边距，头像分别位于左上和右上`);
       assert(await view.locator('#model-picker-label').evaluate(label =>
         label.textContent === 'gpt-6.2-sol' && label.scrollWidth <= label.clientWidth),
       `${width}px 下工具栏完整显示常用 Codex 模型名`);
@@ -159,6 +288,19 @@ async (page) => {
           && meta.scrollWidth <= meta.clientWidth),
       `${width}px 下回复页脚可换行以完整显示模型`);
     }
+    // 切换亮色模式验收移动端内边距未遭桌面规则覆写且深浅选中态更多按钮高对比。
+    await view.setViewportSize({ width: 390, height: 844 });
+    await view.locator('#theme-toggle-btn').click();
+    assert(await view.locator('html').getAttribute('data-theme') === 'molacode-light', '移动端可切换到亮色主题');
+    assert(await view.evaluate(() => {
+      const bubble = document.querySelector('.msg.assistant .msg-bubble');
+      const style = getComputedStyle(bubble);
+      const input = document.querySelector('.input-area').getBoundingClientRect();
+      return parseFloat(style.paddingLeft) === 10 && parseFloat(style.paddingRight) === 10
+        && Math.abs(input.left - 6) <= 1 && Math.abs(innerWidth - input.right - 6) <= 1;
+    }), '亮色移动端保留 10px 紧凑气泡内边距与 6px 浮动输入台边距');
+    await view.locator('#theme-toggle-btn').click();
+
     assert(await card.getByRole('button', { name: '关闭并停止' }).isVisible(), '移动端仍可停止原任务');
     const submit = card.getByRole('button', { name: '提交回答' });
     assert(await submit.isDisabled(), '未选择答案时禁用提交');

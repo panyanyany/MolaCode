@@ -113,6 +113,81 @@ export function projectGitSummaryFromStatusData(data: any): ProjectGitSummary | 
   };
 }
 
+/**
+ * 计算顶栏 Git 徽标应展示的变更文件总数，与侧栏项目徽标保持同一 summary.total 口径，
+ * 避免同时处于 staged + modified（MM）的文件被重复计数或遗漏冲突文件。
+ */
+export function resolveGitBadgeCount(summary: {
+  total?: number;
+  staged?: number;
+  modified?: number;
+  untracked?: number;
+  conflicted?: number;
+} | null | undefined): number {
+  if (!summary) return 0;
+  if (typeof summary.total === 'number' && Number.isFinite(summary.total)) {
+    return Math.max(0, Math.floor(summary.total));
+  }
+  return Math.max(
+    0,
+    (summary.staged || 0) + (summary.modified || 0) + (summary.untracked || 0) + (summary.conflicted || 0),
+  );
+}
+
+/**
+ * 将批量 projects_git_status 中当前项目的摘要合并到当前 gitState.status。
+ * 返回 changed 与是否需要静默拉取完整文件列表，便于在纯 Node 环境下直接单测。
+ */
+export function mergeProjectSummaryIntoGitStatus(
+  prev: any,
+  summary: ProjectGitSummary | null | undefined,
+  currentCwd: string | null | undefined,
+): { changed: boolean; nextStatus: any; shouldRefreshFiles: boolean } {
+  if (!summary) return { changed: false, nextStatus: prev, shouldRefreshFiles: false };
+  if (!summary.isRepo) {
+    return prev
+      ? { changed: true, nextStatus: null, shouldRefreshFiles: false }
+      : { changed: false, nextStatus: null, shouldRefreshFiles: false };
+  }
+
+  const nextSummary = {
+    total: toCount(summary.total),
+    staged: toCount(summary.staged),
+    modified: toCount(summary.modified),
+    untracked: toCount(summary.untracked),
+    conflicted: toCount(summary.conflicted),
+  };
+  const nextBranch = typeof summary.branch === 'string' ? summary.branch : '';
+  const nextAhead = toCount(summary.ahead);
+  const nextBehind = toCount(summary.behind);
+  const nextClean = nextSummary.total === 0 && summary.clean !== false;
+
+  const prevSummary = prev?.summary;
+  const changed = !prev
+    || prev.branch !== nextBranch
+    || (prev.ahead || 0) !== nextAhead
+    || (prev.behind || 0) !== nextBehind
+    || (prevSummary?.total || 0) !== nextSummary.total
+    || (prevSummary?.staged || 0) !== nextSummary.staged
+    || (prevSummary?.modified || 0) !== nextSummary.modified
+    || (prevSummary?.untracked || 0) !== nextSummary.untracked
+    || (prevSummary?.conflicted || 0) !== nextSummary.conflicted;
+
+  if (!changed) return { changed: false, nextStatus: prev, shouldRefreshFiles: false };
+
+  const nextStatus = {
+    ...(prev || {}),
+    cwd: prev?.cwd || currentCwd || null,
+    branch: nextBranch || prev?.branch || 'HEAD',
+    ahead: nextAhead,
+    behind: nextBehind,
+    clean: nextClean,
+    summary: nextSummary,
+    files: nextClean ? [] : (Array.isArray(prev?.files) ? prev.files : []),
+  };
+  return { changed: true, nextStatus, shouldRefreshFiles: !nextClean };
+}
+
 /** 构造项目级悬停提示文案，帮助一眼确认分支与待提交/待推送明细。 */
 function buildProjectGitTooltip(summary: ProjectGitSummary): string {
   const parts: string[] = [];

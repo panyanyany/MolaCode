@@ -40,7 +40,7 @@ import {
   setupGitHandlers, setupGitPanelResizeListeners, syncGitPanelWidthForViewport,
   resetGitState, getGitRepoLabel, sendGitCommand, requestGitStatus,
   buildGitInsightsCardMarkup, toggleGitPanel, openGitPanel, closeGitPanel, renderGitPanel,
-  updateGitPanelBadge, showGitTextModal, showGitLogModal, showGitDiffModal,
+  updateGitPanelBadge, syncCurrentGitStateFromProjectSummary, showGitTextModal, showGitLogModal, showGitDiffModal,
   performGitAdd, showGitCommitModal, showGitConfirmModal, showGitBranchPicker, promptCreateGitBranch,
   ensureGitPanelResizer, canResizeGitPanel,
   handleGitPanelResizeStart, handleGitPanelResizeMove, handleGitPanelResizeEnd,
@@ -1666,6 +1666,12 @@ setupMessageHandlers({
   updateGitPanelBadge: () => updateGitPanelBadge(),
   updateTopbarProjectDisplay: () => updateTopbarProjectDisplay(),
   setProjectGitStatuses: (statuses) => setProjectGitStatuses(statuses),
+  syncCurrentProjectGitStatus: (statuses) => {
+    const project = getCurrentProjectContext();
+    if (project?.id && statuses && Object.prototype.hasOwnProperty.call(statuses, project.id)) {
+      syncCurrentGitStateFromProjectSummary(statuses[project.id]);
+    }
+  },
   updateProjectGitStatusByPath: (input) => updateProjectGitStatusByPath(input),
   requestProjectsGitStatus: (opts) => requestProjectsGitStatus(opts),
   onProjectsGitStatusUnsupported: () => markProjectsGitStatusUnsupported(),

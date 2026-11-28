@@ -91,6 +91,7 @@ export interface MessageHandlerDeps {
   updateGitPanelBadge: () => void;
   updateTopbarProjectDisplay?: () => void;
   setProjectGitStatuses?: (statuses: Record<string, any>) => void;
+  syncCurrentProjectGitStatus?: (statuses: Record<string, any>) => void;
   updateProjectGitStatusByPath?: (input: {
     cwd?: string | null;
     requestedCwd?: string | null;
@@ -1805,7 +1806,9 @@ function handleProjectsConfigMessage(msg: any): void {
 }
 
 function handleProjectsGitStatusMessage(msg: any): void {
-  _d!.setProjectGitStatuses?.(msg?.statuses || {});
+  const statuses = msg?.statuses || {};
+  _d!.setProjectGitStatuses?.(statuses);
+  _d!.syncCurrentProjectGitStatus?.(statuses);
 }
 
 function handleGitResultMessage(msg: any): void {

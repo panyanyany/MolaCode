@@ -6,6 +6,11 @@ import { send } from '../ws/connection';
 import { waitForWsEvent } from '../ws/events';
 import { showToast } from './toast';
 import { gitState, sessionState } from '../state';
+import {
+  mergeProjectSummaryIntoGitStatus,
+  resolveGitBadgeCount,
+  type ProjectGitSummary,
+} from './sidebar-project-git';
 
 // --- DI callbacks (injected by app.ts via setupGitHandlers) ---
 let _appendError: ((msg: string, opts?: any) => void) | null = null;
@@ -734,14 +739,35 @@ function setupGitPanelCommitHandlers(): void {
 export function updateGitPanelBadge(): void {
   const badge = document.getElementById('git-badge');
   if (!badge) return;
-  const summary = gitState.status?.summary;
-  if (!summary) { badge.hidden = true; return; }
-  const count = (summary.staged || 0) + (summary.modified || 0) + (summary.untracked || 0);
+  const count = resolveGitBadgeCount(gitState.status?.summary);
   if (count > 0) {
     badge.textContent = String(count > 99 ? '99+' : count);
     badge.hidden = false;
   } else {
     badge.hidden = true;
+  }
+}
+
+/**
+ * 在批量 projects_git_status 回执到达时，把当前激活项目的最新摘要同步到顶栏徽标与 gitState，
+ * 防止任务结束（例如 Agent 执行 git commit 或改文件）后侧栏已刷新但顶栏仍停留在旧数字。
+ */
+export function syncCurrentGitStateFromProjectSummary(summary: ProjectGitSummary | null | undefined): void {
+  const { changed, nextStatus, shouldRefreshFiles } = mergeProjectSummaryIntoGitStatus(
+    gitState.status,
+    summary,
+    sessionState.currentCwd,
+  );
+  if (!changed) return;
+
+  gitState.status = nextStatus;
+  updateGitPanelBadge();
+  _renderWorkspaceInsights?.();
+  if (gitState.panelOpen) renderGitPanel();
+
+  // 若仍有变更且文件清单可能过时（或 Git 面板正处于展开状态），静默拉取完整文件列表保持详情一致。
+  if ((shouldRefreshFiles || gitState.panelOpen) && nextStatus && sessionState.currentCwd && !gitState.loading) {
+    void requestGitStatus({ silent: true });
   }
 }
 

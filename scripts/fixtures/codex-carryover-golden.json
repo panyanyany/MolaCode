@@ -1,0 +1,32 @@
+{
+  "manualRetry": {
+    "historyLabels": ["Assistant: 已了解"],
+    "lastUserRequest": "继续修复",
+    "excludesSystemFailure": true,
+    "excludesToolCallSegment": true
+  },
+  "threadCarryover": {
+    "structuredSummary": [
+      "1. user: 先说明背景",
+      "2. assistant: 已了解",
+      "3. user: 继续修复"
+    ],
+    "recentMessages": [
+      "User: 先说明背景",
+      "Assistant: 已了解",
+      "User: 继续修复"
+    ],
+    "currentInput": "补充约束",
+    "attachmentNames": ["a.png", "b.png"],
+    "summaryDetailed": false,
+    "recentCount": 3,
+    "historyCount": 3
+  },
+  "reasons": {
+    "default": "检测到配置已经变化，当前必须按最新配置重建底层线程。",
+    "legacy_runtime": "检测到这是旧版线程，当前必须按最新配置重建底层线程。",
+    "channel_changed": "检测到当前会话切换到了新的渠道或模型，当前会在该渠道下建立新线程。",
+    "manual_rebuild": "检测到你手动要求重建会话，当前会保留必要上下文并切换到新线程。",
+    "truncate_edit": "检测到你截断会话并编辑了历史消息，当前会保留截断点之前的必要上下文并切换到新线程。"
+  }
+}

@@ -6,30 +6,25 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="mobile-web-app-capable" content="yes">
   <title>Webcoding</title>
-  <link rel="stylesheet" href="css/00-tokens.css">
-  <link rel="stylesheet" href="css/01-base.css">
-  <link rel="stylesheet" href="css/02-layout.css">
-  <link rel="stylesheet" href="css/03-chat.css">
-  <link rel="stylesheet" href="css/04-sessions.css">
-  <link rel="stylesheet" href="css/05-panels.css">
-  <link rel="stylesheet" href="css/06-components.css">
-  <link rel="stylesheet" href="css/07-themes.css">
-  <link rel="stylesheet" href="css/09-polish.css">
-  <link rel="stylesheet" href="css/10-git-panel.css">
-  <link rel="stylesheet" href="css/11-color-scheme.css">
-  <link rel="stylesheet" href="css/08-mobile.css">
-  <link rel="stylesheet" href="css/12-cli-integrations.css">
-  <link rel="stylesheet" id="hljs-theme" href="vendor/hljs-github.min.css">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Space+Mono:ital,wght@0,400;0,700;1,400;1,700&display=swap">
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="msg-meta-bar.css">
+  <link rel="stylesheet" href="tw.css?v=__TAILWIND_VERSION__">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/atom-one-dark.min.css">
+  <!-- Eruda mobile devtools (disabled) -->
+  <!-- <script src="eruda.js"></script> -->
+  <!-- <script>eruda.init();</script> -->
 </head>
 <body>
   <!-- Login -->
   <div id="login-overlay" class="login-overlay" hidden>
     <div class="login-box">
       <div class="login-brand-row">
-        <div class="login-logo">wc</div>
+        <div class="login-logo">co</div>
         <div class="login-brand-copy">
           <strong>Webcoding</strong>
-          <span>远程代理工作台</span>
         </div>
       </div>
       <h2>进入工作台</h2>
@@ -42,7 +37,7 @@
         <label class="remember-label">
           <input type="checkbox" id="remember-pw"> 记住密码
         </label>
-        <button type="submit" class="login-submit-btn">进入工作台</button>
+        <button type="submit">进入工作台</button>
       </form>
       <div id="login-error" class="login-error" hidden>密码错误</div>
     </div>
@@ -50,69 +45,66 @@
 
   <!-- Main App -->
   <div id="app" class="app" hidden>
+    <header class="app-topbar">
+      <div class="app-topbar-brand">
+        <strong>Webcoding</strong>
+      </div>
+      <div class="app-topbar-actions">
+        <div class="agent-tabs agent-control-legacy" id="topbar-agent-tabs">
+          <button type="button" class="agent-tab active" data-agent="claude">Claude</button>
+          <button type="button" class="agent-tab" data-agent="codex">Codex</button>
+          <button type="button" class="agent-tab" data-agent="opencode">OpenCode</button>
+          <button type="button" class="agent-tab" data-agent="genericagent">GenericAgent</button>
+          <button type="button" class="agent-tab" data-agent="hermes">Hermes</button>
+        </div>
+        <div class="mode-tabs agent-control-legacy" id="topbar-mode-tabs" title="权限模式">
+          <button type="button" class="mode-tab active" data-mode="yolo" title="YOLO 模式：自动执行所有操作">YOLO</button>
+          <button type="button" class="mode-tab" data-mode="default" title="默认模式：执行前确认">默认</button>
+          <button type="button" class="mode-tab" data-mode="plan" title="Plan 模式：仅规划不执行">Plan</button>
+        </div>
+        <span id="topbar-cost-display" class="cost-display" hidden></span>
+        <select id="mobile-agent-select" class="mobile-topbar-select agent-control-legacy" title="切换 Agent">
+          <option value="claude">Claude</option>
+          <option value="codex">Codex</option>
+          <option value="opencode">OpenCode</option>
+          <option value="genericagent">GenericAgent</option>
+          <option value="hermes">Hermes</option>
+        </select>
+        <select id="mobile-mode-select" class="mobile-topbar-select agent-control-legacy" title="权限模式">
+          <option value="yolo">YOLO</option>
+          <option value="default">默认</option>
+          <option value="plan">Plan</option>
+        </select>
+        <!-- 紧凑外观共用中性类，文件入口不依赖 Git 专属状态。 -->
+        <button id="file-panel-btn" class="compact-topbar-btn topbar-icon-btn" title="文件" aria-label="文件" aria-controls="file-workspace" aria-expanded="false">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7h7l2-3h9v16H3z"/><path d="M3 7V4h7"/></svg>
+        </button>
+        <button id="git-panel-btn" class="git-topbar-btn compact-topbar-btn topbar-icon-btn" title="Git 面板" aria-label="Git">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="6" y1="3" x2="6" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></svg>
+          <span id="git-badge" class="git-badge" hidden></span>
+        </button>
+        <button id="settings-btn" class="settings-btn topbar-icon-btn" title="设置">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        </button>
+      </div>
+    </header>
+
     <div class="app-workspace">
       <!-- Sidebar -->
       <aside id="sidebar" class="sidebar">
-        <div class="sidebar-top-strip">
-          <div class="sidebar-top-leading">
-            <div class="sidebar-top-brand">
-              <strong>Webcoding</strong>
-            </div>
-          </div>
-          <div class="sidebar-top-actions">
-            <button type="button" id="color-scheme-btn" class="color-scheme-btn topbar-icon-btn" title="切换深色模式" aria-label="切换深色模式" aria-pressed="false">
-              <svg class="color-scheme-icon color-scheme-icon-moon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
-              <svg class="color-scheme-icon color-scheme-icon-sun" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>
-            </button>
-            <button id="git-panel-btn" class="git-topbar-btn topbar-icon-btn" title="Git 面板" aria-label="Git">
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><line x1="6" y1="3" x2="6" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></svg>
-              <span id="git-badge" class="git-badge" hidden></span>
-            </button>
-            <button id="settings-btn" class="settings-btn topbar-icon-btn" title="设置" aria-label="设置">
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06-.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-            </button>
-          </div>
-        </div>
-
         <div class="sidebar-header">
-          <div class="new-chat-split">
-            <button id="new-chat-btn" class="new-chat-btn">
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg>
-              新建会话
+          <div id="sidebar-toolbar" class="sidebar-search-row" role="group" aria-label="侧边栏工具栏">
+            <button id="sidebar-search-toggle" class="sidebar-toolbar-btn" type="button" title="搜索项目" aria-label="搜索项目" aria-expanded="false" aria-controls="project-search-input">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="7.5"/><path d="m16 16 5 5"/></svg>
             </button>
-            <button id="new-chat-arrow" class="new-chat-arrow" title="更多" aria-label="更多选项">▾</button>
-          </div>
-          <div id="new-chat-dropdown" class="new-chat-dropdown" hidden>
-            <hr class="dropdown-divider">
-            <button id="import-session-btn">导入本地 CLI 会话</button>
-          </div>
-          <div class="session-search-wrap">
-            <svg class="session-search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-            <input id="session-search-input" class="session-search-input" type="search" placeholder="搜索会话…" autocomplete="off" spellcheck="false">
-            <button type="button" id="session-search-clear" class="session-search-clear" hidden title="清除搜索" aria-label="清除搜索">×</button>
+            <input id="project-search-input" class="project-search-input" type="search" placeholder="搜索项目…" aria-label="搜索项目" autocomplete="off" hidden />
+            <div id="sidebar-toolbar-actions" class="sidebar-toolbar-actions">
+              <button id="new-chat-btn" class="new-chat-btn" type="button" title="新建/打开项目" aria-label="新建/打开项目">＋</button>
+              <button id="sidebar-settings-btn" class="sidebar-toolbar-btn" type="button" title="侧边栏设置" aria-label="侧边栏设置" aria-haspopup="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></button>
+            </div>
           </div>
         </div>
-
         <div id="session-list" class="session-list"></div>
-
-        <div class="sidebar-footer">
-          <div class="sidebar-footer-section">
-            <span class="sidebar-footer-label">Agent</span>
-            <div class="agent-tabs" id="topbar-agent-tabs">
-              <button type="button" class="agent-tab active" data-agent="claude">Claude</button>
-              <button type="button" class="agent-tab" data-agent="codex">Codex</button>
-              <button type="button" class="agent-tab" data-agent="pi">Pi</button>
-            </div>
-          </div>
-          <div class="sidebar-footer-section">
-            <span class="sidebar-footer-label">模式</span>
-            <div class="mode-tabs" id="topbar-mode-tabs" title="权限模式（按当前 Agent 映射原生 CLI 能力）">
-              <button type="button" class="mode-tab active" data-mode="yolo" title="YOLO：跳过审批与沙箱限制（Claude bypassPermissions / Codex dangerously-bypass / Pi --approve）">YOLO</button>
-              <button type="button" class="mode-tab" data-mode="default" title="默认：受限自动策略；Claude 与 Codex 支持网页审批">默认</button>
-              <button type="button" class="mode-tab" data-mode="plan" title="Plan：Claude 原生 plan / Codex Plan + read-only / Pi 只读工具集">Plan</button>
-            </div>
-          </div>
-        </div>
       </aside>
 
       <div id="sidebar-resizer" class="sidebar-resizer" aria-hidden="true"></div>
@@ -123,60 +115,16 @@
         <main class="chat-main">
           <div class="chat-stage-shell">
             <header class="chat-header">
-              <button id="menu-btn" class="menu-btn" title="菜单" aria-label="打开侧边栏">
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+              <button id="menu-btn" class="menu-btn" title="菜单">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
               </button>
               <div class="chat-header-copy">
                 <span id="chat-title" class="chat-title">新会话</span>
                 <div id="chat-agent-context" class="chat-agent-context">当前对话：Claude · 新建默认：Claude</div>
-                <div id="chat-session-meta" class="chat-session-meta" hidden>
-                  <span id="chat-header-cwd" class="chat-header-cwd"></span>
-                </div>
               </div>
               <div class="chat-toolbar">
-                <div id="mobile-agent-picker" class="mobile-picker" data-mobile-picker="agent">
-                  <button type="button" id="mobile-agent-trigger" class="mobile-picker-trigger" aria-haspopup="listbox" aria-expanded="false" aria-controls="mobile-agent-menu">
-                    <span class="mobile-picker-trigger-value">Claude</span>
-                  </button>
-                  <div id="mobile-agent-menu" class="mobile-picker-menu" role="listbox" aria-label="选择 Agent" hidden>
-                    <button type="button" class="mobile-picker-option" role="option" data-value="claude" aria-selected="true">
-                      <span><strong>Claude</strong><small>Claude Code</small></span>
-                    </button>
-                    <button type="button" class="mobile-picker-option" role="option" data-value="codex" aria-selected="false">
-                      <span><strong>Codex</strong><small>OpenAI Codex</small></span>
-                    </button>
-                    <button type="button" class="mobile-picker-option" role="option" data-value="pi" aria-selected="false">
-                      <span><strong>Pi</strong><small>Pi Coding Agent</small></span>
-                    </button>
-                  </div>
-                </div>
-                <div id="mobile-mode-picker" class="mobile-picker" data-mobile-picker="mode">
-                  <button type="button" id="mobile-mode-trigger" class="mobile-picker-trigger" aria-haspopup="listbox" aria-expanded="false" aria-controls="mobile-mode-menu">
-                    <span class="mobile-picker-trigger-value">YOLO</span>
-                  </button>
-                  <div id="mobile-mode-menu" class="mobile-picker-menu mobile-mode-menu" role="listbox" aria-label="选择权限模式" hidden>
-                    <button type="button" class="mobile-picker-option" role="option" data-value="yolo" aria-selected="true">
-                      <span><strong>YOLO</strong><small>跳过审批与沙箱限制</small></span>
-                    </button>
-                    <button type="button" class="mobile-picker-option" role="option" data-value="default" aria-selected="false">
-                      <span><strong>默认</strong><small>保留限制，按需审批</small></span>
-                    </button>
-                    <button type="button" class="mobile-picker-option" role="option" data-value="plan" aria-selected="false">
-                      <span><strong>Plan</strong><small>只读分析与规划</small></span>
-                    </button>
-                  </div>
-                </div>
-                <select id="mobile-agent-select" class="mobile-topbar-select mobile-picker-native" title="切换 Agent" hidden>
-                  <option value="claude">Claude</option>
-                  <option value="codex">Codex</option>
-                  <option value="pi">Pi</option>
-                </select>
-                <select id="mobile-mode-select" class="mobile-topbar-select mobile-picker-native" title="权限模式" hidden>
-                  <option value="yolo">YOLO</option>
-                  <option value="default">默认</option>
-                  <option value="plan">Plan</option>
-                </select>
-                <span id="chat-runtime-state" class="chat-runtime-state" hidden>运行中</span>
+                <button id="export-session-btn" class="chat-toolbar-btn" title="导出当前会话">导出</button>
+                <button id="chat-outline-btn" class="chat-toolbar-btn chat-outline-btn" type="button" title="查看用户消息大纲" aria-expanded="false" aria-controls="chat-outline-panel">大纲</button>
                 <select id="mode-select" class="mode-select" title="权限模式" hidden>
                   <option value="yolo">YOLO</option>
                   <option value="default">默认</option>
@@ -184,56 +132,111 @@
                 </select>
               </div>
             </header>
-            <div id="app-status-banner" class="app-status-banner" hidden role="status" aria-live="polite">
-              <span id="app-status-banner-text" class="app-status-banner-text"></span>
-              <button type="button" id="app-status-banner-action" class="app-status-banner-action" hidden></button>
-              <button type="button" id="app-status-banner-close" class="app-status-banner-close" aria-label="关闭">×</button>
-            </div>
 
             <div class="messages-wrap">
               <div id="messages" class="messages">
                 <div class="welcome-msg">
+                  <div class="welcome-icon">
+                    <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
+                  </div>
                   <h3>欢迎使用 Webcoding</h3>
-                  <p>开始与 Claude 对话，或从侧边栏选择已有会话。</p>
+                  <p>开始与 Claude 对话</p>
                 </div>
               </div>
-              <button type="button" id="scroll-to-bottom-btn" class="scroll-to-bottom-btn" hidden aria-label="滚动到最新消息">↓ 有新内容</button>
+              <button id="scroll-bottom-btn" class="scroll-bottom-btn" type="button" title="滚动到底部" aria-label="滚动到底部" hidden>
+                ↓ 最新消息
+              </button>
               <div class="custom-scrollbar" id="custom-scrollbar">
                 <div class="custom-scrollbar-thumb" id="custom-scrollbar-thumb"></div>
               </div>
             </div>
 
-            <!-- Slash command menu -->
-            <div id="cmd-menu" class="cmd-menu" hidden></div>
-
             <div class="input-area">
-              <div id="send-queue-bar" class="send-queue-bar" hidden>
-                <span id="send-queue-label" class="send-queue-label">队列中 0 条</span>
-                <div class="send-queue-actions">
-                  <div id="pi-queue-mode" class="pi-queue-mode" role="group" aria-label="运行中消息模式" hidden>
-                    <button type="button" class="pi-queue-mode-btn active" data-streaming-behavior="followUp" aria-pressed="true" title="当前任务完成后继续处理">接着做</button>
-                    <button type="button" class="pi-queue-mode-btn" data-streaming-behavior="steer" aria-pressed="false" title="当前步骤结束后立即调整方向">转向</button>
-                  </div>
-                  <button type="button" id="send-queue-clear" class="send-queue-clear" title="清空待发送队列">清空</button>
-                </div>
-              </div>
+              <div id="session-agy-permissions" class="session-user-input" aria-live="polite" hidden></div>
+              <div id="session-user-input" class="session-user-input" aria-live="polite" hidden></div>
               <div id="attachment-tray" class="attachment-tray" hidden></div>
-              <div class="input-wrapper">
-                <input id="image-upload-input" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden>
-                <button id="attach-btn" class="attach-btn" title="上传图片" type="button" aria-label="上传图片">
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <div id="cmd-menu" class="quick-message-panel command-panel" hidden></div>
+              <div id="quick-message-panel" class="quick-message-panel" hidden>
+                <div class="quick-message-panel-header">
+                  <span class="quick-message-panel-title">快捷消息</span>
+                  <div class="quick-message-panel-actions">
+                    <button id="add-quick-message-group-btn" class="quick-message-group-add-btn" type="button">+ 分组</button>
+                    <button id="export-quick-messages-btn" class="quick-message-group-add-btn" type="button" title="导出快捷消息" aria-label="导出快捷消息">导出</button>
+                    <button id="import-quick-messages-btn" class="quick-message-group-add-btn" type="button" title="导入快捷消息" aria-label="导入快捷消息">导入</button>
+                    <button id="save-quick-message-btn" class="quick-message-save-btn" type="button">保存当前输入</button>
+                    <input id="import-quick-messages-input" type="file" accept=".json,application/json" hidden>
+                  </div>
+                </div>
+                <div id="quick-message-group-tabs" class="quick-message-group-tabs" role="tablist" aria-label="快捷消息分组"></div>
+                <div id="quick-message-list" class="quick-message-list"></div>
+              </div>
+              <div id="model-picker-panel" class="quick-message-panel model-picker-panel" hidden aria-label="会话模型"></div>
+              <div id="mode-control-panel" class="quick-message-panel composer-session-panel" hidden aria-label="权限模式"></div>
+              <div id="effort-control-panel" class="quick-message-panel composer-session-panel" hidden aria-label="思考强度"></div>
+              <div id="provider-control-panel" class="quick-message-panel composer-session-panel" hidden aria-label="Codex Provider"></div>
+              <div class="input-toolbar">
+                <button id="quick-message-toggle" class="quick-message-toggle input-toolbar-btn" title="快捷消息" aria-label="快捷消息" type="button" aria-expanded="false">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M13 2L4 14h7l-1 8 9-12h-7l1-8z"></path>
+                  </svg>
+                </button>
+                <button id="command-toggle" class="command-toggle input-toolbar-btn" title="指令" aria-label="指令" type="button" aria-expanded="false" aria-controls="cmd-menu">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M4 6h16"></path>
+                    <path d="M4 12h16"></path>
+                    <path d="M4 18h10"></path>
+                  </svg>
+                </button>
+                <button id="voice-input-btn" class="voice-input-btn input-toolbar-btn" title="语音输入" aria-label="语音输入" type="button" aria-pressed="false">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M12 3a3 3 0 0 1 3 3v6a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3z"></path>
+                    <path d="M19 11a7 7 0 0 1-14 0"></path>
+                    <line x1="12" y1="18" x2="12" y2="21"></line>
+                    <line x1="8" y1="21" x2="16" y2="21"></line>
+                  </svg>
+                </button>
+                <button id="attach-btn" class="attach-btn input-toolbar-btn" title="上传图片" aria-label="上传图片" type="button">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
                     <path d="M21.44 11.05l-8.49 8.49a6 6 0 1 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"></path>
                   </svg>
                 </button>
-                <textarea id="msg-input" rows="1" placeholder="输入消息…" autocomplete="off" aria-describedby="message-input-hint"></textarea>
-                <span id="message-input-hint" hidden>输入斜杠查看指令，使用设定的发送快捷键发送</span>
-                <button id="send-btn" class="send-btn" title="发送（⌘/Ctrl+Enter）" aria-label="发送">
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                <button id="model-picker-btn" class="input-toolbar-btn" title="选择当前会话模型" aria-label="会话模型：先进入会话" type="button" disabled aria-disabled="true">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M12 3L4 7l8 4 8-4-8-4z"></path>
+                    <path d="M4 12l8 4 8-4"></path>
+                    <path d="M4 17l8 4 8-4"></path>
+                  </svg>
+                  <span id="model-picker-label">先进入会话</span>
+                </button>
+                <button id="effort-control-btn" class="effort-control-btn input-toolbar-btn" title="思考强度" aria-label="思考强度：先进入会话" type="button" disabled aria-disabled="true" aria-controls="effort-control-panel">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M13 2L4 14h7l-1 8 9-12h-7l1-8z"></path>
+                  </svg>
+                  <span id="effort-control-label">先进入会话</span>
+                </button>
+                <button id="mode-control-btn" class="mode-control-btn input-toolbar-btn" title="权限模式" aria-label="权限模式：YOLO" type="button" aria-expanded="false" aria-controls="mode-control-panel">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M12 3v4"></path><path d="M12 17v4"></path><circle cx="12" cy="12" r="4"></circle>
+                  </svg>
+                  <span id="mode-control-label">YOLO</span>
+                </button>
+                <button id="provider-control-btn" class="provider-control-btn input-toolbar-btn" title="Codex Provider" aria-label="Codex Provider：先进入 Codex 会话" type="button" disabled aria-disabled="true" aria-controls="provider-control-panel">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                    <circle cx="12" cy="12" r="9"></circle><path d="M3 12h18"></path><path d="M12 3a15 15 0 0 1 0 18"></path><path d="M12 3a15 15 0 0 0 0 18"></path>
+                  </svg>
+                  <span id="provider-control-label">先进入 Codex 会话</span>
+                </button>
+              </div>
+              <div class="input-wrapper">
+                <input id="image-upload-input" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden>
+                <textarea id="msg-input" rows="1" placeholder="输入消息…" autocomplete="off" enterkeyhint="send"></textarea>
+                <button id="send-btn" class="send-btn" title="发送">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
                     <line x1="22" y1="2" x2="11" y2="13"></line><polygon points="22 2 15 22 11 13 2 9 22 2"></polygon>
                   </svg>
                 </button>
-                <button id="abort-btn" class="abort-btn" title="停止生成" hidden aria-label="停止生成">
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
+                <button id="abort-btn" class="abort-btn" title="停止" hidden>
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
                     <rect x="6" y="6" width="12" height="12" rx="2"></rect>
                   </svg>
                 </button>
@@ -251,30 +254,21 @@
         <aside id="git-panel" class="git-panel" aria-label="Git 面板">
           <div class="git-panel-header">
             <span class="git-panel-title">Git</span>
-            <button class="git-panel-close" id="git-panel-close" title="关闭" aria-label="关闭">
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-            </button>
-          </div>
-          <div class="git-panel-tabs-wrap">
             <div class="git-panel-tabs" id="git-panel-tabs">
-              <button type="button" class="git-panel-tab active" data-git-view="status">状态</button>
-              <button type="button" class="git-panel-tab" data-git-view="diff">Diff</button>
-              <button type="button" class="git-panel-tab" data-git-view="log">Log</button>
-              <button type="button" class="git-panel-tab" data-git-view="commit">提交</button>
+              <button class="git-panel-tab active" data-git-view="status">状态</button>
+              <button class="git-panel-tab" data-git-view="diff">Diff</button>
+              <button class="git-panel-tab" data-git-view="log">Log</button>
+              <button class="git-panel-tab" data-git-view="commit">提交</button>
             </div>
+            <button class="git-panel-close" id="git-panel-close" title="关闭">✕</button>
           </div>
           <div class="git-panel-toolbar" id="git-panel-toolbar">
-            <div class="git-toolbar-group git-toolbar-worktree" role="group" aria-label="工作区操作">
-              <span class="git-toolbar-group-label">工作区</span>
-              <button class="git-toolbar-btn primary" data-workspace-action="refresh-git" title="刷新 Git 状态">刷新</button>
-              <button class="git-toolbar-btn" data-workspace-action="git-add-all" title="暂存全部改动">全部暂存</button>
-              <button class="git-toolbar-btn" data-workspace-action="git-commit" title="进入提交视图">去提交</button>
-            </div>
-            <div class="git-toolbar-group git-toolbar-branches" role="group" aria-label="分支操作">
-              <span class="git-toolbar-group-label">分支</span>
-              <button class="git-toolbar-btn" data-workspace-action="git-checkout" title="切换分支">切分支</button>
-              <button class="git-toolbar-btn" data-workspace-action="git-create-branch" title="新建分支">新建分支</button>
-            </div>
+            <button class="git-toolbar-btn primary" data-workspace-action="refresh-git" title="刷新 Git 状态">刷新</button>
+            <button class="git-toolbar-btn" data-workspace-action="git-add-all" title="暂存全部改动">全部暂存</button>
+            <span class="git-toolbar-sep"></span>
+            <button class="git-toolbar-btn" data-workspace-action="git-commit" title="进入提交视图">去提交</button>
+            <button class="git-toolbar-btn" data-workspace-action="git-checkout" title="切换分支">切分支</button>
+            <button class="git-toolbar-btn" data-workspace-action="git-create-branch" title="新建分支">新建分支</button>
           </div>
           <div class="git-panel-scroll">
             <div id="git-panel-content" class="git-panel-body"></div>
@@ -286,6 +280,7 @@
 
   <div id="session-loading-overlay" class="session-loading-overlay" hidden aria-live="polite" aria-hidden="true">
     <div class="session-loading-card" role="status" aria-busy="true">
+      <div class="session-loading-badge">Session</div>
       <div class="session-loading-title">会话加载中</div>
       <div id="session-loading-label" class="session-loading-label">正在整理消息与上下文…</div>
       <div class="session-loading-bar">
@@ -294,9 +289,16 @@
     </div>
   </div>
 
-  <script src="vendor/marked.min.js"></script>
-  <script src="vendor/highlight.min.js"></script>
+  <div id="toast-stack" class="toast-stack" aria-label="系统通知" aria-live="polite"></div>
+
+  <div id="session-sync-hint" class="toast-notification session-sync-hint" hidden role="status" aria-live="polite">
+    <span class="session-sync-dot" aria-hidden="true"></span>
+    <span id="session-sync-hint-label">正在同步最新消息…</span>
+  </div>
+
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/marked/12.0.1/marked.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
   <script src="/qrcode.min.js"></script>
-  <script src="app.js"></script>
+  <script src="app.next.js?v=__APP_NEXT_VERSION__"></script>
 </body>
 </html>

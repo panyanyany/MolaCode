@@ -1,0 +1,170 @@
+/* Password overlays, settings helper text, new chat split button, and CWD label. */
+/* === Force Change Password Overlay === */
+.force-change-overlay {
+  position: fixed; inset: 0;
+  display: flex; align-items: center; justify-content: center;
+  background: var(--force-overlay-background);
+  z-index: 2000;
+  animation: fadeIn 0.25s ease;
+}
+.force-change-panel {
+  text-align: center;
+  padding: 48px 36px;
+  background: var(--panel-background);
+  border: 2px solid var(--panel-border);
+  border-radius: var(--chat-card-radius);
+  width: 90%;
+  max-width: 400px;
+  box-shadow: var(--floating-card-shadow);
+  animation: fadeIn 0.25s ease;
+}
+.force-change-panel .login-logo {
+  width: 56px; height: 56px;
+  margin: 0 auto 12px;
+  background: var(--line);
+  color: var(--surface-strong);
+  border: 2px solid var(--line);
+  border-radius: 0;
+  display: flex; align-items: center; justify-content: center;
+  font-family: var(--font-mono);
+  font-size: 20px; font-weight: 700;
+}
+.force-change-panel h2 {
+  font-family: var(--font-mono);
+  font-size: 22px;
+  margin-bottom: 4px;
+  color: var(--text-primary);
+  font-weight: 700;
+  text-transform: uppercase;
+}
+.force-change-panel p {
+  color: var(--text-secondary);
+  margin-bottom: 24px;
+  font-size: 14px;
+}
+.force-change-form input {
+  width: 100%;
+  padding: 10px 12px;
+  margin-bottom: 10px;
+}
+.fc-submit-btn {
+  --nb-btn-bg: var(--blue);
+  --nb-btn-font-size: 14px;
+  --nb-btn-shadow: 3px 3px 0 var(--line);
+
+  width: 100%;
+  padding: 12px;
+  margin-top: 6px;
+}
+.fc-submit-btn:hover:not(:disabled) {
+  background: var(--yellow);
+  transform: translate(2px, 2px);
+  box-shadow: 1px 1px 0 var(--line);
+}
+.fc-submit-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+.fc-status {
+  margin-top: 10px;
+  font-size: 13px;
+  min-height: 18px;
+  color: var(--text-secondary);
+}
+.fc-status.error { color: var(--danger); }
+.fc-status.success { color: var(--success); }
+
+/* === Password Hint === */
+.password-hint {
+  font-size: 12px;
+  color: var(--text-muted);
+  margin: -4px 0 10px 2px;
+  text-align: left;
+}
+.password-hint.error { color: var(--danger); }
+.password-hint.success { color: var(--success); }
+
+/* === Settings Divider === */
+.settings-divider {
+  height: 2px;
+  background: var(--line);
+  margin: 24px 0;
+}
+
+/* === Settings Section Title === */
+.settings-section-title {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-secondary);
+  margin-bottom: 14px;
+}
+
+/* === 侧边栏工具栏：搜索按钮固定最左，设置固定最右。=== */
+.sidebar-search-row {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+}
+.project-search-input {
+  flex: 1;
+  min-width: 0;
+  min-height: 40px;
+  padding: 0 12px;
+  background: var(--surface-strong);
+  color: var(--text-primary);
+  border: 2px solid var(--button-border);
+  border-radius: var(--button-radius);
+  font-family: var(--font-ui);
+  font-size: 13px;
+  box-shadow: var(--button-shadow-soft);
+  outline: none;
+}
+.project-search-input::placeholder { color: var(--text-muted); }
+.project-search-input:focus-visible {
+  border-color: var(--blue);
+  box-shadow: inset 0 0 0 2px var(--blue);
+}
+.sidebar-search-row .new-chat-btn {
+  flex: 0 0 auto;
+  width: 40px;
+  min-height: 40px;
+  padding: 0;
+  border-radius: var(--button-radius);
+  font-size: 20px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+/* === Chat CWD label === */
+.chat-cwd {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-muted);
+  background: var(--bg-tertiary);
+  border: 2px solid var(--line);
+  border-radius: 2px;
+  padding: 2px 8px;
+  flex-shrink: 0;
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: default;
+}
+
+
+/* 显式 hidden 规则防止 flex 样式覆盖原生隐藏行为。 */
+.sidebar-search-row > [hidden] { display: none; }
+.sidebar-toolbar-actions { display: flex; flex: 1; justify-content: space-between; gap: 8px; }
+.sidebar-toolbar-btn {
+  display: inline-flex; align-items: center; justify-content: center;
+  flex: 0 0 40px; min-height: 40px; padding: 0;
+  color: var(--text-primary); background: var(--surface-strong);
+  border: 2px solid var(--button-border); border-radius: var(--button-radius);
+  box-shadow: var(--button-shadow-soft); cursor: pointer;
+}
+.sidebar-toolbar-btn:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+@media (max-width: 768px) {
+  .sidebar-toolbar-btn { min-height: 44px; flex-basis: 44px; }
+}

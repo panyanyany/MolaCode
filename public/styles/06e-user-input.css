@@ -1,0 +1,62 @@
+/* 当前气泡尚无问题锚点时，原生问答暂显示在输入区上方。 */
+.session-user-input {
+  max-width: min(860px, 100%);
+  max-height: min(42dvh, 360px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  margin: 0 auto 8px;
+  color: var(--text-primary);
+  font-size: 13px;
+}
+.session-user-input[hidden] { display: none; }
+.user-input-card {
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--button-radius);
+  background: var(--surface-strong);
+}
+.user-input-card + .user-input-card { margin-top: 8px; }
+.user-input-heading { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; }
+.user-input-heading strong { flex: 1; min-width: 0; }
+.user-input-close { color: var(--text-primary); background: var(--bg-secondary); border: 1px solid var(--line); border-radius: var(--button-radius); font: inherit; cursor: pointer; }
+.user-input-close { margin-left: auto; padding: 0 7px; line-height: 26px; }
+.user-input-close:disabled { opacity: .5; cursor: default; }
+.user-input-close:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.user-input-heading span, .user-input-hint { color: var(--text-secondary); font-size: 12px; }
+.user-input-details > summary { cursor: pointer; margin-top: 4px; color: var(--text-secondary); }
+.user-input-form { display: grid; gap: 10px; margin-top: 8px; }
+.user-input-question { min-width: 0; border: 0; display: grid; gap: 6px; }
+/* 正文独立排版，列表缩进与代码块限制在卡片宽度内。 */
+.user-input-question-copy { min-width: 0; margin-bottom: 4px; line-height: 1.65; overflow-wrap: anywhere; }
+.user-input-question-copy > * { margin: 0 0 8px; }
+.user-input-question-copy > :last-child { margin-bottom: 0; }
+.user-input-question-copy :is(ul, ol) { padding-inline-start: 1.5em; }
+.user-input-question-copy ul { list-style: disc; }
+.user-input-question-copy ol { list-style: decimal; }
+.user-input-question-copy :is(pre, table) { display: block; max-width: 100%; overflow-x: auto; }
+.user-input-question-copy-plain { white-space: pre-wrap; }
+/* 历史选项保留序号，方便用户在普通输入框中引用。 */
+.msg-segment-question-history > ol { list-style: decimal; overflow-wrap: anywhere; }
+.msg-segment-question-history > .user-input-history-answer { color: var(--text-secondary); white-space: pre-wrap; overflow-wrap: anywhere; }
+.user-input-option { display: flex; align-items: flex-start; gap: 8px; padding: 6px 8px; border: 1px solid var(--line); cursor: pointer; }
+.user-input-option input { margin-top: 4px; accent-color: var(--accent); flex-shrink: 0; }
+.user-input-option > span { min-width: 0; overflow-wrap: anywhere; }
+.user-input-option small { display: block; color: var(--text-secondary); font-size: 12px; }
+.user-input-option:has(input:checked) { background: var(--accent-light); border-color: var(--accent); }
+.user-input-free { width: 100%; min-width: 0; padding: 7px 8px; font: inherit; color: var(--text-primary); background: var(--input-background); border: 1px solid var(--line); border-radius: var(--button-radius); }
+.user-input-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.user-input-actions button { padding: 6px 12px; border: 1px solid var(--line); border-radius: var(--button-radius); font: inherit; cursor: pointer; color: var(--text-primary); background: var(--bg-secondary); }
+.user-input-actions .user-input-submit { background: var(--accent-light); border-color: var(--accent); }
+.user-input-actions button:disabled { opacity: .5; cursor: default; }
+.user-input-actions button[hidden] { display: none; }
+.user-input-actions button:focus-visible, .user-input-free:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.user-input-error { color: var(--danger); padding: 6px 0; }
+/* 移动端保留完整问答与输入框；只让面板内部滚动，避免占满屏幕。 */
+@media (max-width: 728px) {
+  .session-user-input { max-height: 36dvh; }
+  .user-input-option { min-height: 44px; align-items: center; }
+  .user-input-actions button, .user-input-close, .user-input-free { min-height: 44px; }
+}
+
+/* 保留异常原文中的空格、换行和制表符。 */
+.user-input-failure-copy { white-space: pre-wrap; overflow-wrap: anywhere; }

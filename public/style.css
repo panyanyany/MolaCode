@@ -1,1 +1,26 @@
-/* Deprecated: styles moved to public/css/ — loaded via index.html link tags */
+@import url("styles/00-tokens-base.css");
+@import url("styles/00b-theme-localhost-tokens.css");
+@import url("styles/01-base-login.css");
+@import url("styles/02-topbar.css");
+@import url("styles/02b-localhost-theme-overrides-a.css");
+@import url("styles/02c-localhost-theme-overrides-b.css");
+@import url("styles/02d-session-loading.css");
+@import url("styles/03-sidebar.css");
+@import url("styles/03b-project-groups.css");
+@import url("styles/04-chat-shell.css");
+@import url("styles/05-chat-messages.css");
+@import url("styles/05d-message-meta.css");
+@import url("styles/05b-chat-rich-content.css");
+@import url("styles/05c-chat-runtime.css");
+@import url("styles/06-composer.css");
+@import url("styles/06b-model-mobile.css");
+@import url("styles/06d-session-debug.css");
+@import url("styles/06e-user-input.css");
+@import url("styles/07-feedback-settings.css");
+@import url("styles/07b-settings-overlays.css");
+@import url("styles/08-modals-projects.css");
+@import url("styles/08b-directory-import.css");
+@import url("styles/09-workspace-insights.css");
+@import url("styles/10-git-panel.css");
+@import url("styles/10b-git-tree.css");
+@import url("styles/11-files.css");

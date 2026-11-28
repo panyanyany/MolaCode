@@ -1,0 +1,302 @@
+/* Modal shell and new-session project picker. */
+/* === Modal Overlay === */
+.modal-overlay {
+  position: fixed;
+  inset: 0;
+  background: var(--modal-overlay-background);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 500;
+  padding: 16px;
+}
+.modal-panel {
+  background: var(--panel-background);
+  border: 2px solid var(--panel-border);
+  border-radius: var(--chat-card-radius);
+  width: 100%;
+  max-width: 420px;
+  box-shadow: var(--floating-card-shadow);
+  display: flex;
+  flex-direction: column;
+  max-height: 90vh;
+}
+.modal-panel-wide {
+  max-width: 600px;
+}
+.modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16px 20px 12px;
+  border-bottom: 2px solid var(--line);
+  flex-shrink: 0;
+}
+.modal-title {
+  font-family: var(--font-mono);
+  font-weight: 700;
+  font-size: 16px;
+  text-transform: uppercase;
+  color: var(--text-primary);
+}
+.modal-close-btn {
+  --compact-btn-bg: transparent;
+  --compact-btn-color: var(--text-muted);
+
+  font-size: 16px;
+  padding: 4px 8px;
+}
+.modal-close-btn:hover { /* keep explicit block for readability */ }
+.modal-body {
+  padding: 20px;
+  overflow-y: auto;
+  flex: 1;
+}
+.modal-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  padding: 12px 20px 16px;
+  border-top: 2px solid var(--line);
+  flex-shrink: 0;
+}
+.modal-field-label {
+  display: block;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-secondary);
+  margin-bottom: 8px;
+}
+.modal-field-row {
+  display: flex;
+  gap: 8px;
+}
+.modal-select {
+  width: 100%;
+  padding: 10px 12px;
+}
+.modal-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.modal-text-input {
+  flex: 1;
+  padding: 10px 12px;
+}
+.modal-btn-primary {
+  --nb-btn-bg: var(--blue);
+
+  padding: 9px 20px;
+}
+.modal-btn-primary:hover {
+  /* keep explicit block for readability with shared button base */
+}
+.modal-btn-secondary {
+  --nb-btn-bg: var(--bg-secondary);
+
+  padding: 9px 20px;
+}
+.modal-btn-secondary:hover {
+  /* keep explicit block for readability with shared button base */
+}
+.modal-btn-danger {
+  --nb-btn-bg: var(--danger, #d44);
+  padding: 9px 20px;
+}
+.modal-btn-danger:hover {
+  /* keep explicit block for readability with shared button base */
+}
+.modal-btn-primary:disabled,
+.modal-btn-secondary:disabled,
+.modal-btn-danger:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+  transform: none;
+  box-shadow: 2px 2px 0 var(--line);
+}
+.modal-loading, .modal-empty {
+  text-align: center;
+  color: var(--text-muted);
+  padding: 32px 0;
+  font-size: 14px;
+}
+
+/* === New Session Project Picker === */
+.modal-panel-project {
+  max-width: 720px;
+}
+.modal-body-project {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+.project-flow-shell {
+  gap: 18px;
+}
+.project-picker-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+}
+.project-picker-head-copy {
+  min-width: 0;
+}
+.project-picker-summary {
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--text-secondary);
+}
+.project-picker-total {
+  flex-shrink: 0;
+  padding: 5px 10px;
+  border: 2px solid var(--line);
+  border-radius: 2px;
+  background: var(--bg-secondary);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-primary);
+}
+.project-picker-list {
+  display: grid;
+  gap: 10px;
+}
+.project-picker-item {
+  position: relative;
+  width: 100%;
+  padding: 15px 48px 15px 16px;
+  border: 2px solid var(--line);
+  border-radius: 2px;
+  background: var(--surface);
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+  box-shadow: 3px 3px 0 var(--line);
+  transition: transform 150ms ease, box-shadow 150ms ease, background 150ms ease;
+  touch-action: manipulation;
+}
+.project-picker-item:hover {
+  background: var(--accent-light);
+  transform: translate(2px, 2px);
+  box-shadow: 1px 1px 0 var(--line);
+}
+.project-picker-item-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.project-picker-item-tag,
+.project-picker-item-count {
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+  padding: 3px 8px;
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.project-picker-item-tag {
+  background: var(--yellow);
+  color: var(--text-primary);
+}
+.project-picker-item-count {
+  background: var(--bg-secondary);
+  color: var(--text-secondary);
+}
+.project-picker-item-name {
+  display: block;
+  padding-right: 8px;
+  font-family: var(--font-mono);
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1.35;
+  text-transform: uppercase;
+  color: var(--text-primary);
+  word-break: break-word;
+}
+.project-picker-item-path {
+  display: block;
+  margin-top: 7px;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--text-secondary);
+  word-break: break-all;
+}
+.project-picker-item-note {
+  display: block;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--inline-note-border);
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text-secondary);
+}
+.project-picker-item-arrow {
+  position: absolute;
+  right: 14px;
+  top: 50%;
+  font-size: 24px;
+  line-height: 1;
+  color: var(--text-muted);
+  transform: translateY(-50%);
+  transition: transform 150ms ease, color 150ms ease;
+}
+.project-picker-item:hover .project-picker-item-arrow {
+  color: var(--text-primary);
+  transform: translate(2px, -50%);
+}
+.project-picker-actions {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+}
+.project-picker-action-btn {
+  --nb-btn-bg: var(--blue);
+  --nb-btn-font-size: 12px;
+  --nb-btn-shadow: 3px 3px 0 var(--line);
+  --nb-btn-hover-shift: 2px;
+
+  min-height: 46px;
+  padding: 10px 14px;
+  letter-spacing: 0.05em;
+  transition: transform 150ms ease, box-shadow 150ms ease, background 150ms ease;
+  touch-action: manipulation;
+}
+.project-picker-action-btn.primary {
+  --nb-btn-bg: var(--blue);
+  color: var(--text-primary);
+}
+.project-picker-action-btn.secondary {
+  --nb-btn-bg: var(--bg-secondary);
+  color: var(--text-primary);
+}
+.project-picker-action-btn:hover {
+  /* keep explicit block for readability with shared button base */
+}
+.project-picker-action-btn:active {
+  transform: translate(3px, 3px);
+  box-shadow: none;
+}
+.project-picker-helper {
+  padding: 12px 14px;
+  border: 2px solid var(--line);
+  border-radius: 0;
+  background: var(--accent-light);
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.7;
+}
+

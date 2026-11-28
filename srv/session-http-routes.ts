@@ -1,0 +1,64 @@
+// 会话相关 HTTP 路由装配层：http-handlers 只需调用一个统一入口。
+import { createToolDetailsHandler } from './session-tool-details';
+import { setupSessionHttpSnapshot } from './session-http-snapshot';
+import { setupSessionHttpPreviews } from './session-http-previews';
+import { createHttpApiResponder } from './http-api-utils';
+
+type SessionHttpRouteDeps = {
+  initialHistoryCount: number;
+  hasActiveToken: (token: string) => boolean;
+  loadSession: (sessionId: string) => Record<string, any> | null;
+  buildSessionSnapshot: (
+    session: Record<string, any>,
+    overrides?: Record<string, unknown>,
+  ) => Record<string, any>;
+  buildSessionMessagesForClient: (
+    session: Record<string, any>,
+    recentCount?: number,
+  ) => { messages: unknown[]; totalCount: number };
+  resolveMessageForToolDetails: (session: Record<string, any>, messageId: string) => Record<string, any> | null;
+  buildSessionPreview: (sessionId: string, limit?: number) => Record<string, any> | null;
+  writeHeadWithSecurity: (res: any, statusCode: number, headers?: Record<string, unknown>) => void;
+  plog?: (...args: unknown[]) => void;
+};
+
+export function createSessionHttpRoutes(deps: SessionHttpRouteDeps) {
+  // 安全响应头必须由 server 装配层传入；会话 API 不能绕过全站统一策略。
+  const api = createHttpApiResponder({ writeHeadWithSecurity: deps.writeHeadWithSecurity });
+  const snapshots = setupSessionHttpSnapshot({
+    initialHistoryCount: deps.initialHistoryCount,
+    hasActiveToken: deps.hasActiveToken,
+    loadSession: deps.loadSession,
+    buildSessionSnapshot: deps.buildSessionSnapshot,
+    buildSessionMessages: deps.buildSessionMessagesForClient,
+    api,
+    plog: deps.plog as any,
+  });
+  const details = createToolDetailsHandler({ ...deps, api, resolveMessageForToolDetails: deps.resolveMessageForToolDetails });
+  const previews = setupSessionHttpPreviews({
+    hasActiveToken: deps.hasActiveToken,
+    buildSessionPreview: deps.buildSessionPreview,
+    api,
+    plog: deps.plog as any,
+  });
+
+  /** 统一判断会话 API；返回 true 表示响应已完成。 */
+  function handleSessionHttpRequest(req: any, res: any, url: URL): boolean {
+    if (req.method !== 'GET') return false;
+    if (/^\/api\/sessions\/[^/]+\/tool-details$/.test(url.pathname)) {
+      details(req, res, url);
+      return true;
+    }
+    if (url.pathname === '/api/sessions/previews') {
+      previews.handleSessionPreviewsRequest(req, res, url);
+      return true;
+    }
+    if (url.pathname.startsWith('/api/sessions/') && url.pathname.endsWith('/snapshot')) {
+      snapshots.handleSessionSnapshotRequest(req, res, url);
+      return true;
+    }
+    return false;
+  }
+
+  return { handleSessionHttpRequest };
+}

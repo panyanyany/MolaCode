@@ -1,0 +1,346 @@
+/* Workspace insights panel and insight cards. */
+/* === Workspace Insights === */
+.workspace-insights {
+  display: none;
+  width: 320px;
+  border-left: 2px solid var(--line);
+  background: var(--surface);
+  flex-shrink: 0;
+  overflow: hidden;
+}
+.workspace-insights.visible {
+  display: flex;
+  flex-direction: column;
+}
+.workspace-insights-scroll {
+  flex: 1;
+  overflow-y: auto;
+  padding: 16px;
+}
+.workspace-insights-content {
+  font-size: 14px;
+  color: var(--text-secondary);
+  line-height: 1.6;
+}
+
+/* === Workspace Insights Components === */
+.insights-shell {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.insights-hero {
+  padding: 16px;
+  border: 2px solid var(--line);
+  border-radius: 0;
+  background: var(--surface-strong);
+  box-shadow: 3px 3px 0 var(--line);
+}
+
+.insights-hero-stats {
+  display: flex;
+  gap: 0;
+}
+
+.insights-hero-stat {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 8px;
+  border-right: 2px solid var(--line);
+}
+
+.insights-hero-stat:last-child {
+  border-right: none;
+}
+
+.insights-hero-stat span {
+  font-size: 11px;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.insights-hero-stat strong {
+  font-family: var(--font-mono);
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.insights-card {
+  padding: 14px 16px;
+  border: 2px solid var(--line);
+  border-radius: 0;
+  background: var(--surface-strong);
+  box-shadow: 3px 3px 0 var(--line);
+}
+
+.insights-card-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.insights-card-header h3 {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: 14px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-primary);
+}
+
+.insights-card-kicker {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  margin-bottom: 4px;
+}
+
+.insights-status-pill {
+  padding: 3px 10px;
+  border: 2px solid var(--line);
+  border-radius: 2px;
+  background: var(--bg-tertiary);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+
+.insights-status-pill.running {
+  background: var(--yellow);
+  color: var(--text-primary);
+}
+
+.git-insights-header-main {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.git-insights-branch {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-muted);
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.git-insights-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+.git-insights-track {
+  color: var(--text-muted);
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.git-insights-badges {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.git-insights-badge,
+.git-insights-clean {
+  padding: 3px 8px;
+  border: 1px solid var(--pill-border);
+  border-radius: 999px;
+  background: var(--pill-surface);
+  line-height: 1.2;
+}
+
+.git-insights-badge {
+  color: var(--text-secondary);
+}
+
+.git-insights-badge.staged {
+  color: var(--blue);
+}
+
+.git-insights-badge.modified {
+  color: var(--yellow);
+}
+
+.git-insights-badge.untracked,
+.git-insights-clean {
+  color: var(--text-muted);
+}
+
+.git-insights-badge.conflicted {
+  color: var(--danger);
+  border-color: currentColor;
+  background: var(--danger-soft-strong);
+}
+
+.insights-detail-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.insights-detail-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+}
+
+.insights-detail-item span {
+  color: var(--text-muted);
+}
+
+.insights-detail-item strong {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text-primary);
+}
+
+.insights-note {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--line);
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+:is(.insights-shell, .git-panel-body) .workspace-action-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+:is(.insights-shell, .git-panel-body) .workspace-action-btn {
+  flex: 1;
+  min-width: 108px;
+  min-height: 36px;
+  padding: 8px 12px;
+  border: var(--action-button-border);
+  border-radius: var(--action-button-radius);
+  background: var(--action-button-background);
+  color: var(--action-button-color);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  cursor: pointer;
+  transition: transform 140ms, box-shadow 140ms, background 140ms, border-color 140ms, color 140ms;
+  box-shadow: var(--action-button-shadow);
+}
+
+:is(.insights-shell, .git-panel-body) .workspace-action-btn:hover {
+  background: var(--action-button-hover-background);
+  color: var(--action-button-hover-color);
+  transform: translateY(var(--action-button-hover-shift, -1px));
+  box-shadow: var(--action-button-hover-shadow);
+}
+
+:is(.insights-shell, .git-panel-body) .workspace-action-btn.primary {
+  background: var(--action-button-primary-background);
+  color: var(--action-button-primary-color);
+}
+
+:is(.insights-shell, .git-panel-body) .workspace-action-btn.primary:hover {
+  background: var(--action-button-primary-hover-background);
+  color: var(--action-button-primary-hover-color);
+}
+
+#tunnel-copy-btn {
+  --nb-btn-bg: var(--bg-secondary);
+  border-left: 2px solid var(--line) !important;
+  border-top: none !important;
+  border-right: none !important;
+  border-bottom: none !important;
+  border-radius: 0;
+  padding: 6px 12px;
+}
+
+.git-panel-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px 10px;
+  border-bottom: 2px solid var(--line);
+  background: var(--surface);
+  flex-shrink: 0;
+}
+
+.git-toolbar-btn {
+  flex: 1;
+  min-width: 64px;
+  min-height: 34px;
+  padding: 6px 8px;
+  border: var(--toolbar-button-border);
+  border-radius: var(--toolbar-button-radius);
+  background: var(--toolbar-button-background);
+  color: var(--toolbar-button-color);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 140ms, color 140ms, opacity 140ms, transform 140ms, box-shadow 140ms, border-color 140ms;
+  box-shadow: var(--toolbar-button-shadow);
+}
+.git-toolbar-btn:hover:not(:disabled) {
+  background: var(--toolbar-button-hover-background);
+  color: var(--toolbar-button-hover-color);
+  transform: translateY(-1px);
+}
+.git-toolbar-btn.primary {
+  background: var(--toolbar-button-primary-background);
+  color: var(--toolbar-button-primary-color);
+  border-color: var(--toolbar-button-primary-border);
+}
+.git-toolbar-btn.primary:hover:not(:disabled) {
+  background: var(--toolbar-button-primary-hover-background);
+  border-color: var(--toolbar-button-primary-hover-border);
+  color: var(--toolbar-button-primary-hover-color);
+}
+.git-toolbar-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.git-toolbar-sep {
+  width: 1px;
+  background: var(--line);
+  flex-shrink: 0;
+  align-self: stretch;
+  margin: 3px 2px;
+}
+

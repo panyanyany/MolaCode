@@ -1,0 +1,1988 @@
+import type { ChatMessage, ChatTextDelta } from '../ui/chat/types';
+import { beginCompletionScrollTrace, recordCompletionScrollStage } from '../ui/chat/completion-scroll-debug';
+// === Server Message Handlers ===
+// Dispatches WebSocket messages from the server to the correct handler.
+import {
+  gitState,
+  sessionState as stateSessionState,
+  subscribeWorkspaceContext,
+  subscribeAuthToken,
+} from '../state';
+import {
+  normalizeSessionSnapshot, normalizeActiveRuntime, cacheSessionSnapshot,
+  cloneMessages, updateCachedSession, reconcileSessionCacheWithSessions,
+  invalidateSessionCache,
+  getSessionMeta, getAgentModeStorageKey, getSessionCacheDisposition, getSessionContentAuthority,
+} from '../session/cache';
+import { markStreamingAssistantMessage, resolveTurnStartedAtIso } from '../session/streaming-placeholder';
+import { deepClone } from '../utils';
+import { emitWsEvent, onWsEvent } from './events';
+import { getAuthStartedAt, getWsConnectionId, send } from './connection';
+import { getSessionInfoFrameBytes } from './frame-size';
+import { showToast, showBrowserNotification } from '../ui/toast';
+import { CUSTOM_MODEL_OPTION_VALUE, MODE_LABELS } from '../constants';
+import {
+  isCodexBubbleDebugEnabled,
+  logCodexBubbleDebug,
+  logCodexSteeringDebug,
+  logRenderPerformanceDebug,
+  logSessionDebug,
+  logSessionFlowDebug,
+  logSessionLoadDebug,
+} from '../ui/session-debug';
+import { handleRuntimeActivityMessage } from '../ui/runtime-activity';
+import { toRuntimeActivitySegment, upsertRuntimeActivitySegment } from '../ui/chat/runtime-activity-segments';
+import { handleAssetVersionChangedMessage } from './asset-version';
+import { createSessionPreviewQueue } from '../session/session-preview-queue';
+import { prefetchHttpSessionSnapshot, resetHttpSessionSnapshotCache } from '../session/http-session-loader';
+import { createSessionLoadContext, getActiveSessionLoadContext } from '../session/session-load-context';
+import { getHistoryResponseIgnoreReason } from '../session/history-request';
+import {
+  acceptsHistoryResponse,
+  finishHistoryChunk,
+  clearHistoryTask,
+} from '../session/history-task-queue';
+import { SessionSynchronizer, type SessionSyncResult, type SessionSyncStatus } from '../session/session-synchronizer';
+import { decideSessionSnapshotApplication } from '../session/snapshot-sequence';
+import { shouldPreserveStreamingSnapshot } from '../session/session-snapshot-policy';
+import { hasUnrenderedSnapshotUserMessages } from '../ui/chat/dom';
+import { mergeSnapshotHistoryWindow } from '../session/history-window-policy';
+import { resolveSnapshotWritePolicy } from '../session/snapshot-write-policy';
+import { logProjectRemoveDebug } from '../ui/project-remove-debug';
+import { createSessionSyncRecovery, type SnapshotApplicationResult } from '../session/session-sync-recovery';
+import { isAssistantLifecycleEvent } from '../session/message-protocol';
+import { matchesSessionLoad } from '../session/session-load-identity';
+import { setupRelaySessionControls } from "../ui/relay-session-controls";
+import { showSidebarContextMenu } from "../ui/sidebar";
+let relayControls: ReturnType<typeof setupRelaySessionControls> | undefined;
+// ---------------------------------------------------------------------------
+// DI interface
+// ---------------------------------------------------------------------------
+
+export interface MessageHandlerDeps {
+  // DOM refs
+  loginOverlay: HTMLElement;
+  appEl: HTMLElement;
+  loginError: HTMLElement;
+  rememberPw: HTMLInputElement | null;
+  chatTitle: HTMLElement;
+  modeSelect: HTMLSelectElement;
+  msgInput: HTMLTextAreaElement;
+  costDisplay: HTMLElement;
+  sendBtn: HTMLElement;
+  abortBtn: HTMLElement;
+
+  // Session / chat
+  openSession: (id: string, opts?: any) => void;
+  resetChatView: (agent: string) => void;
+  restoreInitialSession: (agent: string) => void;
+  renderSessionList: () => void;
+  updateSessionItemLoadedMessageCount?: (sessionId: string) => void;
+  setCurrentSessionRunningState: (running: boolean) => void;
+  applySessionSnapshot: (snapshot: any, opts?: any) => void;
+  finalizeLoadedSession: (sessionId: string) => void;
+  finishSessionSwitch: (sessionId: string) => void;
+  isBlockingSessionLoad: (sessionId: string) => boolean;
+  prependHistoryMessages: (messages: any[], opts?: any) => { prependedCount: number; skippedCount: number };
+
+  // Rendering
+  renderWorkspaceInsights: () => void;
+  renderGitPanel: () => void;
+  updateGitPanelBadge: () => void;
+  appendError: (msg: string, opts?: any) => void;
+  appendSystemMessage: (msg: string | any) => void;
+  clearSessionLoading: (sessionId?: string, loadRequestId?: string) => void;
+  startGenerating: (source?: string) => void;
+  startNextStreamingTurn: () => void;
+  finishGenerating: (sessionId?: string, source?: string) => void;
+  /** 按权威运行态渲染输入区发送/停止按钮；唯一入口。 */
+  renderComposerRunState: (running: boolean) => void;
+  renderStreamingSegments: (segments: any[]) => void;
+  appendStreamingTextSegment: (text: string) => void;
+  updateStreamingAssistantMeta: (message: any) => void;
+  appendToolCall: (id: string, name: string, input: any, done: boolean, kind?: string | null, meta?: any) => void;
+  updateToolCall: (id: string, result: any) => void;
+  flushRender: () => void;
+  scheduleRender: () => void;
+  /** 流式文字增量的性能统计回调；不写入气泡内容。 */
+  recordStreamingDeltaMetrics: (textLength: number) => void;
+  markStreamingProcessTextSegments: () => void;
+  renderPendingAttachments: () => void;
+  autoResize: () => void;
+
+  // Auth / password
+  showForceChangePassword: () => void;
+  restoreRememberedPasswordInput: () => void;
+  saveRememberedPassword: (pw: string) => void;
+  clearRememberedPassword: () => void;
+  handlePasswordChanged: (msg: any) => void;
+  handleForcedLogout: (msg: any) => void;
+
+  // Model pickers / UI
+  updateAgentScopedUI: () => void;
+  showOptionPicker: (title: string, opts: any[], active: string, cb: (v: string) => void) => void;
+  showClaudeModelPicker: (entries: any[], models: any[], current: string, currentFull: string, onSelect?: (value: string) => void) => void;
+  getCodexModelOptions: () => any[];
+  getOpenCodeModelOptions: () => any[];
+  getModelConfigCache: () => any;
+
+  // Dynamic callbacks (may change over session lifetime)
+  getNativeSessions: () => ((groups: any[]) => void) | null;
+  getCodexSessions: () => ((sessions: any[]) => void) | null;
+  getCwdSuggestions: () => ((paths: any[]) => void) | null;
+  getDirectoryListing: () => ((msg: any) => void) | null;
+
+  // Mutable state — app.ts is source of truth in Phase 2
+  connectionState: any;
+  sessionState: any;
+  composeState: any;
+  getPendingAuthPassword: () => string | null;
+  setPendingAuthPassword: (v: string | null) => void;
+  getSelectedAgent: () => string;
+  setModelConfigCache: (v: any) => void;
+  setCodexConfigCache: (v: any) => void;
+  setOpencodeConfigCache: (v: any) => void;
+  setProjects: (v: any[]) => void;
+  getProjects: () => any[];
+  getPendingProjectSaveCallback: () => ((projects: any[]) => void) | null;
+  setPendingProjectSaveCallback: (v: ((projects: any[]) => void) | null) => void;
+}
+
+let _d: MessageHandlerDeps | null = null;
+const previewQueue = createSessionPreviewQueue();
+let previewAuthListenerInstalled = false;
+const resumedRuntimeIds = new Map<string, string>();
+const resumedSessionIds = new Set<string>();
+const terminalAssistantKeys = new Set<string>();
+const assistantKey = (sessionId: string, messageId: string): string => `${sessionId}\0${messageId}`;
+const sessionSynchronizer = new SessionSynchronizer();
+export const sessionSyncRecovery = createSessionSyncRecovery(sessionSynchronizer, {
+  getState: () => _d!.sessionState,
+  open: (sessionId, options) => _d!.openSession(sessionId, options),
+  publish: publishSessionSyncStatus,
+  logFailure: (sessionId, reason) => logSessionLoadDebug('ws:session-event:snapshot-recovery-failed', { sessionId, reason }),
+  notifyRetry: sessionId => showToast('会话同步需要重试，当前内容已保留。', sessionId),
+});
+
+/** 录制检查点保留同步器和恢复去重信息，供隔离回放初始化。 */
+export function captureMessageHandlerCheckpoint() {
+  return { synchronization: sessionSynchronizer.captureCheckpoint(),
+    resumedRuntimeIds: [...resumedRuntimeIds], resumedSessionIds: [...resumedSessionIds],
+    terminalAssistantKeys: [...terminalAssistantKeys],
+    previewVersions: previewQueue.capture(), ...previewQueue.checkpoint() };
+}
+
+/** 此入口只供隔离回放恢复初态，不接收服务器诊断动作。 */
+export function restoreMessageHandlerCheckpoint(checkpoint: ReturnType<typeof captureMessageHandlerCheckpoint>): void {
+  previewQueue.restore(checkpoint.previewVersions ?? [], checkpoint.preloadingSessionIds, checkpoint.activePreloadBatch,
+    checkpoint.previewFallbacks, getPreviewQueueOptions());
+  sessionSynchronizer.restoreCheckpoint(checkpoint.synchronization);
+  resumedRuntimeIds.clear(); for (const [id, runtime] of checkpoint.resumedRuntimeIds) resumedRuntimeIds.set(id, runtime);
+  resumedSessionIds.clear(); for (const id of checkpoint.resumedSessionIds) resumedSessionIds.add(id);
+  terminalAssistantKeys.clear(); for (const key of checkpoint.terminalAssistantKeys ?? []) terminalAssistantKeys.add(key);
+}
+
+function logSessionFlow(event: string, payload: Record<string, unknown>): void {
+  logSessionFlowDebug(event, payload);
+}
+
+/** 正常调度和检查点恢复共用适配，WS 结束后补取最新版本也有完整应用与认证边界。 */
+function getPreviewQueueOptions() {
+  return {
+    // 初态恢复可先于 handler 装配；真正发请求时才读取当前认证，不能在纯恢复步骤依赖 UI。
+    get authToken() { return _d!.connectionState.authToken; },
+    apply: (message: Record<string, unknown>) => {
+      if (message.type === 'session_info') applyPreviewSnapshot(message);
+      else handleServerMessage(message);
+    },
+    fallback: (sessionId: string, loadRequestId: string) => {
+      if (_d!.connectionState.ws?.readyState !== WebSocket.OPEN) return false;
+      send({ type: 'preload_session', sessionId, loadRequestId, loadSource: 'session_list_preload', loadKind: 'preload' });
+      return true;
+    },
+    log: logSessionLoadDebug,
+  };
+}
+
+function streamingSnapshotDisplayModel(snapshot: any): string {
+  if (snapshot?.turnModel) return snapshot.turnModel.displayModel || snapshot.turnModel.model || '';
+  return String(
+    snapshot?.activeRuntime?.displayModel
+      || snapshot?.activeRuntime?.model
+      || snapshot?.displayModel
+      || snapshot?.model
+      || '',
+  ).trim();
+}
+
+function ensureCachedStreamingAssistantMessage(snapshot: any): any {
+  if (!Array.isArray(snapshot.messages)) snapshot.messages = [];
+  const displayModel = streamingSnapshotDisplayModel(snapshot);
+  const explicitModel = String((snapshot.turnModel ? snapshot.turnModel.model : snapshot.model) || '').trim();
+  const nowIso = new Date().toISOString();
+  // 本页新起的一轮没有服务端投影：状态与等待起点必须在这里补，否则 meta 会显示成「完成」。
+  const turnStartedAt = resolveTurnStartedAtIso(snapshot.messages, nowIso);
+  const lastMessage = snapshot.messages[snapshot.messages.length - 1];
+  if (lastMessage?.role === 'assistant') {
+    if (!Array.isArray(lastMessage.segments)) lastMessage.segments = [];
+    if (snapshot.turnModel) Object.assign(lastMessage, snapshot.turnModel);
+    else {
+      if (!lastMessage.model && explicitModel) lastMessage.model = explicitModel;
+      if (!lastMessage.displayModel && displayModel) lastMessage.displayModel = displayModel;
+    }
+    markStreamingAssistantMessage(lastMessage, turnStartedAt);
+    return lastMessage;
+  }
+  const message = {
+    role: 'assistant',
+    content: '',
+    segments: [],
+    toolCalls: [],
+    ...(snapshot.turnModel ?? { model: explicitModel, displayModel }),
+    status: 'streaming',
+    turnStartedAt,
+    timestamp: nowIso,
+    firstResponseAt: '',
+    lastAppendedAt: '',
+  };
+  snapshot.messages.push(message);
+  return message;
+}
+
+// 将缓存中的流式 assistant 切换到下一条独立 Codex turn。
+function startNextCachedStreamingTurn(sessionId: string): void {
+  updateCachedSession(sessionId, (snapshot) => {
+    const previous = ensureCachedStreamingAssistantMessage(snapshot);
+    const nowIso = new Date().toISOString();
+    const nextMessage = {
+      role: 'assistant',
+      content: '',
+      segments: [],
+      toolCalls: [],
+      model: previous.model || '',
+      displayModel: previous.displayModel || '',
+      status: 'streaming',
+      // 同一轮里的下一个 turn 与服务端 entry.startedAtMs 口径一致：沿用本轮起点。
+      turnStartedAt: previous.turnStartedAt || resolveTurnStartedAtIso(snapshot.messages, nowIso),
+      timestamp: nowIso,
+      firstResponseAt: '',
+      lastAppendedAt: '',
+    };
+    snapshot.messages.push(nextMessage);
+    snapshot.isRunning = true;
+    snapshot.complete = false;
+    logCodexBubbleDebug('cache-boundary', {
+      sessionId,
+      messageCount: snapshot.messages.length,
+      assistantCount: snapshot.messages.filter((item: any) => item?.role === 'assistant').length,
+      previousMessageIndex: snapshot.messages.indexOf(previous),
+      nextMessageIndex: snapshot.messages.indexOf(nextMessage),
+    });
+  });
+}
+
+function touchAssistantMessageTimes(message: any, nowIso = new Date().toISOString()): void {
+  if (!message.firstResponseAt) {
+    message.firstResponseAt = message.timestamp || nowIso;
+  }
+  message.lastAppendedAt = nowIso;
+}
+
+function messageSignature(message: any): string {
+  if (!message || typeof message !== 'object') return '';
+  return JSON.stringify({
+    role: message.role || '',
+    timestamp: message.timestamp || '',
+    content: message.content ?? '',
+    attachments: Array.isArray(message.attachments) ? message.attachments : [],
+    segments: Array.isArray(message.segments) ? message.segments : [],
+    toolCalls: Array.isArray(message.toolCalls) ? message.toolCalls : [],
+  });
+}
+
+function prependMessagesWithoutDuplication(existingMessages: any[], incomingMessages: any[]): any[] {
+  const existing = Array.isArray(existingMessages) ? existingMessages : [];
+  const incoming = Array.isArray(incomingMessages) ? incomingMessages : [];
+  if (incoming.length === 0) return existing;
+  const seen = new Set(existing.map((message) => messageSignature(message)).filter(Boolean));
+  const dedupedIncoming = incoming.filter((message) => {
+    const signature = messageSignature(message);
+    if (!signature || seen.has(signature)) return false;
+    seen.add(signature);
+    return true;
+  });
+  return dedupedIncoming.concat(existing);
+}
+
+function syncCachedStreamingState(sessionId: string | null | undefined, updater: (snapshot: any, message: any) => void, rebuildTools = false) {
+  const safeSessionId = typeof sessionId === 'string' ? sessionId : '';
+  if (!safeSessionId) return;
+  const updated = updateCachedSession(safeSessionId, (snapshot) => {
+    const message = ensureCachedStreamingAssistantMessage(snapshot);
+    snapshot.isRunning = true;
+    snapshot.complete = false;
+    updater(snapshot, message);
+    if (!Array.isArray(message.segments)) message.segments = [];
+    const textContent = message.segments
+      .filter((segment: any) => segment?.type === 'text' && segment.phase !== 'process' && typeof segment.text === 'string')
+      .map((segment: any) => segment.text)
+      .join('');
+    message.content = textContent;
+    // 文本/运行状态增量不改变工具投影，保留工具对象身份和已计算的 JSON 权重。
+    if (rebuildTools || !Array.isArray(message.toolCalls)) message.toolCalls = message.segments
+      .filter((segment: any) => segment?.type === 'tool_call')
+      .map((segment: any) => ({
+        id: segment.id,
+        name: segment.name,
+        input: segment.input,
+        result: segment.result,
+        kind: segment.kind || null,
+        meta: segment.meta || null,
+        done: segment.done !== false,
+      }));
+    if (_d!.sessionState.currentAgent === 'codex' && isCodexBubbleDebugEnabled()) {
+      logCodexBubbleDebug('cache-update', {
+        sessionId: safeSessionId,
+        messageCount: snapshot.messages.length,
+        assistantCount: snapshot.messages.filter((item: any) => item?.role === 'assistant').length,
+        currentMessageIndex: snapshot.messages.indexOf(message),
+        segmentCount: message.segments.length,
+        toolCallCount: message.toolCalls.length,
+        contentLength: String(message.content || '').length,
+        messageIdentity: message.clientMessageId || message.timestamp || null,
+        messageOrder: snapshot.messages.slice(-12).map((item: any) => ({
+          role: item?.role || null,
+          identity: item?.clientMessageId || item?.timestamp || null,
+          contentLength: String(item?.content || '').length,
+        })),
+      });
+    }
+  });
+  // recipe 只修改草稿；UI 必须接收最终对象，不能把已撤销的 Immer Proxy 留在事件回调中。
+  const message = updated?.messages[updated.messages.length - 1];
+  if (message) _d!.updateStreamingAssistantMeta(message);
+  return message;
+}
+
+function summarizeSessionSnapshotDecision(sessionId: string, incomingSnapshot: any): Record<string, unknown> {
+  const cached = stateSessionState.sessionCache.get(sessionId) as any;
+  return {
+    sessionId,
+    cachedUpdated: cached?.snapshot?.updated || cached?.version || null,
+    incomingUpdated: incomingSnapshot?.updated || null,
+    cachedCount: Array.isArray(cached?.snapshot?.messages) ? cached.snapshot.messages.length : null,
+    incomingCount: Array.isArray(incomingSnapshot?.messages) ? incomingSnapshot.messages.length : null,
+    cachedIsRunning: cached?.snapshot?.isRunning ?? null,
+    incomingIsRunning: incomingSnapshot?.isRunning ?? null,
+  };
+}
+
+export function mergeSnapshotMetadataPreservingMessages(incomingSnapshot: any): any {
+  const sessionId = String(incomingSnapshot?.sessionId || '').trim();
+  const cached = sessionId ? (stateSessionState.sessionCache.get(sessionId) as any)?.snapshot : null;
+  if (!cached?.messages) return incomingSnapshot;
+  // 替换语义、历史进度计算和“是否保留旧消息”统一由历史窗口策略决定。
+  return mergeSnapshotHistoryWindow(cached, incomingSnapshot);
+}
+
+export function setupMessageHandlers(deps: MessageHandlerDeps): void {
+  _d = deps;
+  if (!previewAuthListenerInstalled) {
+    previewAuthListenerInstalled = true;
+    subscribeAuthToken(() => { previewQueue.reset(); sessionSynchronizer.restoreCheckpoint([]); terminalAssistantKeys.clear(); });
+    onWsEvent('connection_disconnected', () => previewQueue.disconnected());
+  }
+}
+
+// 页面入口显式安装界面；协议依赖注入不读取或创建 DOM。
+export function setupRelaySessionUi(): void {
+  if (!_d) throw new Error('请先初始化消息处理器');
+  const deps = _d;
+  relayControls?.dispose();
+  relayControls = setupRelaySessionControls({
+    getContext: () => ({sessionId:deps.sessionState.currentSessionId,agent:deps.sessionState.currentAgent,cwd:deps.sessionState.currentCwd}),
+    send, showMenu:showSidebarContextMenu, prompt:(message,initial)=>window.prompt(message,initial),
+    notify:showToast,showSummary:message=>deps.appendSystemMessage(message),
+    openSession:id=>deps.openSession(id,{forceSync:true}),subscribeContext:subscribeWorkspaceContext,
+  });
+}
+
+function isActiveSessionScopedMessage(msg: any): boolean {
+  const scopedSessionId = typeof msg?.sessionId === 'string' ? msg.sessionId.trim() : '';
+  if (!scopedSessionId) return true;
+  const currentSessionId = String(_d!.sessionState.currentSessionId || '').trim();
+  return !!currentSessionId && scopedSessionId === currentSessionId;
+}
+
+// ---------------------------------------------------------------------------
+// Individual handlers
+// ---------------------------------------------------------------------------
+
+function handleAuthResultMessage(msg: any): void {
+  const pendingAuthPassword = _d!.getPendingAuthPassword();
+  if (msg.success) {
+    const authStarted = getAuthStartedAt();
+    logSessionLoadDebug('client:auth-result', {
+      success: true,
+      durationMs: authStarted > 0 ? Date.now() - authStarted : null,
+    });
+    if (pendingAuthPassword !== null) {
+      if (_d!.rememberPw?.checked) _d!.saveRememberedPassword(pendingAuthPassword);
+      else _d!.clearRememberedPassword();
+      _d!.setPendingAuthPassword(null);
+    }
+    _d!.connectionState.authToken = msg.token;
+    localStorage.setItem('webcoding-token', msg.token);
+    document.dispatchEvent(new CustomEvent('webcoding-auth-restored'));
+    _d!.loginOverlay.hidden = true;
+    _d!.appEl.hidden = false;
+    send({ type: 'get_codex_config' });
+    send({ type: 'get_opencode_config' });
+    send({ type: 'get_projects' });
+    send({ type: 'get_quick_messages' });
+    send({ type: 'get_debug_settings' });
+    if (msg.mustChangePassword) {
+      _d!.showForceChangePassword();
+    } else {
+      _d!.connectionState.pendingInitialSessionLoad = true;
+    }
+    return;
+  }
+  logSessionLoadDebug('client:auth-result', { success: false });
+  const attemptedPassword = pendingAuthPassword;
+  _d!.setPendingAuthPassword(null);
+  _d!.connectionState.authToken = null;
+  localStorage.removeItem('webcoding-token');
+  document.dispatchEvent(new CustomEvent('webcoding-auth-failed'));
+  _d!.loginOverlay.hidden = false;
+  _d!.appEl.hidden = true;
+  if (attemptedPassword === null) _d!.restoreRememberedPasswordInput();
+  _d!.loginError.textContent = msg.error || '密码错误';
+  _d!.loginError.hidden = false;
+}
+
+function handleSessionDebugMessage(msg: any): void {
+  if (!['connection-efficiency', 'codex-steering'].includes(msg?.group) || typeof msg?.event !== 'string') return;
+  if (msg.group === 'codex-steering') {
+    logCodexSteeringDebug(msg.event, {
+      ...(msg.payload && typeof msg.payload === 'object' ? msg.payload : {}),
+      source: 'server',
+    });
+    return;
+  }
+  logSessionLoadDebug(msg.event, {
+    ...(msg.payload && typeof msg.payload === 'object' ? msg.payload : {}),
+    // 认证回执将页面连接编号和服务端 wsId 对齐，便于区分多个查看者。
+    ...(msg.event === 'server:auth-success' ? { connectionId: getWsConnectionId() } : {}),
+    source: 'server',
+  });
+}
+
+function handleSessionListMessage(msg: any): void {
+  const incomingSessions = Array.isArray(msg.sessions) ? msg.sessions : [];
+  const currentSessionId = String(_d!.sessionState.currentSessionId || '').trim();
+  const shouldPreserveCurrentRunning = !!(
+    currentSessionId &&
+    (_d!.composeState.isGenerating || _d!.sessionState.currentSessionRunning)
+  );
+  const nextSessions = shouldPreserveCurrentRunning
+    ? incomingSessions.map((session: any) => {
+      if (String(session?.id || '').trim() !== currentSessionId) return session;
+      if (session?.isRunning) return session;
+      return { ...session, isRunning: true };
+    })
+    : incomingSessions;
+  logSessionFlow('ws:session-list', {
+    count: nextSessions.length,
+    currentSessionId: _d!.sessionState.currentSessionId || null,
+    pendingInitialSessionLoad: !!_d!.connectionState.pendingInitialSessionLoad,
+    activeLoadSessionId: _d!.sessionState.activeSessionLoad?.sessionId || null,
+    currentSessionRunning: !!_d!.sessionState.currentSessionRunning,
+    isGenerating: !!_d!.composeState.isGenerating,
+  });
+  _d!.sessionState.sessions = nextSessions;
+  stateSessionState.sessions = _d!.sessionState.sessions;
+  previewQueue.retain(new Set(nextSessions.map((session: { id?: unknown }) => String(session.id))));
+  reconcileSessionCacheWithSessions();
+  _d!.renderSessionList();
+  const preloadSessionIds: string[] = [];
+  for (const session of (_d!.sessionState.sessions || [])) {
+    const sessionId = String(session?.id || '').trim();
+    if (!sessionId || sessionId === _d!.sessionState.currentSessionId) continue;
+    const cacheDisposition = getSessionCacheDisposition(sessionId);
+    if (cacheDisposition === 'strong') continue;
+    if (cacheDisposition === 'miss') previewQueue.forget(sessionId);
+    // 每次提交最新期望，队列统一处理成功去重、在途版本变化与完成后补取。
+    preloadSessionIds.push(sessionId);
+  }
+  if (preloadSessionIds.length > 0) {
+    // 新前端批量预览走 HTTP；单个请求失败时才逐个降级到原 WebSocket preload。
+    previewQueue.enqueue(preloadSessionIds.map(id => {
+      const meta = getSessionMeta(id);
+      return { id, version: meta?.updated ? `${meta.updated}:${!!meta.isRunning}` : null };
+    }), getPreviewQueueOptions());
+  }
+  if (_d!.sessionState.currentSessionId) {
+    const currentMetaRunning = !!getSessionMeta(_d!.sessionState.currentSessionId)?.isRunning;
+    const shouldPreserveRunningFromSessionList = !currentMetaRunning
+      && (_d!.composeState.isGenerating || _d!.sessionState.currentSessionRunning);
+    if (!shouldPreserveRunningFromSessionList) {
+      _d!.setCurrentSessionRunningState(currentMetaRunning);
+    }
+  }
+  if (_d!.connectionState.pendingInitialSessionLoad) {
+    logSessionFlow('ws:session-list:resolve-initial-load', {
+      currentSessionId: _d!.sessionState.currentSessionId || null,
+      selectedAgent: _d!.getSelectedAgent(),
+    });
+    _d!.connectionState.pendingInitialSessionLoad = false;
+    if (_d!.sessionState.currentSessionId) {
+      _d!.openSession(_d!.sessionState.currentSessionId, {
+        forceSync: true,
+        blocking: false,
+        context: createSessionLoadContext('reconnect_resync'),
+      });
+    } else {
+      _d!.restoreInitialSession(_d!.getSelectedAgent());
+    }
+  } else if (_d!.sessionState.currentSessionId && !getSessionMeta(_d!.sessionState.currentSessionId)) {
+    // Avoid transient session-list jitter during active generation from force-resetting the chat view.
+    if (_d!.composeState.isGenerating || _d!.sessionState.currentSessionRunning) {
+      logSessionFlow('ws:session-list:skip-reset-missing-current', {
+        currentSessionId: _d!.sessionState.currentSessionId,
+        isGenerating: !!_d!.composeState.isGenerating,
+        currentSessionRunning: !!_d!.sessionState.currentSessionRunning,
+      });
+      return;
+    }
+    logSessionFlow('ws:session-list:reset-missing-current', {
+      currentSessionId: _d!.sessionState.currentSessionId,
+      selectedAgent: _d!.getSelectedAgent(),
+    });
+    _d!.resetChatView(_d!.getSelectedAgent());
+  }
+}
+
+/** 预览只在队列完成身份校验后进入真实快照处理；通知订阅者同样不能早于校验。 */
+function applyPreviewSnapshot(msg: any): void {
+  emitWsEvent('session_info', msg);
+  handleSessionInfoMessage(msg);
+}
+
+/** 权威加载先落地，再沿相同入口补齐窗口之后的有序事件。 */
+function handleSessionInfoMessage(msg: any): SnapshotApplicationResult {
+  const sessionId = msg?.sessionId;
+  const awaitingSnapshot = !msg?.orderedEvent && !msg?.preloadOnly && sessionSyncRecovery.needsSnapshot(sessionId);
+  if (!awaitingSnapshot) return applySessionInfoMessage(msg);
+  const decision = sessionSyncRecovery.inspectSnapshot(sessionId, msg);
+  if (decision.kind === 'unrelated') return { outcome: 'rejected' };
+  if (decision.kind === 'invalid') {
+    sessionSyncRecovery.fail(sessionId, 'invalid_snapshot_baseline');
+    _d!.clearSessionLoading(sessionId, msg.loadRequestId);
+    return { outcome: 'rejected' };
+  }
+  const application = applySessionInfoMessage(msg, true);
+  if (application.outcome === 'applied') {
+    const result = sessionSynchronizer.recoverFromSnapshot(sessionId, decision.sequence);
+    applySessionSyncResult(sessionId, result, decision.sequence > 0);
+  }
+  return application;
+}
+
+function applySessionInfoMessage(msg: any, isSnapshotRecovery = false): SnapshotApplicationResult {
+  // 收到时刻：与 manager 记录的请求时刻相减，可把“发请求→收到”和“收到→首屏”分开计时。
+  const receivedAt = Date.now();
+  const rawMessages = Array.isArray(msg?.messages) ? msg.messages : [];
+  logCodexSteeringDebug('client:session-info-before-normalize', {
+    sessionId: msg?.sessionId || null,
+    updated: msg?.updated || null,
+    isRunning: !!msg?.isRunning,
+    messageCount: rawMessages.length,
+    userMessageCount: rawMessages.filter((message: any) => message?.role === 'user').length,
+    messageIdentities: rawMessages.slice(-6).map((message: any) => ({
+      role: message?.role || null,
+      identity: message?.clientMessageId || message?.timestamp || null,
+      contentLength: String(message?.content || '').length,
+    })),
+  });
+  // 是否整体替换由唯一权威策略决定，避免这里再手写 authoritative/replaceMessages 判断。
+  const preferIncomingMessages = resolveSnapshotWritePolicy(msg).replaceMessages;
+  const snapshot = normalizeSessionSnapshot(msg, { preferIncomingMessages });
+  const isActiveSessionLoadResponse = _d!.sessionState.activeSessionLoad?.sessionId === snapshot.sessionId;
+  const knownSnapshotSequence = sessionSynchronizer.getLastAppliedSeq(snapshot.sessionId);
+  const { trackSequence, isStaleSnapshot, shouldReplaceMessages, sameSequenceContentRefresh } = decideSessionSnapshotApplication({
+    message: msg,
+    snapshot,
+    // 缓存运行时使用 { snapshot, version } 包装，沿用既有缓存适配边界。
+    cached: stateSessionState.sessionCache.get(snapshot.sessionId) as any,
+    knownSequence: knownSnapshotSequence,
+    isActiveSessionLoadResponse,
+    isSnapshotRecovery,
+  });
+  // 决策读取旧基线后，再按既有顺序更新同步器、缓存和视图。
+  if (trackSequence && !resolveSnapshotWritePolicy(msg).lossyContent) {
+    sessionSynchronizer.acceptSnapshot(snapshot.sessionId, msg?.eventSequence);
+  }
+  const mergedViewSnapshot = shouldReplaceMessages ? snapshot : mergeSnapshotMetadataPreservingMessages(snapshot);
+  // 非替换快照不能让活动视图回退到服务端尾部短窗口；以缓存消息数作为最终保护边界。
+  const cachedViewSnapshot = stateSessionState.sessionCache.get(snapshot.sessionId) as any;
+  const cachedViewMessages = cachedViewSnapshot?.snapshot?.messages;
+  const useCachedViewMessages = !shouldReplaceMessages
+    && Array.isArray(cachedViewMessages)
+    && cachedViewMessages.length > (Array.isArray(mergedViewSnapshot.messages) ? mergedViewSnapshot.messages.length : 0)
+  const viewSnapshot = useCachedViewMessages
+    ? {
+        ...mergedViewSnapshot,
+        messages: cloneMessages(cachedViewMessages),
+        // 视图沿用更长缓存时，同步分页计数，避免短窗口元数据触发错误的历史状态。
+        historyBuffered: Math.max(
+          cachedViewMessages.length,
+          Number.isFinite(mergedViewSnapshot.historyBuffered) ? Number(mergedViewSnapshot.historyBuffered) : 0,
+        ),
+      }
+    : mergedViewSnapshot;
+  // 服务端偶尔保留 pending 标记但已返回完整数量；数量齐全时应视为完成，避免触发后续历史加载流程。
+  if (Number.isFinite(viewSnapshot.historyBuffered)
+    && Number.isFinite(viewSnapshot.historyTotal)
+    && Number(viewSnapshot.historyBuffered) >= Number(viewSnapshot.historyTotal)) {
+    viewSnapshot.historyPending = false;
+    viewSnapshot.complete = true;
+  }
+  const messages = Array.isArray(viewSnapshot.messages) ? viewSnapshot.messages : [];
+  logRenderPerformanceDebug('session-render-snapshot-decision', {
+    sessionId: snapshot.sessionId || null,
+    currentSessionId: _d!.sessionState.currentSessionId || null,
+    activeLoadSessionId: _d!.sessionState.activeSessionLoad?.sessionId || null,
+    activeLoadContextReason: _d!.sessionState.activeSessionLoad?.context?.reason || null,
+    incomingMessageCount: rawMessages.length,
+    normalizedMessageCount: Array.isArray(snapshot.messages) ? snapshot.messages.length : 0,
+    viewMessageCount: messages.length,
+    shouldReplaceMessages,
+    preferIncomingMessages,
+    sameSequenceContentRefresh,
+    isActiveSessionLoadResponse,
+    isStaleSnapshot,
+    historyPending: !!viewSnapshot.historyPending,
+    historyBuffered: Number.isFinite(viewSnapshot.historyBuffered) ? viewSnapshot.historyBuffered : null,
+    historyTotal: Number.isFinite(viewSnapshot.historyTotal) ? viewSnapshot.historyTotal : null,
+    preloadOnly: !!msg.preloadOnly,
+  });
+  logCodexSteeringDebug('client:session-info-message-window', {
+    sessionId: snapshot.sessionId || null,
+    currentSessionId: _d!.sessionState.currentSessionId || null,
+    messageCount: messages.length,
+    userMessageCount: messages.filter((message: any) => message?.role === 'user').length,
+    shouldReplaceMessages,
+    isRunning: !!viewSnapshot.isRunning,
+  });
+  if (!msg.preloadOnly) {
+    logSessionFlow('ws:session-info', {
+      sessionId: msg.sessionId || null,
+      preloadOnly: false,
+      currentSessionId: _d!.sessionState.currentSessionId || null,
+      activeLoadSessionId: _d!.sessionState.activeSessionLoad?.sessionId || null,
+      activeLoadBlocking: !!_d!.sessionState.activeSessionLoad?.blocking,
+      messageCount: messages.length,
+      isRunning: !!viewSnapshot.isRunning,
+      historyPending: !!viewSnapshot.historyPending,
+      historyBuffered: Number.isFinite(viewSnapshot.historyBuffered) ? viewSnapshot.historyBuffered : null,
+      historyTotal: Number.isFinite(viewSnapshot.historyTotal) ? viewSnapshot.historyTotal : null,
+      shouldReplaceMessages,
+      sameSequenceContentRefresh,
+      eventSequence: msg.eventSequence ?? null,
+      knownSequenceBefore: knownSnapshotSequence,
+    });
+  }
+  if (msg.preloadOnly) {
+    // preload 快照通常只有服务端首屏窗口，不能覆盖客户端已经补齐的历史缓存。
+    const cachedPreloadSnapshot = mergeSnapshotMetadataPreservingMessages(snapshot);
+    logSessionLoadDebug('history:load-context-response', {
+      sessionId: snapshot.sessionId || null,
+      requestSeq: null,
+      loadSource: 'session_list_preload',
+      loadKind: 'preload',
+      loadScope: snapshot.sessionId === _d!.sessionState.currentSessionId ? 'in_session' : 'out_of_session',
+      loadMode: 'session_snapshot',
+      requestedCount: null,
+      requestedRange: null,
+      loadedCountBefore: null,
+      loadedRangeBefore: null,
+      returnedCount: rawMessages.length,
+      returnedRange: Number.isFinite(cachedPreloadSnapshot.historyTotal)
+        ? {
+          start: Math.max(0, Number(cachedPreloadSnapshot.historyTotal) - rawMessages.length),
+          end: Number(cachedPreloadSnapshot.historyTotal),
+        }
+        : null,
+      loadedCountAfter: Array.isArray(cachedPreloadSnapshot.messages) ? cachedPreloadSnapshot.messages.length : 0,
+      loadedRangeAfter: Number.isFinite(cachedPreloadSnapshot.historyTotal)
+        ? {
+          start: Math.max(0, Number(cachedPreloadSnapshot.historyTotal)
+            - (Array.isArray(cachedPreloadSnapshot.messages) ? cachedPreloadSnapshot.messages.length : 0)),
+          end: Number(cachedPreloadSnapshot.historyTotal),
+        }
+        : null,
+      remaining: Number.isFinite(cachedPreloadSnapshot.historyRemaining) ? cachedPreloadSnapshot.historyRemaining : null,
+      preload: true,
+    });
+    cacheSessionSnapshot(cachedPreloadSnapshot);
+    // preload 只改缓存元数据时也会影响侧边栏“已缓存条数”，必须同步刷新既有 DOM。
+    _d!.updateSessionItemLoadedMessageCount?.(snapshot.sessionId);
+    return { outcome: 'rejected' };
+  }
+  document.dispatchEvent(new CustomEvent('webcoding-session-snapshot', {
+    detail: {
+      sessionId: snapshot.sessionId,
+      snapshot,
+      messages: snapshot.messages || [],
+      isStaleSnapshot,
+      orderedEvent: msg.orderedEvent === true,
+    },
+  }));
+
+  const expectedSessionId = _d!.sessionState.activeSessionLoad?.sessionId;
+  const isExpectedResponse = !expectedSessionId || expectedSessionId === msg.sessionId;
+  const isCurrentSessionResponse = !!(
+    _d!.sessionState.currentSessionId &&
+    _d!.sessionState.currentSessionId === msg.sessionId
+  );
+  // 过期快照只同步会话元数据；当前视图若已有缓存/历史渲染，不再启动新的消息渲染 epoch。
+  const skipMessageRender = isStaleSnapshot && isCurrentSessionResponse;
+  const shouldApplyToView = !!(
+    (_d!.sessionState.activeSessionLoad?.sessionId && _d!.sessionState.activeSessionLoad.sessionId === msg.sessionId) ||
+    isCurrentSessionResponse
+  );
+
+  if (!isExpectedResponse && _d!.sessionState.activeSessionLoad?.blocking) {
+    logSessionFlow('ws:session-info:ignored-stale-blocking', {
+      sessionId: msg.sessionId || null,
+      expectedSessionId: expectedSessionId || null,
+      currentSessionId: _d!.sessionState.currentSessionId || null,
+    });
+    logSessionLoadDebug('ws:session-info:ignored-stale-blocking', {
+      sessionId: msg.sessionId || null,
+      expectedSessionId: expectedSessionId || null,
+      currentSessionId: _d!.sessionState.currentSessionId || null,
+      activeLoadSessionId: _d!.sessionState.activeSessionLoad?.sessionId || null,
+    });
+    return { outcome: 'rejected' };
+  }
+
+  if (!shouldApplyToView) {
+    // 后台 session_info 也可能只是小窗口，不能覆盖目标会话已有的较大历史缓存。
+    if (!isStaleSnapshot) rememberTerminalMessages(msg.sessionId, snapshot.messages);
+    cacheSessionSnapshot(mergeSnapshotMetadataPreservingMessages(snapshot));
+    _d!.updateSessionItemLoadedMessageCount?.(snapshot.sessionId);
+    logSessionLoadDebug('ws:session-info:cached-without-apply:cache-state', {
+      sessionId: snapshot.sessionId || null,
+      cacheDisposition: getSessionCacheDisposition(snapshot.sessionId),
+      currentSessionId: _d!.sessionState.currentSessionId || null,
+      activeLoadSessionId: _d!.sessionState.activeSessionLoad?.sessionId || null,
+      historyPending: !!msg.historyPending,
+      historyBuffered: Number.isFinite(snapshot.historyBuffered) ? snapshot.historyBuffered : null,
+      historyTotal: Number.isFinite(snapshot.historyTotal) ? snapshot.historyTotal : null,
+    });
+    logSessionLoadDebug('ws:session-info:cached-without-apply', {
+      sessionId: msg.sessionId || null,
+      currentSessionId: _d!.sessionState.currentSessionId || null,
+      activeLoadSessionId: _d!.sessionState.activeSessionLoad?.sessionId || null,
+      expectedSessionId: expectedSessionId || null,
+      historyPending: !!msg.historyPending,
+      preloadOnly: !!msg.preloadOnly,
+    });
+    logSessionFlow('ws:session-info:cached-without-apply', {
+      sessionId: msg.sessionId || null,
+      currentSessionId: _d!.sessionState.currentSessionId || null,
+      activeLoadSessionId: _d!.sessionState.activeSessionLoad?.sessionId || null,
+      expectedSessionId: expectedSessionId || null,
+      historyPending: !!msg.historyPending,
+      preloadOnly: !!msg.preloadOnly,
+    });
+    return { outcome: 'rejected' };
+  }
+  if (_d!.sessionState.activeSessionLoad?.sessionId === msg.sessionId) {
+    _d!.sessionState.activeSessionLoad.snapshot = viewSnapshot;
+  }
+  const activeLoadContext = getActiveSessionLoadContext(_d!.sessionState.activeSessionLoad, msg.sessionId);
+  const loadContext = activeLoadContext || (
+    isCurrentSessionResponse
+      ? createSessionLoadContext('active_session_refresh')
+      : null
+  );
+  if (!activeLoadContext && loadContext) {
+    logSessionLoadDebug('ws:session-info:fallback-active-session-context', {
+      sessionId: msg.sessionId || null,
+      reason: loadContext.reason,
+    });
+  }
+  logSessionLoadDebug('ws:session-info:apply', {
+    sessionId: msg.sessionId || null,
+    activeLoadSessionId: _d!.sessionState.activeSessionLoad?.sessionId || null,
+    loadContextReason: loadContext?.reason || null,
+    immediate: _d!.isBlockingSessionLoad(msg.sessionId),
+    isRunning: !!msg.isRunning,
+    ...summarizeSessionSnapshotDecision(snapshot.sessionId, snapshot),
+  });
+  if (!shouldReplaceMessages) {
+    logSessionFlow('ws:session-info:preserve-cached-messages', summarizeSessionSnapshotDecision(snapshot.sessionId, snapshot));
+  }
+  if (skipMessageRender) {
+    logRenderPerformanceDebug('session-render-snapshot-render-skip', {
+      sessionId: msg.sessionId || null,
+      currentSessionId: _d!.sessionState.currentSessionId || null,
+      reason: 'stale-current-session-snapshot',
+      viewMessageCount: messages.length,
+      historyPending: !!viewSnapshot.historyPending,
+      historyBuffered: Number.isFinite(viewSnapshot.historyBuffered) ? viewSnapshot.historyBuffered : null,
+      historyTotal: Number.isFinite(viewSnapshot.historyTotal) ? viewSnapshot.historyTotal : null,
+    });
+  }
+  const recoverMissingUserMessages = msg.sessionId === _d?.sessionState.currentSessionId && !skipMessageRender && shouldReplaceMessages
+    && hasUnrenderedSnapshotUserMessages(snapshot.sessionId, messages);
+  const preserveStreaming = shouldPreserveStreamingSnapshot({
+    isCurrentSession: msg.sessionId === _d!.sessionState.currentSessionId,
+    isGenerating: !!_d!.composeState.isGenerating,
+    currentSessionRunning: !!_d!.sessionState.currentSessionRunning,
+    snapshotIsRunning: msg.isRunning,
+    // 过期包和纯元数据刷新不能修复正文；同指纹分批树的临时缺口由 DOM 适配器排除。
+    hasUnrenderedUserMessages: recoverMissingUserMessages,
+  });
+  if (recoverMissingUserMessages && msg.isRunning !== false) {
+    logSessionLoadDebug('session-snapshot:recover-missing-user', {
+      sessionId: snapshot.sessionId, messageCount: messages.length, reason: loadContext?.reason || null,
+    });
+  }
+  // 运行投影诊断：复制这段即可判断「运行中内容是否随快照到达并被应用」。
+  {
+    const incomingMessages = Array.isArray(snapshot.messages) ? snapshot.messages : [];
+    const appliedMessages = Array.isArray(viewSnapshot.messages) ? viewSnapshot.messages : [];
+    // 尾部身份摘要：role / status / firstResponseAt，用于判断「运行中 assistant 是否与上一条
+    // 助手气泡撞了身份、或中间是否缺少 user 消息」。
+    const describeTail = (messages: any[]) => messages.slice(-4).map((m: any) => ({
+      role: m?.role || null,
+      status: m?.status || null,
+      id: String(m?.messageId || m?.clientMessageId || '').slice(0, 8) || null,
+      start: m?.firstResponseAt || m?.timestamp || null,
+      len: String(m?.content || '').length,
+    }));
+    logSessionFlow('running-projection:apply', {
+      sessionId: snapshot.sessionId || null,
+      isCurrentSession: msg.sessionId === _d!.sessionState.currentSessionId,
+      isRunning: !!msg.isRunning,
+      preserveStreaming,
+      shouldReplaceMessages,
+      incomingMessageCount: incomingMessages.length,
+      appliedMessageCount: appliedMessages.length,
+      incomingTail: describeTail(incomingMessages),
+      appliedTail: describeTail(appliedMessages),
+      historyBuffered: Number.isFinite(viewSnapshot.historyBuffered) ? viewSnapshot.historyBuffered : null,
+      historyTotal: Number.isFinite(viewSnapshot.historyTotal) ? viewSnapshot.historyTotal : null,
+    });
+  }
+  _d!.applySessionSnapshot(viewSnapshot, {
+    immediate: _d!.isBlockingSessionLoad(msg.sessionId),
+    progressive: _d!.isBlockingSessionLoad(msg.sessionId),
+    renderSource: 'ws_session_info',
+    receivedAt,
+    // WeakMap 中保存的是解压后 JSON 原始帧的精确 UTF-8 字节数，不是 WebSocket wire size。
+    payloadBytes: getSessionInfoFrameBytes(msg),
+    loadRequestId: typeof msg?.loadRequestId === 'string' ? msg.loadRequestId : null,
+    skipMessageRender,
+    suppressUnreadToast: false,
+    preserveStreaming,
+    forceRender: recoverMissingUserMessages,
+    loadContext,
+  });
+  // 问答挂载消费实际通过归属检查并已应用的正文；旧事件继续供快照观察者使用。
+  if (!isStaleSnapshot && shouldReplaceMessages && (msg.orderedEvent === true || snapshot.authoritative === true)) {
+    document.dispatchEvent(new CustomEvent('webcoding-session-snapshot-applied', { detail: viewSnapshot }));
+  }
+  if (!preserveStreaming) cacheSessionSnapshot(viewSnapshot);
+  logSessionLoadDebug('ws:session-info:cache-after-apply', {
+    sessionId: viewSnapshot.sessionId || null,
+    cacheDisposition: getSessionCacheDisposition(viewSnapshot.sessionId),
+    complete: !!viewSnapshot.complete,
+    historyPending: !!viewSnapshot.historyPending,
+    historyBuffered: Number.isFinite(viewSnapshot.historyBuffered) ? viewSnapshot.historyBuffered : null,
+    historyTotal: Number.isFinite(viewSnapshot.historyTotal) ? viewSnapshot.historyTotal : null,
+    currentSessionId: _d!.sessionState.currentSessionId || null,
+    activeLoadSessionId: _d!.sessionState.activeSessionLoad?.sessionId || null,
+  });
+  // 收尾可能重写同一份缓存，先完成收尾，再捕获实际持有的正文引用。
+  const appliedResult = (): SnapshotApplicationResult => {
+    const representation = shouldReplaceMessages && !preserveStreaming
+      ? stateSessionState.sessionCache.get(snapshot.sessionId)?.snapshot : undefined;
+    return { outcome: 'applied', ownsRepresentation: representation
+      ? () => stateSessionState.sessionCache.get(snapshot.sessionId)?.snapshot === representation : undefined };
+  };
+  if (_d!.sessionState.activeSessionLoad?.sessionId === msg.sessionId) {
+    if (viewSnapshot.historyPending) {
+      logSessionLoadDebug('ws:session-info:await-history', {
+        sessionId: msg.sessionId || null,
+        historyTotal: Number.isFinite(viewSnapshot.historyTotal) ? viewSnapshot.historyTotal : null,
+        historyBuffered: Number.isFinite(viewSnapshot.historyBuffered) ? viewSnapshot.historyBuffered : null,
+      });
+      return appliedResult();
+    }
+    _d!.finalizeLoadedSession(msg.sessionId);
+    if (loadContext?.reason === 'reconnect_resync') {
+      logSessionLoadDebug('client:connection-recovery-complete', {
+        sessionId: msg.sessionId || null,
+        messageCount: messages.length,
+        historyPending: false,
+      });
+    }
+    return appliedResult();
+  }
+  logSessionFlow('ws:session-info:finish-nonactive', {
+    sessionId: msg.sessionId || null,
+    currentSessionId: _d!.sessionState.currentSessionId || null,
+    activeLoadSessionId: _d!.sessionState.activeSessionLoad?.sessionId || null,
+  });
+  _d!.finishSessionSwitch(msg.sessionId);
+  return appliedResult();
+}
+
+function validateSessionEvent(event: any): string | null {
+  if (!event || typeof event !== 'object') return 'event 不是对象';
+  if (typeof event.eventId !== 'string' || !event.eventId.trim()) return 'eventId 无效';
+  if (typeof event.sessionId !== 'string' || !event.sessionId.trim()) return 'sessionId 无效';
+  if (!Number.isSafeInteger(event.sessionSeq) || event.sessionSeq <= 0) return 'sessionSeq 必须是正整数';
+  if (typeof event.type !== 'string' || !event.type.trim()) return 'type 无效';
+  if (typeof event.timestamp !== 'string' || !event.timestamp.trim()) return 'timestamp 无效';
+  if (!event.payload || typeof event.payload !== 'object' || Array.isArray(event.payload)) return 'payload 无效';
+  const snapshot = event.payload.snapshot;
+  if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) return 'payload.snapshot 无效';
+  if (snapshot.sessionId !== event.sessionId) return 'snapshot.sessionId 与 event.sessionId 不一致';
+  return null;
+}
+
+/** 同步状态的通知和 ACK 由协议入口共用，缓存和视图沿用原有快照渲染器。 */
+function publishSessionSyncStatus(sessionId: string, status: SessionSyncStatus): void {
+  document.dispatchEvent(new CustomEvent('webcoding-session-sync-status', { detail: { sessionId, status } }));
+}
+
+function applySessionSyncResult(sessionId: string, result: SessionSyncResult, acknowledgeBaseline = false): void {
+  publishSessionSyncStatus(sessionId, result.status);
+  if (result.replayAfter !== undefined) {
+    send({ type: 'replay_session_events', sessionId, afterSeq: result.replayAfter });
+  }
+  for (const orderedEvent of result.apply) {
+    if (orderedEvent.payload.turnTerminal === true && sessionId === _d?.sessionState.currentSessionId) {
+      beginCompletionScrollTrace(sessionId, orderedEvent.eventId, orderedEvent.sessionSeq);
+    }
+    const application = applySessionInfoMessage({
+      ...(orderedEvent.payload.snapshot as Record<string, unknown>),
+      type: 'session_info',
+      orderedEvent: true,
+      eventSequence: orderedEvent.sessionSeq,
+    });
+    if (orderedEvent.payload.turnTerminal === true && _d) {
+      const isCurrentSession = sessionId === _d.sessionState.currentSessionId;
+      if (isCurrentSession) recordCompletionScrollStage(sessionId, 'terminal-after-apply', { outcome: application.outcome }, true);
+      logSessionLoadDebug('ws:terminal-event:apply-result', {
+        sessionId, eventId: orderedEvent.eventId, sessionSeq: orderedEvent.sessionSeq,
+        outcome: application.outcome, connectionId: getWsConnectionId(),
+        isCurrentSession,
+        currentSessionRunning: isCurrentSession ? !!_d.sessionState.currentSessionRunning : null,
+        isGenerating: isCurrentSession ? !!_d.composeState.isGenerating : null,
+      });
+    }
+  }
+  if (acknowledgeBaseline || result.apply.length > 0) {
+    send({ type: 'session_event_ack', sessionId, lastAppliedSeq: sessionSynchronizer.getLastAppliedSeq(sessionId) });
+  }
+}
+
+function handleSessionEventMessage(msg: any): void {
+  const event = msg?.event;
+  const validationError = validateSessionEvent(event);
+  if (validationError) {
+    const sessionId = typeof event?.sessionId === 'string' ? event.sessionId.trim() : '';
+    logSessionLoadDebug('ws:session-event:invalid', {
+      sessionId: sessionId || null,
+      eventId: event?.eventId || null,
+      sessionSeq: event?.sessionSeq ?? null,
+      reason: validationError,
+    });
+    if (sessionId) handleSessionEventCorrectionMessage({ sessionId, message: validationError });
+    return;
+  }
+  const result = sessionSynchronizer.receive(event);
+  if (event.payload.turnTerminal === true) {
+    logSessionLoadDebug('ws:terminal-event:received', {
+      sessionId: event.sessionId, eventId: event.eventId, sessionSeq: event.sessionSeq,
+      connectionId: getWsConnectionId(), ignored: result.ignored, replayAfter: result.replayAfter ?? null,
+    });
+  }
+  logSessionFlow('running-projection:ordered-event', {
+    sessionId: event.sessionId,
+    sessionSeq: event.sessionSeq,
+    applied: result.apply.length,
+    ignored: !!result.ignored,
+    hasGap: result.replayAfter !== undefined,
+    status: result.status,
+    isCurrentSession: event.sessionId === _d!.sessionState.currentSessionId,
+  });
+  applySessionSyncResult(event.sessionId, result);
+  if (sessionSynchronizer.needsSnapshot(event.sessionId)) sessionSyncRecovery.request(event.sessionId);
+}
+
+function handleSessionEventCorrectionMessage(msg: any): void {
+  const sessionId = String(msg?.sessionId || '').trim();
+  if (!sessionId) return;
+  const status = sessionSynchronizer.requireSnapshot(sessionId);
+  logSessionLoadDebug('ws:session-event:snapshot-recovery-required', { sessionId, reason: msg?.message || null });
+  publishSessionSyncStatus(sessionId, status);
+  sessionSyncRecovery.request(sessionId);
+}
+
+function handleSessionHistoryChunkMessage(msg: any): void {
+  const responseTotal = Number.isFinite(msg.historyTotal) ? Number(msg.historyTotal) : null;
+  const responseStart = Number.isFinite(msg.historyRemaining) ? Number(msg.historyRemaining) : null;
+  const responseEnd = responseStart !== null
+    ? responseStart + (Array.isArray(msg.messages) ? msg.messages.length : 0)
+    : null;
+  const currentSessionId = String(_d!.sessionState.currentSessionId || '').trim();
+  const loadedCountBefore = Number.isFinite(msg.loadedCountBefore)
+    ? Number(msg.loadedCountBefore)
+    : Number(_d!.sessionState.currentHistoryBuffered) || 0;
+  logSessionFlow('ws:session-history-chunk', {
+    sessionId: msg.sessionId || null,
+    requestSeq: Number.isFinite(msg.requestSeq) ? msg.requestSeq : null,
+    remaining: Number.isFinite(msg.remaining) ? msg.remaining : null,
+    currentSessionId: _d!.sessionState.currentSessionId || null,
+    loadedHistorySessionId: _d!.sessionState.loadedHistorySessionId || null,
+    activeLoadSessionId: _d!.sessionState.activeSessionLoad?.sessionId || null,
+  });
+  logSessionLoadDebug('history:load-context-response', {
+    sessionId: msg.sessionId || null,
+    requestSeq: Number.isFinite(msg.requestSeq) ? msg.requestSeq : null,
+    loadSource: msg.loadSource || 'unknown',
+    loadKind: msg.loadKind || 'history_page',
+    loadScope: msg.loadScope || (msg.sessionId === currentSessionId ? 'in_session' : 'out_of_session'),
+    loadMode: 'history_page',
+    requestedCount: Number.isFinite(msg.requestedCount) ? Number(msg.requestedCount) : null,
+    requestedRange: msg.requestedRange || null,
+    loadedCountBefore,
+    loadedRangeBefore: msg.loadedRangeBefore || (responseTotal === null ? null : {
+      start: Math.max(0, responseTotal - loadedCountBefore),
+      end: responseTotal,
+    }),
+    returnedCount: Array.isArray(msg.messages) ? msg.messages.length : 0,
+    returnedRange: responseStart === null || responseEnd === null
+      ? null
+      : { start: responseStart, end: responseEnd },
+    loadedAnchor: typeof msg.loadedAnchor === 'string' ? msg.loadedAnchor : null,
+    anchorResolved: msg.anchorResolved === true,
+    anchorIndex: Number.isFinite(msg.anchorIndex) ? Number(msg.anchorIndex) : null,
+    loadedCountAfter: Number.isFinite(msg.historyBuffered) ? Number(msg.historyBuffered) : null,
+    loadedRangeAfter: responseStart === null || responseTotal === null
+      ? null
+      : { start: responseStart, end: responseTotal },
+    remaining: Number.isFinite(msg.historyRemaining) ? Number(msg.historyRemaining) : null,
+    preload: false,
+  });
+  const responseRequestSeq = Number.isFinite(msg.requestSeq) ? msg.requestSeq : null;
+  const isBackgroundTask = msg.sessionId !== _d!.sessionState.currentSessionId
+    && acceptsHistoryResponse(msg.sessionId, responseRequestSeq);
+  const ignoreReason = isBackgroundTask
+    ? null
+    : getHistoryResponseIgnoreReason({
+      sessionId: msg.sessionId,
+      currentSessionId: _d!.sessionState.currentSessionId,
+      loadedHistorySessionId: _d!.sessionState.loadedHistorySessionId,
+      activeLoadSessionId: _d!.sessionState.activeSessionLoad?.sessionId,
+      expectedRequestSeq: _d!.sessionState.currentHistoryRequestSeq,
+      responseRequestSeq,
+    });
+  if (ignoreReason) {
+    logSessionLoadDebug('history:response-ignored', {
+      sessionId: msg.sessionId || null,
+      requestSeq: Number.isFinite(msg.requestSeq) ? msg.requestSeq : null,
+      expectedRequestSeq: _d!.sessionState.currentHistoryRequestSeq || null,
+      reason: ignoreReason,
+      currentSessionId: _d!.sessionState.currentSessionId || null,
+      loadedHistorySessionId: _d!.sessionState.loadedHistorySessionId || null,
+      activeLoadSessionId: _d!.sessionState.activeSessionLoad?.sessionId || null,
+    });
+    return;
+  }
+  logRenderPerformanceDebug('session-render-history-chunk', {
+    sessionId: msg.sessionId || null,
+    currentSessionId: _d!.sessionState.currentSessionId || null,
+    activeLoadSessionId: _d!.sessionState.activeSessionLoad?.sessionId || null,
+    requestSeq: Number.isFinite(msg.requestSeq) ? msg.requestSeq : null,
+    chunkMessageCount: Array.isArray(msg.messages) ? msg.messages.length : 0,
+    historyRemaining: Number.isFinite(msg.historyRemaining) ? msg.historyRemaining : null,
+    remaining: Number.isFinite(msg.remaining) ? msg.remaining : null,
+    currentHistoryBuffered: _d!.sessionState.currentHistoryBuffered ?? null,
+    currentHistoryPending: !!_d!.sessionState.currentHistoryPending,
+    blocking: _d!.isBlockingSessionLoad(msg.sessionId),
+  });
+  document.dispatchEvent(new CustomEvent('webcoding-session-history-chunk', {
+    detail: {
+      sessionId: msg.sessionId,
+      messages: cloneMessages(msg.messages || []),
+      remaining: msg.remaining,
+      requestSeq: msg.requestSeq,
+    },
+  }));
+
+  const isCurrentSessionResponse = msg.sessionId === _d!.sessionState.currentSessionId;
+  let prependedToView = { prependedCount: 0, skippedCount: 0 };
+  if (isCurrentSessionResponse) {
+    const blocking = _d!.isBlockingSessionLoad(msg.sessionId);
+    prependedToView = _d!.prependHistoryMessages(msg.messages || [], {
+      preserveScroll: !blocking,
+      skipScrollbar: blocking,
+    }) || { prependedCount: 0, skippedCount: 0 };
+    logSessionLoadDebug('history:prepend-to-view', {
+      sessionId: msg.sessionId || null,
+      requestSeq: Number.isFinite(msg.requestSeq) ? msg.requestSeq : null,
+      returnedCount: Array.isArray(msg.messages) ? msg.messages.length : 0,
+      prependedCount: prependedToView.prependedCount,
+      skippedCount: prependedToView.skippedCount,
+      loadedAnchor: typeof msg.loadedAnchor === 'string' ? msg.loadedAnchor : null,
+      anchorResolved: msg.anchorResolved === true,
+      anchorIndex: Number.isFinite(msg.anchorIndex) ? Number(msg.anchorIndex) : null,
+    });
+  }
+  // 目标会话的 pending 只能由本条响应决定；当前正在查看的会话状态不能污染后台任务。
+  const historyPending = !!(msg.historyRemaining > 0 || msg.remaining > 0);
+  const cachedBefore = (stateSessionState.sessionCache.get(msg.sessionId) as any)?.snapshot as any;
+  const incomingMessages = cloneMessages(msg.messages || []);
+  const mergedMessages = cachedBefore
+    ? prependMessagesWithoutDuplication(cachedBefore.messages, incomingMessages)
+    : incomingMessages;
+  rememberTerminalMessages(msg.sessionId, incomingMessages);
+  const historyBuffered = cachedBefore
+    ? mergedMessages.length
+    : Number.isFinite(msg.historyBuffered)
+      ? Number(msg.historyBuffered)
+      : Number(isCurrentSessionResponse ? _d!.sessionState.currentHistoryBuffered : loadedCountBefore) + mergedMessages.length;
+  const historyTotal = Number.isFinite(cachedBefore?.historyTotal)
+    ? Number(cachedBefore.historyTotal)
+    : Number.isFinite(msg.historyTotal)
+      ? Number(msg.historyTotal)
+      : undefined;
+  updateCachedSession(msg.sessionId, (snapshot) => {
+    snapshot.messages = mergedMessages;
+    snapshot.complete = !historyPending;
+    snapshot.historyBuffered = historyBuffered;
+    snapshot.historyPending = historyPending;
+  });
+  finishHistoryChunk(msg.sessionId, {
+    requestSeq: responseRequestSeq,
+    pending: historyPending,
+    total: historyTotal,
+    buffered: historyBuffered,
+  });
+  if (isCurrentSessionResponse) {
+    _d!.sessionState.currentHistoryBuffered = historyBuffered;
+    _d!.sessionState.currentHistoryPending = historyPending;
+    _d!.sessionState.currentHistoryLoading = false;
+    document.dispatchEvent(new CustomEvent('webcoding-history-state-changed', {
+      detail: {
+        source: 'session_history_chunk',
+        sessionId: msg.sessionId,
+        historyTotal: _d!.sessionState.currentHistoryTotal,
+        historyBuffered: _d!.sessionState.currentHistoryBuffered,
+        historyPending: _d!.sessionState.currentHistoryPending,
+        historyLoading: _d!.sessionState.currentHistoryLoading,
+        historyRemaining: msg.historyRemaining ?? null,
+        remainingChunks: msg.remaining ?? null,
+        requestSeq: Number.isFinite(msg.requestSeq) ? msg.requestSeq : null,
+      },
+    }));
+  }
+  if (_d!.sessionState.activeSessionLoad?.sessionId === msg.sessionId && !msg.remaining && !msg.historyRemaining) {
+    const loadContext = _d!.sessionState.activeSessionLoad.context;
+    const activeLoad = _d!.sessionState.activeSessionLoad;
+    const historyRequestStartedAt = activeLoad.historyRequestStartedAt || 0;
+    logSessionLoadDebug('history:complete', {
+      requestSeq: activeLoad.historyRequestSeq || null,
+      sessionId: msg.sessionId || null,
+      messageCount: _d!.sessionState.currentHistoryBuffered,
+      durationMs: historyRequestStartedAt ? Date.now() - historyRequestStartedAt : null,
+      historyPending: false,
+    });
+    _d!.finalizeLoadedSession(msg.sessionId);
+    if (loadContext?.reason === 'reconnect_resync') {
+      logSessionLoadDebug('client:connection-recovery-complete', {
+        sessionId: msg.sessionId || null,
+        messageCount: _d!.sessionState.currentHistoryBuffered,
+        historyPending: false,
+      });
+    }
+  }
+}
+
+function handleSessionRenamedMessage(msg: any): void {
+  _d!.sessionState.sessions = _d!.sessionState.sessions.map(
+    (session) => session.id === msg.sessionId ? { ...session, title: msg.title } : session,
+  );
+  stateSessionState.sessions = _d!.sessionState.sessions;
+  updateCachedSession(msg.sessionId, (snapshot) => { snapshot.title = msg.title; });
+  if (msg.sessionId === _d!.sessionState.currentSessionId) {
+    _d!.chatTitle.textContent = msg.title;
+  }
+  _d!.renderSessionList();
+}
+
+/** 只把服务端助手身份绑定到当前会话的活气泡，给气泡内交互一个稳定挂载点。 */
+function stampStreamingAssistantIdentity(frame: { sessionId?: unknown; messageId?: unknown }): void {
+  const { sessionId, messageId } = frame;
+  if (typeof sessionId !== 'string' || sessionId !== _d!.sessionState.currentSessionId
+    || typeof messageId !== 'string' || !messageId) return;
+  const bubble = document.getElementById('streaming-msg');
+  if (bubble?.dataset?.sessionId === sessionId && bubble.dataset.assistantMessageId !== messageId) {
+    bubble.dataset.assistantMessageId = messageId;
+  }
+}
+
+/** 实时终态与接受的快照共用有界身份索引，热路径只查键。 */
+function rememberTerminalIdentity(sessionId: string, messageId: string): void {
+  terminalAssistantKeys.add(assistantKey(sessionId, messageId));
+  if (terminalAssistantKeys.size > 512) {
+    const oldest = terminalAssistantKeys.values().next().value;
+    if (oldest !== undefined) terminalAssistantKeys.delete(oldest);
+  }
+}
+
+export function rememberTerminalMessages(sessionId: string, messages: ChatMessage[]): void {
+  for (const message of messages.slice(-512)) {
+    if (typeof message?.messageId === 'string' && message.messageId && (message.status === 'completed' || message.status === 'failed')) {
+      rememberTerminalIdentity(sessionId, message.messageId);
+    }
+  }
+}
+
+function rememberTerminalAssistant(msg: unknown): void {
+  if (!isAssistantLifecycleEvent(msg) || msg.type === 'assistant_started') return;
+  rememberTerminalIdentity(msg.sessionId, msg.messageId);
+}
+
+function isTerminalAssistantFrame(msg: { sessionId?: string; messageId?: string }): boolean {
+  const sessionId = msg.sessionId || _d!.sessionState.currentSessionId;
+  if (!sessionId || !msg.messageId) return false;
+  if (!terminalAssistantKeys.has(assistantKey(sessionId, msg.messageId))) {
+    // 页面可能刚用磁盘缓存冷开，尚未经过服务端快照分发。
+    if (_d!.composeState.isGenerating || !_d!.sessionState.sessionCache.get(sessionId)?.snapshot.messages.some(message =>
+      message.messageId === msg.messageId && (message.status === 'completed' || message.status === 'failed'))) return false;
+    rememberTerminalIdentity(sessionId, msg.messageId);
+  }
+  logCodexBubbleDebug('terminal-assistant-frame-ignored', { sessionId, messageId: msg.messageId });
+  return true;
+}
+
+function handleTextDeltaMessage(msg: ChatTextDelta): void {
+  if (!isActiveSessionScopedMessage(msg) || isTerminalAssistantFrame(msg)) return;
+  if (!_d!.composeState.isGenerating) {
+    _d!.startGenerating('text_delta');
+    stampStreamingAssistantIdentity(msg);
+  }
+  const separateTextSegment = msg.separateTextSegment === true;
+  const phase = msg.phase === 'process' ? 'process' : msg.phase === 'final' ? 'final' : undefined;
+  // 开关关闭时不构造 DOM 顺序摘要，避免高频文字增量拖慢流式渲染。
+  if (_d!.sessionState.currentAgent === 'codex' && isCodexBubbleDebugEnabled()) {
+    logCodexBubbleDebug('text-delta-received', {
+      sessionId: msg.sessionId || _d!.sessionState.currentSessionId || null,
+      textLength: String(msg.text || '').length,
+      phase: phase || 'default',
+      assistantCount: document.querySelectorAll('#messages .msg.assistant').length,
+      streamingMessageIndex: Array.from(document.querySelectorAll('#messages .msg')).indexOf(document.getElementById('streaming-msg')),
+      pendingTextLength: _d!.composeState.pendingText.length,
+      activeBubbleId: document.getElementById('streaming-msg')?.getAttribute('data-bubble-id') || null,
+      domMessageOrder: Array.from(document.querySelectorAll('#messages .msg')).slice(-12).map((item) => ({
+        role: item.classList.contains('assistant') ? 'assistant' : item.classList.contains('user') ? 'user' : 'system',
+        identity: item.getAttribute('data-message-identity') || null,
+        bubbleId: item.getAttribute('data-bubble-id') || null,
+        isStreaming: item.id === 'streaming-msg',
+      })),
+    });
+  }
+  if (phase !== 'process' && !separateTextSegment) _d!.composeState.pendingText += msg.text;
+  if (phase !== 'process') _d!.recordStreamingDeltaMetrics(String(msg.text || '').length);
+  const nowIso = new Date().toISOString();
+  const updatedMessage = syncCachedStreamingState(msg.sessionId || _d!.sessionState.currentSessionId, (_snapshot, message) => {
+    touchAssistantMessageTimes(message, nowIso);
+    const segments = Array.isArray(message.segments) ? message.segments : [];
+    const lastSegment = segments[segments.length - 1];
+    if (!separateTextSegment && lastSegment?.type === 'text' && (!phase || lastSegment.phase === phase)) {
+      lastSegment.text = `${lastSegment.text || ''}${msg.text || ''}`;
+    } else {
+      segments.push({ type: 'text', text: msg.text || '', ...(phase ? { phase } : {}),
+        ...(separateTextSegment ? { format: 'user-input-failure' } : {}) });
+    }
+    message.segments = segments;
+  });
+  if (separateTextSegment) {
+    _d!.appendStreamingTextSegment(msg.text);
+    return;
+  }
+  if (phase === 'process' && updatedMessage?.segments) {
+    _d!.renderStreamingSegments(updatedMessage.segments);
+    return;
+  }
+  _d!.scheduleRender();
+}
+
+function handleCodexTurnBoundaryMessage(msg: any): void {
+  if (!isActiveSessionScopedMessage(msg)) return;
+  const sessionId = String(msg.sessionId || _d!.sessionState.currentSessionId || '').trim();
+  logCodexBubbleDebug('boundary-dispatched', {
+    sessionId: sessionId || null,
+    currentSessionId: _d!.sessionState.currentSessionId || null,
+    isGenerating: !!_d!.composeState.isGenerating,
+    assistantCount: document.querySelectorAll('#messages .msg.assistant').length,
+  });
+  if (sessionId) startNextCachedStreamingTurn(sessionId);
+  _d!.startNextStreamingTurn();
+}
+
+function handleToolStartMessage(msg: any): void {
+  if (!isActiveSessionScopedMessage(msg) || isTerminalAssistantFrame(msg)) return;
+  if (!_d!.composeState.isGenerating) _d!.startGenerating('tool_start');
+  if (_d!.composeState.pendingText) _d!.flushRender();
+  _d!.markStreamingProcessTextSegments();
+  // 渲染器直接读取工具对象；错误示范：只用 Map 键保存身份，更新生图卡片时 tool.id 会丢失。
+  _d!.composeState.activeToolCalls.set(msg.toolUseId, { id: msg.toolUseId, name: msg.name, input: msg.input, kind: msg.kind || null, meta: msg.meta || null, done: false });
+  const nowIso = new Date().toISOString();
+  syncCachedStreamingState(msg.sessionId || _d!.sessionState.currentSessionId, (_snapshot, message) => {
+    touchAssistantMessageTimes(message, nowIso);
+    const segments = Array.isArray(message.segments) ? message.segments : [];
+    segments.push({
+      type: 'tool_call',
+      id: msg.toolUseId,
+      name: msg.name,
+      input: deepClone(msg.input),
+      kind: msg.kind || null,
+      meta: msg.meta ? deepClone(msg.meta) : null,
+      done: false,
+    });
+    message.segments = segments;
+  }, true);
+  _d!.appendToolCall(msg.toolUseId, msg.name, msg.input, false, msg.kind || null, msg.meta || null);
+}
+
+function handleToolEndMessage(msg: any): void {
+  if (!isActiveSessionScopedMessage(msg) || isTerminalAssistantFrame(msg)) return;
+  if (_d!.composeState.activeToolCalls.has(msg.toolUseId)) {
+    _d!.composeState.activeToolCalls.get(msg.toolUseId).done = true;
+    if (msg.kind) _d!.composeState.activeToolCalls.get(msg.toolUseId).kind = msg.kind;
+    if (msg.meta) _d!.composeState.activeToolCalls.get(msg.toolUseId).meta = msg.meta;
+    _d!.composeState.activeToolCalls.get(msg.toolUseId).result = msg.result;
+  }
+  const nowIso = new Date().toISOString();
+  syncCachedStreamingState(msg.sessionId || _d!.sessionState.currentSessionId, (_snapshot, message) => {
+    touchAssistantMessageTimes(message, nowIso);
+    const segments = Array.isArray(message.segments) ? message.segments : [];
+    const toolSegment = segments.find((segment: any) => segment?.type === 'tool_call' && segment.id === msg.toolUseId);
+    if (toolSegment) {
+      toolSegment.done = true;
+      if (msg.kind) toolSegment.kind = msg.kind;
+      if (msg.meta) toolSegment.meta = deepClone(msg.meta);
+      toolSegment.result = deepClone(msg.result);
+    }
+    message.segments = segments;
+  }, true);
+  _d!.updateToolCall(msg.toolUseId, msg.result);
+}
+
+function handleRuntimeActivityStreamMessage(msg: any): void {
+  if (!isActiveSessionScopedMessage(msg) || isTerminalAssistantFrame(msg)) return;
+  if (!_d!.composeState.isGenerating) {
+    logSessionDebug('stop-debug:activity-starts-generating', {
+      sessionId: msg.sessionId || _d!.sessionState.currentSessionId || null,
+      activityId: msg.activityId || null,
+      sourceEventType: msg.sourceEventType || null,
+      status: msg.status || null,
+      currentSessionRunning: !!_d!.sessionState.currentSessionRunning,
+    });
+    _d!.startGenerating('runtime_activity');
+  }
+  const nowIso = new Date().toISOString();
+  const nextSegment = toRuntimeActivitySegment(msg, _d!.sessionState.currentAgent || '', nowIso);
+  if (!nextSegment) return;
+  const updatedMessage = syncCachedStreamingState(msg.sessionId || _d!.sessionState.currentSessionId, (_snapshot, message) => {
+    touchAssistantMessageTimes(message, nowIso);
+    const segments = upsertRuntimeActivitySegment(Array.isArray(message.segments) ? message.segments : [], nextSegment);
+    message.segments = segments;
+  });
+  if (updatedMessage?.segments) _d!.renderStreamingSegments(updatedMessage.segments);
+}
+
+function handleCostMessage(msg: any): void {
+  if (!isActiveSessionScopedMessage(msg)) return;
+  _d!.costDisplay.textContent = `$${msg.costUsd.toFixed(4)}`;
+  if (_d!.sessionState.currentSessionId) {
+    updateCachedSession(_d!.sessionState.currentSessionId, (snapshot) => { snapshot.totalCost = msg.costUsd; });
+  }
+  _d!.renderWorkspaceInsights();
+}
+
+function handleUsageMessage(msg: any): void {
+  if (!isActiveSessionScopedMessage(msg)) return;
+  if (msg.totalUsage) {
+    const cacheText = msg.totalUsage.cachedInputTokens ? ` · cache ${msg.totalUsage.cachedInputTokens}` : '';
+    _d!.costDisplay.textContent = `in ${msg.totalUsage.inputTokens} · out ${msg.totalUsage.outputTokens}${cacheText}`;
+    if (_d!.sessionState.currentSessionId) {
+      updateCachedSession(_d!.sessionState.currentSessionId, (snapshot) => { snapshot.totalUsage = deepClone(msg.totalUsage); });
+    }
+  }
+  _d!.renderWorkspaceInsights();
+}
+
+function handleModeChangedMessage(msg: { mode?: string; sessionId?: string }): void {
+  const { mode, sessionId } = msg;
+  if (!_d || !mode || !MODE_LABELS[mode]) return;
+  if (typeof sessionId === 'string' && sessionId !== _d.sessionState.currentSessionId) {
+    updateCachedSession(sessionId, (snapshot) => { snapshot.mode = mode; });
+    return;
+  }
+  _d.sessionState.currentMode = mode;
+  _d.modeSelect.value = mode;
+  if (_d.sessionState.currentAgent !== 'agy') {
+    localStorage.setItem(getAgentModeStorageKey(_d.sessionState.currentAgent), mode);
+  }
+  _d.updateAgentScopedUI();
+  if (_d.sessionState.currentSessionId) {
+    updateCachedSession(_d.sessionState.currentSessionId, (snapshot) => { snapshot.mode = mode; });
+  }
+  _d.renderWorkspaceInsights();
+}
+
+function handleSteerResultMessage(msg: any): void {
+  logCodexSteeringDebug('client:steer-result', {
+    sessionId: msg.sessionId || null,
+    clientMessageId: msg.clientMessageId || null,
+    accepted: !!msg.accepted,
+    currentSessionId: _d!.sessionState.currentSessionId || null,
+    currentSessionRunning: !!_d!.sessionState.currentSessionRunning,
+    isGenerating: !!_d!.composeState.isGenerating,
+    message: msg.message || null,
+  });
+  if (msg.accepted || (msg.sessionId && msg.sessionId !== _d!.sessionState.currentSessionId)) return;
+  if (msg.message) _d!.appendError(msg.message);
+  if (msg.clientMessageId && msg.text && !_d!.msgInput.value.trim()) {
+    _d!.msgInput.value = msg.text;
+    _d!.autoResize();
+  }
+}
+
+function handleModelChangedMessage(msg: any): void {
+  if (msg.model === undefined) return;
+  const normalizedRuntime = normalizeActiveRuntime(msg.activeRuntime, _d!.sessionState.currentAgent, msg.model || '');
+  _d!.sessionState.currentModel = msg.model || '';
+  _d!.sessionState.currentActiveRuntime = normalizedRuntime;
+  _d!.sessionState.currentRuntimeCount = Number.isFinite(msg.runtimeCount)
+    ? msg.runtimeCount
+    : (normalizedRuntime?.runtimeCount || 0);
+  if (_d!.sessionState.currentSessionId) {
+    updateCachedSession(_d!.sessionState.currentSessionId, (snapshot) => {
+      snapshot.model = msg.model || '';
+      snapshot.activeRuntime = normalizedRuntime ? deepClone(normalizedRuntime) : null;
+      snapshot.activeChannelKey = msg.activeChannelKey || normalizedRuntime?.channelKey || null;
+      snapshot.runtimeCount = Number.isFinite(msg.runtimeCount)
+        ? msg.runtimeCount
+        : (normalizedRuntime?.runtimeCount || 0);
+    });
+  }
+  _d!.updateAgentScopedUI();
+  _d!.renderWorkspaceInsights();
+}
+
+function handleModelListMessage(msg: any): void {
+  const sessionId = _d!.sessionState.currentSessionId;
+  function saveGlobalCustomModel(model: string): void {
+    const current = _d!.getModelConfigCache();
+    const customModels = Array.isArray(current?.customModels) ? [...current.customModels, model] : [model];
+    send({ type: 'save_model_config', config: { customModels } });
+  }
+  function selectModel(agent: string, value: string): void {
+    if (value === CUSTOM_MODEL_OPTION_VALUE) {
+      const customValue = String(window.prompt('输入模型 ID', _d!.sessionState.currentModel || '') || '').trim();
+      if (!customValue) return;
+      saveGlobalCustomModel(customValue);
+      send({ type: 'set_session_model', sessionId, agent, model: customValue });
+      return;
+    }
+    send({ type: 'set_session_model', sessionId, agent, model: value });
+  }
+  if ((msg.agent || _d!.sessionState.currentAgent) === 'codex') {
+    const options = Array.isArray(msg.entries) && msg.entries.length > 0 ? msg.entries : _d!.getCodexModelOptions();
+    const activeValue = msg.currentFull || _d!.sessionState.currentModel || 'default';
+    _d!.showOptionPicker('选择 Codex 模型', options, activeValue, (value) => selectModel('codex', value));
+    return;
+  }
+  if ((msg.agent || _d!.sessionState.currentAgent) === 'opencode') {
+    const options = Array.isArray(msg.entries) && msg.entries.length > 0 ? msg.entries : _d!.getOpenCodeModelOptions();
+    const activeValue = msg.currentFull || _d!.sessionState.currentModel || 'default';
+    _d!.showOptionPicker('选择 OpenCode 模型', options, activeValue, (value) => selectModel('opencode', value));
+    return;
+  }
+  if (msg.models) {
+    const entries = Array.isArray(msg.entries) ? [...msg.entries] : [];
+    const builtinValues = new Set(entries.map((entry) => String(entry?.value || entry?.alias || '').trim()));
+    const existing = new Set(entries.map((entry) => String(entry?.value || entry?.alias || '').trim()));
+    for (const model of Array.isArray(_d!.getModelConfigCache()?.customModels) ? _d!.getModelConfigCache().customModels : []) {
+      const normalizedModel = String(model || '').trim();
+      if (!normalizedModel || existing.has(normalizedModel)) continue;
+      existing.add(normalizedModel);
+      entries.push({ alias: normalizedModel, value: normalizedModel, label: normalizedModel, desc: '全局自定义模型', pricing: '' });
+    }
+    _d!.showClaudeModelPicker(entries, msg.models, msg.current, msg.currentFull, (value) => {
+      if (!builtinValues.has(value)) saveGlobalCustomModel(value);
+      send({ type: 'set_session_model', sessionId, agent: 'claude', model: value });
+    });
+  }
+}
+
+function handleResumeGeneratingMessage(msg: any): void {
+  if (!isActiveSessionScopedMessage(msg)) return;
+  const sessionId = String(msg.sessionId || _d!.sessionState.currentSessionId || '').trim();
+  const runtimeId = String(msg.runtimeId || '').trim();
+  if (sessionId && resumedSessionIds.has(sessionId)) {
+    logSessionFlow('ws:resume-generating-duplicate-ignored', {
+      sessionId,
+      runtimeId,
+      previousRuntimeId: resumedRuntimeIds.get(sessionId) || null,
+      isGenerating: !!_d!.composeState.isGenerating,
+      hasStreamingMessage: !!document.getElementById('streaming-msg'),
+    });
+    return;
+  }
+  if (sessionId) resumedSessionIds.add(sessionId);
+  if (sessionId && runtimeId) resumedRuntimeIds.set(sessionId, runtimeId);
+  logSessionFlow('ws:resume-generating', {
+    sessionId: sessionId || null,
+    runtimeId: runtimeId || null,
+    currentSessionId: _d!.sessionState.currentSessionId || null,
+    textLength: typeof msg.text === 'string' ? msg.text.length : 0,
+    toolCallCount: Array.isArray(msg.toolCalls) ? msg.toolCalls.length : 0,
+    segmentCount: Array.isArray(msg.segments) ? msg.segments.length : 0,
+  });
+  _d!.setCurrentSessionRunningState(true);
+  syncCachedStreamingState(msg.sessionId || _d!.sessionState.currentSessionId, (snapshot, message) => {
+    snapshot.isRunning = true;
+    snapshot.complete = false;
+    if (!message.firstResponseAt && (msg.firstResponseAt || msg.timestamp)) {
+      message.firstResponseAt = msg.firstResponseAt || msg.timestamp;
+    }
+    // 服务端恢复载荷带 turnStartedAt 时用它校正起点（更早的值才覆盖，避免等待时长被算短）。
+    const resumedTurnStartedAt = String(msg.turnStartedAt || '').trim();
+    if (resumedTurnStartedAt) markStreamingAssistantMessage(message, resumedTurnStartedAt);
+    if (msg.lastAppendedAt) {
+      message.lastAppendedAt = msg.lastAppendedAt;
+    } else if (!message.lastAppendedAt) {
+      message.lastAppendedAt = message.firstResponseAt || message.timestamp || new Date().toISOString();
+    }
+    if (Array.isArray(msg.segments) && msg.segments.length > 0) {
+      message.segments = deepClone(msg.segments);
+    } else {
+      const segments = [];
+      if (msg.text) segments.push({ type: 'text', text: msg.text });
+      if (Array.isArray(msg.toolCalls)) {
+        for (const toolCall of msg.toolCalls) {
+          segments.push({
+            type: 'tool_call',
+            id: toolCall.id,
+            name: toolCall.name,
+            input: deepClone(toolCall.input),
+            result: deepClone(toolCall.result),
+            kind: toolCall.kind || null,
+            meta: toolCall.meta ? deepClone(toolCall.meta) : null,
+            done: toolCall.done !== false,
+          });
+        }
+      }
+      message.segments = segments;
+    }
+  }, true);
+  if (!_d!.composeState.isGenerating || !document.getElementById('streaming-msg')) {
+    logSessionDebug('stop-debug:resume-streaming-start', {
+      sessionId: msg.sessionId || _d!.sessionState.currentSessionId || null,
+      isGenerating: !!_d!.composeState.isGenerating,
+      hasStreamingMessage: !!document.getElementById('streaming-msg'),
+    });
+    _d!.startGenerating('resume_streaming');
+  } else {
+    _d!.renderComposerRunState(true);
+    _d!.composeState.activeToolCalls.clear();
+    logSessionDebug('stop-debug:resume-streaming-reuse', {
+      sessionId: msg.sessionId || _d!.sessionState.currentSessionId || null,
+      isGenerating: !!_d!.composeState.isGenerating,
+      sendHidden: !!_d!.sendBtn.hidden,
+      abortHidden: !!_d!.abortBtn.hidden,
+    });
+    const bubble = document.querySelector('#streaming-msg .msg-bubble');
+    if (bubble) (bubble as HTMLElement).innerHTML = '';
+  }
+  stampStreamingAssistantIdentity(msg);
+  const resumedSegments = Array.isArray(msg.segments) && msg.segments.length > 0 ? msg.segments : null;
+  if (resumedSegments) {
+    _d!.renderStreamingSegments(resumedSegments);
+    for (const segment of resumedSegments) {
+      if (segment?.type !== 'tool_call' || !segment.id) continue;
+      _d!.composeState.activeToolCalls.set(segment.id, {
+        id: segment.id,
+        name: segment.name,
+        input: segment.input,
+        result: segment.result,
+        kind: segment.kind || null,
+        meta: segment.meta || null,
+        done: segment.done !== false,
+      });
+    }
+    _d!.composeState.pendingText = '';
+    return;
+  }
+  _d!.composeState.pendingText = msg.text || '';
+  _d!.flushRender();
+  if (!(msg.toolCalls && msg.toolCalls.length > 0)) return;
+  for (const tc of msg.toolCalls) {
+    _d!.composeState.activeToolCalls.set(tc.id, {
+      id: tc.id,
+      name: tc.name,
+      input: tc.input,
+      result: tc.result,
+      kind: tc.kind || null,
+      meta: tc.meta || null,
+      done: tc.done,
+    });
+    _d!.appendToolCall(tc.id, tc.name, tc.input, tc.done, tc.kind || null, tc.meta || null);
+    if (tc.done && tc.result) {
+      _d!.updateToolCall(tc.id, tc.result);
+    }
+  }
+}
+
+function handleErrorMessage(msg: any): void {
+  logSessionDebug('stop-debug:error', {
+    sessionId: msg?.sessionId || null,
+    currentSessionId: _d!.sessionState.currentSessionId || null,
+    isGenerating: !!_d!.composeState.isGenerating,
+    critical: !!msg?.critical,
+    fatal: !!msg?.fatal,
+    message: msg?.message || '发生未知错误',
+  });
+  if (typeof msg?.loadRequestId === 'string' && msg.loadRequestId) {
+    if (!matchesSessionLoad(_d!.sessionState.activeSessionLoad, msg)) return;
+    // 错误示范：只比较 currentSessionId 会丢掉冷打开/切换目标的错误；读取失败也不能结束回复生成。
+    _d!.clearSessionLoading(msg.sessionId, msg.loadRequestId);
+    const recovering = sessionSyncRecovery.fail(msg.sessionId, msg.message || 'load_failed');
+    if (!recovering || msg.sessionId !== _d!.sessionState.currentSessionId) _d!.appendError(msg.message || '会话加载失败');
+    return;
+  }
+  if (!isActiveSessionScopedMessage(msg)) return;
+  const errorMsg = msg.message || '发生未知错误';
+  _d!.appendError(errorMsg);
+  if (msg.critical || msg.fatal) {
+    showToast(`错误: ${errorMsg}`, null);
+  }
+  _d!.clearSessionLoading();
+  if (!_d!.composeState.isGenerating && _d!.sessionState.currentSessionId) {
+    _d!.setCurrentSessionRunningState(!!getSessionMeta(_d!.sessionState.currentSessionId)?.isRunning);
+  }
+  if (_d!.composeState.isGenerating) _d!.finishGenerating(undefined, 'error');
+}
+
+function handleBackgroundDoneMessage(msg: any): void {
+  recordCompletionScrollStage(msg.sessionId, 'background-done', {
+    activeLoadRequestId: _d!.sessionState.activeSessionLoad?.loadRequestId ?? null,
+  });
+  logSessionFlow('ws:background-done', {
+    sessionId: msg.sessionId || null,
+    currentSessionId: _d!.sessionState.currentSessionId || null,
+    title: msg.title || null,
+    status: msg.status || 'completed',
+    error: msg.error || null,
+  });
+  const failed = msg.status === 'failed';
+  showToast(failed ? '后台任务失败' : '后台任务已完成', msg.sessionId);
+  const project = (_d!.getProjects() || []).find((item: any) => String(item?.id || '') === String(msg.projectId || ''));
+  showBrowserNotification(msg.title, {
+    status: msg.status || 'completed',
+    error: msg.error || null,
+    projectName: project?.name || '',
+    durationMs: msg.durationMs,
+  });
+  if (msg.sessionId === _d!.sessionState.currentSessionId) {
+    logSessionLoadDebug('background-done:stop-active-session', {
+      sessionId: msg.sessionId || null,
+      wasGenerating: !!_d!.composeState.isGenerating,
+      wasSessionRunning: !!_d!.sessionState.currentSessionRunning,
+    });
+    if (_d!.composeState.isGenerating || _d!.sessionState.currentSessionRunning) {
+      _d!.finishGenerating(msg.sessionId, 'background_done');
+    } else {
+      _d!.setCurrentSessionRunningState(false);
+    }
+    updateCachedSession(msg.sessionId, (snapshot) => {
+      snapshot.isRunning = false;
+    });
+    _d!.openSession(msg.sessionId, {
+      forceSync: true,
+      blocking: false,
+      context: createSessionLoadContext('background_task_sync'),
+    });
+  }
+  // 非当前会话完成时，服务端已完成广播会带来权威列表；再请求一次只会造成重复 preload 和无效主线程开销。
+  else {
+    logSessionFlow('background-done:prefetch-noncurrent', {
+      sessionId: msg.sessionId || null,
+      currentSessionId: _d!.sessionState.currentSessionId || null,
+    });
+    // 但内容缓存不会自己变新：这个会话在后台跑的时候，实时内容只推给了它的 viewer。
+    // 这里静默预取一份权威快照写进缓存（不渲染、不切会话），用户切回来时才能立刻看到最新内容。
+    prefetchHttpSessionSnapshot({
+      sessionId: String(msg.sessionId || ''),
+      authToken: _d!.connectionState.authToken,
+      // 只有权威正文才允许条件请求；否则截断预览会因 304 卡住不再自愈。
+      hasAuthoritativeContent: () => getSessionContentAuthority(String(msg.sessionId || '')) === 'authoritative',
+      applyToCache: (snapshot, etag) => {
+        // 后台大会话可能立即离开内存 LRU，validator 必须在落盘前与正文一并绑定。
+        cacheSessionSnapshot(normalizeSessionSnapshot({ ...snapshot, isRunning: false }, { preferIncomingMessages: true }), { etag });
+      },
+      log: (event, payload) => logSessionFlow(event, payload),
+    });
+  }
+}
+
+function handleModelConfigMessage(msg: any): void {
+  _d!.setModelConfigCache(msg.config || null);
+  emitWsEvent('model_config', msg.config);
+}
+
+function handleCodexConfigMessage(msg: any): void {
+  _d!.setCodexConfigCache(msg.config || null);
+  emitWsEvent('codex_config', msg.config);
+}
+
+function handleOpencodeConfigMessage(msg: any): void {
+  _d!.setOpencodeConfigCache(msg.config || null);
+  emitWsEvent('opencode_config', msg.config);
+}
+
+function handleProjectsConfigMessage(msg: any): void {
+  const updated = msg.projects || [];
+  logProjectRemoveDebug('projects_config_received', {
+    count: Array.isArray(updated) ? updated.length : null,
+    projects: Array.isArray(updated)
+      ? updated.map((project: any) => ({ id: project?.id || null, name: project?.name || null, path: project?.path || null }))
+      : null,
+  });
+  // 项目列表更新后重渲染；虚拟项目概念已移除，无需再清理 dismiss 状态。
+  _d!.setProjects(updated);
+  _d!.renderSessionList();
+  const cb = _d!.getPendingProjectSaveCallback();
+  if (cb) {
+    _d!.setPendingProjectSaveCallback(null);
+    cb(updated);
+  }
+}
+
+function handleGitResultMessage(msg: any): void {
+  const responseCwd = msg?.data?.cwd || msg?.cwd || null;
+  const staleForCurrentView = !!(responseCwd && _d!.sessionState.currentCwd && responseCwd !== _d!.sessionState.currentCwd);
+
+  if (!staleForCurrentView) {
+    gitState.loading = false;
+    if (msg.success) {
+      gitState.lastError = '';
+      if (msg.action === 'status') {
+        const nextRepoRoot = msg.data?.repoRoot || null;
+        const prevRepoRoot = gitState.status?.repoRoot || gitState.cwd || null;
+        gitState.cwd = responseCwd || _d!.sessionState.currentCwd || null;
+        gitState.status = msg.data || null;
+        gitState.filesExpanded = false;
+        if (nextRepoRoot !== prevRepoRoot) {
+          gitState.collapsedTreeNodes = [];
+        }
+      } else if (msg.action === 'log') {
+        gitState.logEntries = Array.isArray(msg.data?.entries) ? msg.data.entries : [];
+      } else if (msg.action === 'branch' && Array.isArray(msg.data?.branches)) {
+        gitState.branchEntries = msg.data.branches;
+      }
+    } else {
+      gitState.lastError = msg.error || 'Git 操作失败';
+      if (msg.action === 'status') gitState.status = null;
+    }
+    _d!.renderWorkspaceInsights();
+    if (msg.action === 'status') {
+      _d!.updateGitPanelBadge();
+      if (gitState.panelOpen) _d!.renderGitPanel();
+    }
+  }
+
+  emitWsEvent('git_result', msg);
+}
+
+function handleSessionTruncatedForEditMessage(msg: any): void {
+  if (!_d) return;
+  if (msg?.sessionId && _d.sessionState.currentSessionId && msg.sessionId !== _d.sessionState.currentSessionId) return;
+  _d.msgInput.value = typeof msg?.text === 'string' ? msg.text : '';
+  _d.composeState.pendingAttachments = [];
+  _d.renderPendingAttachments();
+  _d.autoResize();
+  _d.msgInput.focus();
+  showToast('会话已截断，可编辑后重新发送');
+}
+
+// ---------------------------------------------------------------------------
+// Dispatch table + main entry point
+// ---------------------------------------------------------------------------
+
+const SERVER_MESSAGE_HANDLERS: Record<string, (msg: any) => void | SnapshotApplicationResult> = Object.freeze({
+  agy_session_options: (msg) => emitWsEvent('agy_session_options', msg),
+  agy_permission_rejected: (msg) => emitWsEvent('agy_permission_rejected', msg),
+  agy_permission_state: (msg) => emitWsEvent('agy_permission_state', msg),
+  user_input_state: (msg) => emitWsEvent('user_input_state', msg),
+  user_input_result: (msg) => emitWsEvent('user_input_result', msg),
+  auth_result: handleAuthResultMessage,
+  session_debug: handleSessionDebugMessage,
+  session_list: handleSessionListMessage,
+  session_info: handleSessionInfoMessage,
+  assistant_started: (msg: unknown) => {
+    if (isAssistantLifecycleEvent(msg) && msg.type === 'assistant_started') stampStreamingAssistantIdentity(msg);
+  },
+  assistant_completed: rememberTerminalAssistant,
+  assistant_failed: rememberTerminalAssistant,
+  session_created: (msg) => {
+    // 新建回执是显式导航，走已有会话加载与移动端侧栏收起流程。
+    if (typeof msg.sessionId === 'string' && msg.sessionId) {
+      _d?.openSession(msg.sessionId, { closeSidebarOnApply: true });
+    }
+  },
+  session_cleared: (msg) => {
+    // 错误示范：只重绘空消息会留下旧 IDB 正文与在途 HTTP，切回会话时旧记录会复活。
+    previewQueue.invalidate(msg.sessionId);
+    invalidateSessionCache(msg.sessionId);
+    clearHistoryTask(msg.sessionId);
+    if (_d!.sessionState.currentSessionId === msg.sessionId) {
+      _d!.sessionState.currentHistoryRequestSeq = 0;
+      _d!.sessionState.currentHistoryLoading = false;
+    }
+    if (_d!.sessionState.activeSessionLoad?.sessionId === msg.sessionId) _d!.clearSessionLoading(msg.sessionId);
+  },
+  session_event: handleSessionEventMessage,
+  session_event_correction: handleSessionEventCorrectionMessage,
+  session_truncated_for_edit: handleSessionTruncatedForEditMessage,
+  session_history_chunk: handleSessionHistoryChunkMessage,
+  session_renamed: handleSessionRenamedMessage,
+  text_delta: handleTextDeltaMessage,
+  codex_turn_boundary: handleCodexTurnBoundaryMessage,
+  tool_start: handleToolStartMessage,
+  tool_end: handleToolEndMessage,
+  runtime_activity: (msg) => {
+    if (!isActiveSessionScopedMessage(msg)) return;
+    handleRuntimeActivityStreamMessage(msg);
+    handleRuntimeActivityMessage(msg);
+  },
+  cost: handleCostMessage,
+  usage: handleUsageMessage,
+  done: (msg) => {
+    const sessionId = msg.sessionId || _d!.sessionState.currentSessionId;
+    recordCompletionScrollStage(sessionId, 'done');
+    // 终态只更新运行状态。用增量入口会在失败系统消息后造出新的空白 assistant。
+    if (sessionId && _d!.sessionState.sessionCache.get(sessionId)?.snapshot.isRunning) {
+      updateCachedSession(sessionId, snapshot => { snapshot.isRunning = false; });
+    }
+    logSessionDebug('stop-debug:done', {
+      sessionId: msg.sessionId || null,
+      currentSessionId: _d!.sessionState.currentSessionId || null,
+      isGenerating: !!_d!.composeState.isGenerating,
+      totalCost: msg.totalCost ?? null,
+      totalUsage: msg.totalUsage || null,
+      isActiveSessionMessage: isActiveSessionScopedMessage(msg),
+    });
+    logSessionFlow('ws:done', {
+      sessionId: msg.sessionId || null,
+      currentSessionId: _d!.sessionState.currentSessionId || null,
+      totalCost: msg.totalCost ?? null,
+      totalUsage: msg.totalUsage || null,
+      isActiveSessionMessage: isActiveSessionScopedMessage(msg),
+    });
+    if (isActiveSessionScopedMessage(msg)) {
+      resumedSessionIds.delete(String(msg.sessionId || '').trim());
+      resumedRuntimeIds.delete(String(msg.sessionId || '').trim());
+      _d!.finishGenerating(msg.sessionId, 'done');
+      if (msg.sessionId) {
+        logSessionFlow('ws:done:request-completion-sync', {
+          sessionId: msg.sessionId,
+          label: '正在同步最终回复…',
+        });
+        _d!.openSession(msg.sessionId, {
+          forceSync: true,
+          blocking: false,
+          label: '正在同步最终回复…',
+          context: createSessionLoadContext('completion_sync'),
+        });
+      }
+    }
+  },
+  system_message: (msg) => {
+    if (!isActiveSessionScopedMessage(msg)) return;
+    _d!.appendSystemMessage({
+      role: 'system',
+      content: msg.message,
+      ...(msg.format === 'user-input-failure' ? { format: msg.format } : {}),
+      retryAction: msg.retryAction || null,
+      timestamp: msg.timestamp || null,
+    });
+  },
+  mode_changed: handleModeChangedMessage,
+  model_changed: handleModelChangedMessage,
+  reasoning_effort_changed: (msg) => { emitWsEvent('reasoning_effort_changed', msg); },
+  codex_provider_changed: (msg) => { emitWsEvent('codex_provider_changed', msg); },
+  claude_provider_changed: (msg) => { emitWsEvent('claude_provider_changed', msg); },
+  model_list: handleModelListMessage,
+  resume_generating: handleResumeGeneratingMessage,
+  error: handleErrorMessage,
+  steer_result: handleSteerResultMessage,
+  notify_config: (msg) => { emitWsEvent('notify_config', msg.config); },
+  quick_messages_config: (msg) => { emitWsEvent('quick_messages_config', { groups: msg.groups || [], items: msg.items || [] }); },
+  debug_settings_config: (msg) => { emitWsEvent('debug_settings_config', msg.settings || {}); },
+  notify_test_result: (msg) => { emitWsEvent('notify_test_result', msg); },
+  tunnel_status: (msg) => { emitWsEvent('tunnel_status', msg); },
+  tunnel_install_progress: (msg) => { emitWsEvent('tunnel_install_progress', msg); },
+  model_config: handleModelConfigMessage,
+  codex_config: handleCodexConfigMessage,
+  opencode_config: handleOpencodeConfigMessage,
+  fetch_models_result: (msg) => { emitWsEvent('fetch_models_result', msg); },
+  background_done: handleBackgroundDoneMessage,
+  password_changed: (msg) => _d!.handlePasswordChanged(msg),
+  force_logout: (msg) => _d!.handleForcedLogout(msg),
+  native_sessions: (msg) => { const fn = _d!.getNativeSessions(); if (fn) fn(msg.groups || []); },
+  codex_sessions: (msg) => { const fn = _d!.getCodexSessions(); if (fn) fn(msg.groups || msg.sessions || []); },
+  cwd_suggestions: (msg) => { const fn = _d!.getCwdSuggestions(); if (fn) fn(msg.paths || []); },
+  directory_listing: (msg) => { const fn = _d!.getDirectoryListing(); if (fn) fn(msg); },
+  asset_version_changed: handleAssetVersionChangedMessage,
+  update_info: (msg) => { if (typeof (window as any)._ccOnUpdateInfo === 'function') (window as any)._ccOnUpdateInfo(msg); },
+  git_result: handleGitResultMessage,
+  projects_config: handleProjectsConfigMessage,
+});
+
+export function handleServerMessage(msg: unknown): void | SnapshotApplicationResult {
+  const m = msg as any;
+  if (m?.preloadOnly === true && (m.type === 'session_info' || m.type === 'error')) {
+    previewQueue.receive(m, () => applyPreviewSnapshot(m));
+    return;
+  }
+  relayControls?.handleResult(msg);
+  if (m?.type === 'done' && m.sessionId === _d?.sessionState.currentSessionId) relayControls?.refresh();
+  // 登录状态切换时必须丢弃旧 ETag/活动请求，避免同浏览器换账号后沿用旧快照状态。
+  const sameCredentialReconnect = m?.type === 'auth_result' && m.success === true
+    && typeof m.token === 'string' && !!m.token && m.token === _d?.connectionState.authToken;
+  if ((m?.type === 'auth_result' && !sameCredentialReconnect) || m?.type === 'force_logout'
+    || (m?.type === 'password_changed' && m.success === true)) {
+    resetHttpSessionSnapshotCache(); previewQueue.reset();
+  }
+  // focus ack 不改变 UI；转成事件后供 HTTP loader 等待事件路由绑定结果。
+  if (m?.type === 'session_focused') emitWsEvent('session_focused', m);
+  // 保留原始快照事件通知；会话设置由 applySessionSnapshot 统一应用，订阅者不得旁路覆盖状态。
+  if (m?.type === 'session_info') emitWsEvent('session_info', m);
+  const handler = SERVER_MESSAGE_HANDLERS[m?.type];
+  if (typeof handler === 'function') return handler(m);
+}

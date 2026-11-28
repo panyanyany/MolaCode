@@ -1,0 +1,269 @@
+/* Topbar controls, mode tabs, agent tabs, and compact topbar actions. */
+/* === Topbar === */
+.app-topbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0 16px;
+  height: var(--header-height);
+  min-height: var(--header-height);
+  background: var(--topbar-background);
+  border-bottom: 2px solid var(--topbar-border);
+  flex-shrink: 0;
+  z-index: 50;
+}
+.app-topbar-brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.app-topbar-brand strong {
+  font-family: var(--font-mono);
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-primary);
+}
+.app-topbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-left: auto;
+  flex-shrink: 0;
+}
+.agent-control {
+  position: relative;
+  flex-shrink: 0;
+}
+.agent-control-legacy {
+  display: none !important;
+}
+.agent-control-btn {
+  min-width: 72px;
+  min-height: 38px;
+  padding: 0 12px;
+  border: var(--compact-control-border);
+  border-radius: var(--compact-control-radius);
+  background: var(--compact-control-background);
+  color: var(--compact-control-color);
+  box-shadow: var(--compact-control-shadow);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease, transform 140ms ease, box-shadow 140ms ease, border-color 140ms ease;
+}
+.agent-control-btn::after {
+  content: '▾';
+  margin-left: 8px;
+  font-size: 10px;
+}
+.agent-control-btn:hover,
+.agent-control-btn[aria-expanded="true"] {
+  background: var(--compact-control-hover-background);
+  color: var(--compact-control-hover-color);
+  box-shadow: var(--compact-control-hover-shadow);
+}
+.agent-control-menu {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 80;
+  width: min(320px, calc(100vw - 20px));
+  padding: 10px;
+  border: var(--compact-control-border);
+  border-radius: var(--chat-card-border-radius);
+  background: var(--panel-background);
+  color: var(--text-primary);
+  box-shadow: var(--floating-card-shadow);
+}
+.agent-control-menu-section + .agent-control-menu-section {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--panel-border);
+}
+.agent-control-menu-title {
+  margin-bottom: 6px;
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.agent-control-menu-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--segmented-control-group-gap);
+  padding: var(--segmented-control-group-padding);
+  border: var(--segmented-control-group-border);
+  border-radius: var(--segmented-control-group-radius);
+  background: var(--segmented-control-group-background);
+}
+.agent-control-option {
+  flex: 1 1 auto;
+  min-width: 72px;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: var(--segmented-control-item-radius);
+  background: var(--segmented-control-item-background);
+  color: var(--segmented-control-item-color);
+  box-shadow: var(--segmented-control-item-shadow);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 700;
+  text-transform: uppercase;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease, box-shadow 140ms ease;
+}
+.agent-control-option:hover {
+  background: var(--segmented-control-item-hover-background);
+  color: var(--segmented-control-item-hover-color);
+}
+.agent-control-option.active {
+  background: var(--segmented-control-item-active-background);
+  color: var(--segmented-control-item-active-color);
+  box-shadow: var(--segmented-control-item-active-shadow);
+}
+
+/* Agent tabs in topbar */
+.agent-tabs,
+.mode-tabs {
+  display: flex;
+  gap: var(--segmented-control-group-gap);
+  padding: var(--segmented-control-group-padding);
+  border: var(--segmented-control-group-border);
+  border-radius: var(--segmented-control-group-radius);
+  background: var(--segmented-control-group-background);
+  box-shadow: var(--button-shadow-soft);
+  overflow: hidden;
+}
+.agent-tab,
+.mode-tab {
+  appearance: none;
+  border: none;
+  border-radius: var(--segmented-control-item-radius);
+  background: var(--segmented-control-item-background);
+  color: var(--segmented-control-item-color);
+  box-shadow: var(--segmented-control-item-shadow);
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease, box-shadow 140ms ease, transform 140ms ease;
+}
+.agent-tab:hover,
+.mode-tab:hover {
+  background: var(--segmented-control-item-hover-background);
+  color: var(--segmented-control-item-hover-color);
+}
+.agent-tab.active,
+.mode-tab.active {
+  color: var(--segmented-control-item-active-color);
+  box-shadow: var(--segmented-control-item-active-shadow);
+}
+.agent-tab {
+  color: var(--segmented-control-item-color);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  min-height: 34px;
+  padding: 6px 14px;
+}
+.agent-tab.active {
+  background: var(--segmented-control-item-active-background);
+}
+
+/* Mode tabs in topbar */
+.mode-tab {
+  color: var(--segmented-control-item-color);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  min-height: 32px;
+  padding: 5px 11px;
+}
+.mode-tab.active {
+  background: var(--segmented-control-item-alt-active-background);
+}
+
+/* Shared compact control base (close/back/icon/small controls) */
+:where(
+  .topbar-icon-btn,
+  .settings-back,
+  .settings-panel h3 .settings-close,
+  .settings-header .settings-close,
+  .modal-close-btn,
+  .attachment-chip-remove
+) {
+  appearance: none;
+  border: var(--compact-control-border);
+  border-radius: var(--compact-control-radius);
+  background: var(--compact-control-background);
+  color: var(--compact-control-color);
+  cursor: pointer;
+  line-height: 1;
+  transition: background 140ms, color 140ms, transform 140ms, box-shadow 140ms, border-color 140ms;
+}
+
+:where(
+  .topbar-icon-btn,
+  .settings-back,
+  .settings-panel h3 .settings-close,
+  .settings-header .settings-close,
+  .modal-close-btn,
+  .attachment-chip-remove
+):hover {
+  background: var(--compact-control-hover-background);
+  color: var(--compact-control-hover-color);
+  transform: translate(var(--compact-control-hover-shift, 0), var(--compact-control-hover-shift, 0));
+  box-shadow: var(--compact-control-hover-shadow);
+}
+
+/* Topbar icon buttons */
+.topbar-icon-btn {
+  width: 38px;
+  height: 38px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: var(--compact-control-shadow);
+  padding: 0;
+  flex-shrink: 0;
+}
+.topbar-icon-btn:hover {
+  /* keep explicit block for readability with shared compact control base */
+}
+.topbar-icon-btn:active {
+  transform: translate(var(--compact-control-active-shift, 0, 0));
+  box-shadow: var(--compact-control-active-shadow);
+}
+
+/* 文件、Git 等紧凑入口共享外观，专属状态仍由各模块管理。 */
+.compact-topbar-btn {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border: var(--compact-control-border);
+  border-radius: var(--compact-control-radius);
+  background: var(--compact-control-background);
+  color: var(--compact-control-color);
+  box-shadow: var(--compact-control-shadow);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 140ms, color 140ms, transform 140ms, box-shadow 140ms, border-color 140ms;
+}
+.compact-topbar-btn:hover {
+  background: var(--compact-control-hover-background);
+  color: var(--compact-control-hover-color);
+  transform: translate(var(--compact-control-hover-shift, 0), var(--compact-control-hover-shift, 0));
+  box-shadow: var(--compact-control-hover-shadow);
+}

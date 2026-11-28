@@ -1,0 +1,49 @@
+import type { TurnModel } from '../src/shared/turn-model';
+
+// Process Runner 共享领域类型：只定义跨 adapter 使用的最小形状，避免整体 any 逃逸。
+
+export type ViewerLike = {
+  readyState?: number;
+  send?: (raw: string) => void;
+  sessionEventAcks: Map<string, number>;
+  [key: string]: any;
+};
+
+export type SessionLike = {
+  id: string;
+  agent?: string;
+  title?: string;
+  model?: string | null;
+  permissionMode?: string;
+  cwd?: string | null;
+  projectId?: string | null;
+  updated?: string;
+  messages?: any[];
+  totalCost?: number;
+  totalUsage?: Record<string, any> | null;
+  [key: string]: any;
+};
+
+export type RuntimeEntryLike = Partial<TurnModel> & {
+  sessionId: string;
+  agent?: string;
+  ws?: ViewerLike;
+  viewers?: Set<ViewerLike>;
+  outputPath?: string;
+  errorPath?: string;
+  codexCheckpointId?: string | null;
+  codexAppServer?: boolean;
+  /** 原生服务控制能力：停止必须等待真实退出，追加返回对应消息的投递确认。 */
+  agyStopReason?: string;
+  agyNativeClose?: 'closed' | 'failed';
+  stopAgy?: () => Promise<void>;
+  steerAgy?: (text: string, clientMessageId: string, alreadyPersisted: boolean) => Promise<{ fallback: false }>;
+  stopOpenCode?: () => Promise<void>;
+  steerOpenCode?: (text: string, clientMessageId: string) => Promise<import('./opencode-service').OpenCodeDelivery>;
+  finalized?: boolean;
+  [key: string]: any;
+};
+
+export type PlogFn = (level: string, event: string, payload?: Record<string, any>) => void;
+
+export type WsSendFn = (viewer: ViewerLike, message: Record<string, any>) => void;

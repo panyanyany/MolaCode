@@ -1,0 +1,255 @@
+/* Runtime activity cards, ask-user previews, and typing indicator. */
+/* Runtime activity cards */
+.runtime-activity-msg {
+  margin: 6px 0;
+}
+.msg-bubble > .runtime-activity-msg {
+  margin-left: 0;
+  margin-right: 0;
+}
+.msg-bubble > .runtime-activity-msg .runtime-activity-card {
+  border: 1px solid var(--line);
+  border-radius: 0;
+  overflow: hidden;
+  background: var(--bg-primary);
+  opacity: 0.92;
+}
+.msg-bubble > .runtime-activity-msg .runtime-activity-summary {
+  padding: 8px 10px;
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  justify-content: space-between;
+  background:
+    linear-gradient(135deg, color-mix(in srgb, var(--bg-secondary) 90%, transparent), transparent 72%),
+    var(--bg-secondary);
+  border-bottom: 1px solid var(--line);
+}
+.msg-bubble > .runtime-activity-msg .runtime-activity-summary::-webkit-details-marker { display: none; }
+.msg-bubble > .runtime-activity-msg .runtime-activity-summary::before {
+  content: '\25B8';
+  font-size: 11px;
+  transition: transform 0.2s;
+  margin-top: 2px;
+  color: var(--text-muted);
+}
+.msg-bubble > .runtime-activity-msg .runtime-activity-card[open] > .runtime-activity-summary::before { transform: rotate(90deg); }
+.msg-bubble > .runtime-activity-msg .runtime-activity-summary:hover { background: var(--bg-tertiary); }
+.runtime-activity-summary-main {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.runtime-activity-summary-label {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+.runtime-activity-summary-title {
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--text-primary);
+  font-weight: 700;
+}
+.runtime-activity-summary-meta {
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.runtime-activity-badge {
+  flex-shrink: 0;
+  padding: 3px 8px;
+  border: 2px solid var(--line);
+  border-radius: 2px;
+  background: var(--bg-tertiary);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-secondary);
+}
+.runtime-activity-badge.running {
+  background: var(--yellow);
+  color: var(--text-primary);
+}
+.runtime-activity-badge.queued {
+  background: color-mix(in srgb, var(--blue) 22%, var(--bg-tertiary));
+  color: var(--text-primary);
+}
+.runtime-activity-badge.done {
+  background: var(--tool-card-running-bg);
+  color: var(--success);
+}
+.runtime-activity-badge.error {
+  background: var(--tool-card-error-bg);
+  color: var(--danger);
+}
+.runtime-activity-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-top: 1px solid var(--line);
+  background: var(--bg-primary);
+}
+.runtime-activity-body-detail {
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.runtime-activity-body-meta {
+  color: var(--text-muted);
+  font-size: 11px;
+  line-height: 1.4;
+  font-family: var(--font-mono);
+}
+
+/* AskUserQuestion preview */
+.ask-user-question {
+  padding: 10px 12px;
+  background: var(--bg-primary);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.ask-question-card {
+  border: 2px solid var(--line);
+  border-radius: 0;
+  background: var(--surface-strong);
+  padding: 10px;
+}
+.ask-question-header {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--blue-strong);
+  text-transform: uppercase;
+  margin-bottom: 6px;
+}
+.ask-question-text {
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text-primary);
+  margin-bottom: 8px;
+}
+.ask-options-layout {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ask-options-layout.has-preview {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  grid-template-rows: auto auto;
+  gap: 8px;
+  align-items: start;
+}
+.ask-question-options {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  grid-row: 1;
+  grid-column: 1;
+}
+.ask-option-preview {
+  grid-row: 1;
+  grid-column: 2;
+  background: var(--bg-secondary);
+  border: 2px solid var(--line);
+  border-radius: 0;
+  padding: 10px 12px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text-secondary);
+  min-height: 60px;
+  transition: background 0.15s;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.ask-confirm-btn {
+  display: none;
+  grid-row: 2;
+  grid-column: 1 / -1;
+  width: 100%;
+  padding: 9px 0;
+  border: 2px solid var(--line);
+  border-radius: 2px;
+  background: transparent;
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 700;
+  text-transform: uppercase;
+  cursor: pointer;
+  transition: background 120ms;
+}
+.ask-confirm-btn:active {
+  background: var(--blue);
+}
+@media (pointer: coarse) {
+  .ask-confirm-btn { display: block; }
+}
+.ask-option-item {
+  border: 2px solid var(--line);
+  border-radius: 2px;
+  padding: 8px;
+  background: var(--bg-secondary);
+  width: 100%;
+  text-align: left;
+  cursor: pointer;
+  transition: background 120ms, transform 120ms, box-shadow 120ms;
+}
+.ask-option-item:hover {
+  background: var(--accent-light);
+  transform: translate(1px, 1px);
+}
+.ask-option-item.ask-option-selected {
+  background: var(--blue);
+  border-color: var(--line);
+  box-shadow: 2px 2px 0 var(--line);
+}
+.ask-option-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.ask-option-desc {
+  font-size: 12px;
+  color: var(--text-secondary);
+  line-height: 1.45;
+  margin-top: 4px;
+}
+
+/* Typing indicator */
+.typing-indicator {
+  display: inline-flex;
+  gap: 5px;
+  padding: 8px 4px;
+}
+.typing-indicator span {
+  width: 7px; height: 7px;
+  background: var(--line);
+  border-radius: 50%;
+  opacity: 0.5;
+  animation: bounce 1.4s infinite;
+}
+.typing-indicator span:nth-child(2) { animation-delay: 0.2s; }
+.typing-indicator span:nth-child(3) { animation-delay: 0.4s; }
+@keyframes bounce {
+  0%, 60%, 100% { transform: translateY(0); }
+  30% { transform: translateY(-7px); }
+}

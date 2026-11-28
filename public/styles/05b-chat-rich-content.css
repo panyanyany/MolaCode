@@ -1,0 +1,340 @@
+/* Code blocks, previews, tool calls, and grouped tool output. */
+/* Code blocks */
+.code-block-wrapper {
+  position: relative;
+  margin: 8px 0;
+  border: 2px solid var(--line);
+  border-radius: 0;
+  overflow: hidden;
+  max-width: 100%;
+}
+.code-block-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 6px 12px;
+  background: var(--code-header-bg);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--code-header-text);
+  border-bottom: 2px solid var(--line);
+}
+.code-block-actions {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+}
+.code-copy-btn, .code-preview-btn {
+  background: none;
+  border: 1px solid var(--code-action-border);
+  color: var(--code-header-text);
+  cursor: pointer;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 2px;
+}
+.code-copy-btn:hover, .code-preview-btn:hover { color: var(--code-action-hover-text); background: var(--code-action-hover-bg); }
+.code-block-wrapper pre {
+  margin: 0;
+  padding: 12px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  max-width: 100%;
+  -webkit-overflow-scrolling: touch;
+}
+.code-block-wrapper pre code {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1.5;
+  white-space: pre;
+  word-break: normal;
+  display: block;
+  min-width: max-content;
+}
+/* HTML/SVG preview pane */
+.code-preview-pane {
+  display: none;
+  background: var(--surface-elevated);
+  border-top: 2px solid var(--line);
+}
+.code-preview-iframe {
+  width: 100%;
+  min-height: 120px;
+  max-height: 600px;
+  border: none;
+  display: block;
+}
+.code-render-pane {
+  background: var(--panel-inverse-background);
+}
+.json-render-pre {
+  margin: 0;
+  padding: 12px;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1.5;
+  white-space: pre;
+  overflow-x: auto;
+  color: var(--panel-inverse-text);
+  max-height: 600px;
+  overflow-y: auto;
+}
+.code-block-wrapper.preview-mode .code-preview-pane { display: block; }
+.code-block-wrapper.preview-mode pre { display: none; }
+
+/* Tool calls */
+.tool-call {
+  margin: 4px 0;
+  border: 1px solid var(--line);
+  border-radius: 0;
+  overflow: hidden;
+  font-size: 11px;
+  opacity: 0.6;
+}
+.tool-call.codex-command {
+  border-color: var(--line);
+}
+.tool-call.codex-reasoning {
+  border-color: var(--text-muted);
+  border-style: dashed;
+  opacity: 0.88;
+}
+.tool-call.codex-reasoning summary {
+  opacity: 0.72;
+}
+.tool-call.codex-reasoning .tool-call-label {
+  font-weight: 400;
+  color: var(--text-muted);
+  text-transform: none;
+  letter-spacing: 0;
+}
+.tool-call.codex-file-change {
+  border-color: var(--line);
+}
+.tool-call summary {
+  padding: 8px 12px;
+  cursor: pointer;
+  font-size: 11px;
+  color: var(--text-secondary);
+  background: var(--bg-secondary);
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  user-select: none;
+  list-style: none;
+}
+.tool-call-summary-main {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+}
+.tool-call-label {
+  display: block;
+  width: 100%;
+  font-family: var(--font-mono);
+  font-weight: 700;
+  font-size: 12px;
+  text-transform: uppercase;
+  color: var(--text-primary);
+  line-height: 1.25;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tool-call-subtitle {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+.tool-call-state {
+  flex-shrink: 0;
+  padding: 2px 8px;
+  border: 2px solid var(--line);
+  border-radius: 2px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  background: var(--bg-tertiary);
+  color: var(--text-secondary);
+}
+.tool-call-state.running {
+  background: var(--yellow);
+  color: var(--text-primary);
+}
+.tool-call-state.done {
+  background: var(--tool-card-running-bg);
+  color: var(--success);
+}
+.tool-call-state.error {
+  background: var(--tool-card-error-bg);
+  color: var(--danger);
+}
+.tool-call summary::-webkit-details-marker { display: none; }
+.tool-call summary::before {
+  content: '\25B8';
+  font-size: 11px;
+  transition: transform 0.2s;
+}
+.tool-call[open] summary::before { transform: rotate(90deg); }
+.tool-call summary:hover { background: var(--bg-tertiary); }
+.tool-call summary:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+  background: var(--accent-light);
+}
+.tool-call-icon {
+  display: inline-block;
+  width: 8px; height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.tool-call-icon.done { background: var(--success); }
+.tool-call-icon.error { background: var(--danger); }
+.tool-call-icon.running { background: var(--yellow); animation: pulse 1s infinite; }
+@keyframes pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.3; }
+}
+.tool-call-content {
+  padding: 8px 12px;
+  font-size: 11px;
+  color: var(--text-secondary);
+  background: var(--bg-primary);
+  border-top: 2px solid var(--line);
+  max-height: 250px;
+  overflow-y: auto;
+  overflow-x: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: var(--font-mono);
+  -webkit-overflow-scrolling: touch;
+}
+.tool-call-content.reasoning {
+  font-family: var(--font-ui);
+  line-height: 1.7;
+  color: var(--text-muted);
+  background: var(--bg-primary);
+  font-style: italic;
+  font-size: 11px;
+  opacity: 0.9;
+}
+/* 生图产物保持完整比例，不沿用工具日志的 250px 滚动窗。 */
+.tool-call[data-tool-kind="imageGeneration"], .tool-call[data-tool-kind="image_generation"] { opacity: 1; }
+.tool-call-content.generated-image { max-height: none; white-space: normal; }
+.generated-image img { display: block; width: auto; max-width: 100%; height: auto; margin: 0 auto 8px; }
+.generated-image > a { display: block; }
+/* PC 端仅限制气泡预览，保留原图链接及手机端的容器宽度适配。 */
+@media (min-width: 769px) {
+  .generated-image img { max-width: min(100%, 640px); max-height: 480px; object-fit: contain; }
+}
+.tool-call-content.command,
+.tool-call-content.file-change {
+  background: var(--surface-strong);
+}
+.tool-call-structured {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.tool-call-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.tool-call-section-label {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+.tool-call-code {
+  margin: 0;
+  padding: 10px 12px;
+  border: 2px solid var(--line);
+  border-radius: 0;
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.tool-call-empty {
+  color: var(--text-muted);
+  font-style: italic;
+}
+
+/* Tool group (auto-fold) */
+.tool-group {
+  margin: 8px 0;
+  border: 2px solid var(--line);
+  border-radius: 0;
+  overflow: hidden;
+}
+.tool-group-summary {
+  padding: 8px 12px;
+  cursor: pointer;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text-muted);
+  background: var(--bg-secondary);
+  list-style: none;
+  user-select: none;
+  text-transform: uppercase;
+}
+.tool-group-summary::-webkit-details-marker { display: none; }
+.tool-group-summary::before {
+  content: '\25B8 ';
+  font-size: 11px;
+  transition: transform 0.2s;
+  display: inline-block;
+}
+.tool-group[open] > .tool-group-summary::before { transform: rotate(90deg); }
+.tool-group-summary:hover { background: var(--bg-tertiary); }
+.tool-group-inner {
+  padding: 4px 8px;
+  background: var(--bg-primary);
+}
+.tool-group-inner .tool-call {
+  margin: 4px 0;
+}
+
+
+/* Mermaid 使用中性浅底；错误时源码保持可见，不让失败图表遮住排查信息。 */
+.mermaid-display { padding: 12px; overflow-x: auto; background: #fff; color: #222; }
+[data-mermaid-state="error"] .mermaid-display { display: block; color: #a11; white-space: pre-wrap; }
+[data-mermaid-state="error"] pre { display: block; }
+
+/* PC 同时限制标题栏和预览白底；仅缩小内部 SVG 仍会留下撑满气泡的外框。 */
+@media (min-width: 769px) {
+  .code-block-wrapper[data-mermaid] { max-width: min(100%, 640px); box-sizing: border-box; }
+}
+
+/* 原生 dialog 顶层覆盖手机浏览器可视区域，图表放大后可双向滚动。 */
+.mermaid-fullscreen {
+  position: fixed; inset: 0; margin: 0; box-sizing: border-box;
+  width: 100vw; max-width: none; height: 100vh; height: 100dvh; max-height: none;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  border: 0; background: #fff; color: #222;
+}
+.mermaid-fullscreen[open] { display: flex; flex-direction: column; }
+.mermaid-fullscreen::backdrop { background: rgba(0,0,0,.6); }
+.mermaid-fullscreen-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 12px; border-bottom: 1px solid #ccc; }
+.mermaid-fullscreen-actions { display: flex; gap: 6px; }
+.mermaid-fullscreen-actions button { min-height: 40px; padding: 6px 10px; background: #f5f5f5; color: #222; border: 1px solid #aaa; cursor: pointer; }
+.mermaid-fullscreen-viewport { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 16px; }
+.mermaid-fullscreen-btn:disabled { opacity: .5; cursor: wait; }

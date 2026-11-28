@@ -1,187 +1,270 @@
 # Webcoding
 
-Control local Claude Code, Codex, and Pi CLI agents from a browser.
+Webcoding is a lightweight browser workspace for Claude Code and Codex, designed to keep each agent close to its native CLI workflow while sharing the same web shell.
 
-[![GitHub Release](https://img.shields.io/github/v/release/HsMirage/webcoding?display_name=tag&sort=semver)](https://github.com/HsMirage/webcoding/releases/latest)
 ![Node.js](https://img.shields.io/badge/Node.js-22+-339933?logo=node.js&logoColor=white)
-![Agents](https://img.shields.io/badge/Agents-Claude%20%7C%20Codex%20%7C%20Pi-111111)
 
-[简体中文](./README.md) | [English](./README.en.md) | [v2.1.0 release notes](https://github.com/HsMirage/webcoding/releases/tag/v2.1.0) | [Changelog](./CHANGELOG.md)
 
-<p align="center">
-  <a href="https://ai.hsnb.fun/"><strong>Welcome to MirageAI</strong></a>
-  &nbsp;·&nbsp;
-  <a href="https://pay.ldxp.cn/shop/mirage">AI subscriptions from MirageAI</a>
-</p>
+## Features
 
-Webcoding is a lightweight local browser workspace. It connects to CLI agents that are already installed and authenticated on your machine, then lets a desktop, phone, or tablet manage sessions, answer runtime interactions, inspect tool activity, and reconnect to tasks that continued after the browser closed.
+- **Lightweight runtime**: low backend overhead, browser-based control panel.
+- **Dual-agent sessions**: create Claude or Codex sessions on the same backend core.
+- **Agent-isolated views**: switching Claude / Codex only shows that agent's sessions, recent state, settings, and import entry points.
+- **Agent-specific settings**: Claude keeps template-based model config; Codex has its own path, default model, mode, and search settings.
+- **Multi-session management**: create, switch, rename, and delete sessions; deleting a session also removes the local Claude history record.
+- **Local history import**: import Claude history from `~/.claude/projects/` and Codex rollout history from `~/.codex/sessions/`.
+- **Session resume**: context continuity via `--resume`; you can also reattach via SSH + `tmux attach -t claude` when needed.
+- **Background task support**: Claude processes continue after browser disconnect and notify you on completion.
+- **Multi-channel notifications**: PushPlus / Telegram / ServerChan / Feishu bot / QQ (Qmsg), configurable in Web UI.
+- **Process persistence**: detached subprocess + PID files; running tasks survive service restarts.
+- **Multi-API switching**: configure multiple API profiles and switch between them instantly from the UI.
+- **Password-based auth**: initial password generation, forced first-login reset, and password change in Web UI.
 
-> `v2.1.0` adds full Chat Completions, Responses, and Anthropic Messages compatibility, verified across all nine Claude Code, Codex, and Pi protocol combinations.
+## Requirements
 
-<p align="center">
-  <img src="./webcoding-refactored-ui.png" alt="Webcoding v2 workspace" width="100%" />
-</p>
-
-## Start in 30 Seconds
-
-### Requirements
-
-- Node.js `22` or newer
-- At least one installed and authenticated CLI:
+- **Node.js** >= 18
+- **Claude Code CLI** and/or **Codex CLI** installed and configured
 
 ```bash
 npm install -g @anthropic-ai/claude-code
 npm install -g @openai/codex
-npm install -g @earendil-works/pi-coding-agent
 ```
 
-### One-line Install
+## Quick Start
 
-Linux / macOS:
+### One-line install (recommended)
 
+**Linux / macOS**
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/HsMirage/webcoding/main/install.sh)
+bash <(curl -fsSL https://raw.githubusercontent.com/panyanyany/MolaCode/main/install.sh)
 ```
 
-Windows PowerShell:
-
+**Windows (PowerShell)**
 ```powershell
-$s = irm https://raw.githubusercontent.com/HsMirage/webcoding/main/install.ps1; Invoke-Expression ($s.TrimStart([char]0xFEFF))
+$s = irm https://raw.githubusercontent.com/panyanyany/MolaCode/main/install.ps1; Invoke-Expression $s
 ```
 
-The installer first asks for the install/runtime directory, then offers install, start/restart, update, dependency reinstall, stop, status, and uninstall actions. On Windows, if the selected parent directory already contains files (for example, `D:\AI\Tools`), the installer automatically uses its `webcoding` subdirectory so existing files are not overwritten and Git clone does not fail. Startup automatically configures a persistent background service: user-level `systemd` on Linux, a LaunchAgent on macOS, and a per-user Scheduled Task on Windows. Closing the terminal no longer stops Webcoding; native service-manager setups also start again after the next login.
+The script presents an interactive menu — choose to install, launch, update, reinstall dependencies, uninstall, or exit. After installing, visit `http://localhost:8001` and enter your password.
 
-The installed service uses the same lifecycle commands on every platform:
+> **First-time password**: on first startup, a random 12-character password is auto-generated and printed to the console. You will be required to change it on first login.
 
-```text
-webcoding start | restart | stop | status | logs
+> Custom install directory:
+> - Linux/macOS: `bash <(curl -fsSL ...) ~/mydir`
+> - Windows: `$env:WEBCODING_DIR="C:\mydir"; $s = irm ...; iex $s`
+
+### Manual install
+
+**Linux / macOS**
+```bash
+git clone https://github.com/panyanyany/MolaCode.git webcoding
+cd webcoding
+pnpm install
+pnpm start
 ```
 
-After startup:
+**Windows**
+```cmd
+git clone https://github.com/panyanyany/MolaCode.git webcoding
+cd webcoding
+pnpm install
+```
+Then run `start.bat`, or start manually with `pnpm start`.
 
-1. Open `http://localhost:8001`.
-2. Sign in with the 12-character password printed in the terminal.
-3. Set a new password when prompted on first login.
-4. Select Claude, Codex, or Pi, then create a session in a working directory.
+After startup, open `http://localhost:8001` and sign in with your password.
 
-<details>
-<summary>Manual installation</summary>
+> **First-time password**: on first startup, a random 12-character password is auto-generated and printed to the console. You will be required to change it on first login.
+
+## TypeScript Backend
+
+This repo now uses `server.ts` as the only backend entrypoint on port `8002` (override with the `PORT` environment variable).
+
+Start the backend:
 
 ```bash
-git clone https://github.com/HsMirage/webcoding.git
-cd webcoding
-npm install
-npm start
+pnpm start
 ```
 
-On Windows, you can also run `start.bat` after installing dependencies. It registers and starts the background Scheduled Task instead of attaching the server to the current terminal.
+Development / validation commands:
 
-</details>
+```bash
+pnpm dev:server
+pnpm check
+pnpm regression -- --server=ts
+```
 
-## Core Capabilities
+The TypeScript backend uses these runtime directories by default:
 
-### Native Agent Transports
-
-| Agent | Default transport | Browser capabilities | Legacy transport |
-|---|---|---|---|
-| Claude Code | Bidirectional `stream-json` | Partial thinking, images, approvals, user questions, MCP elicitation, native resume | `headless` |
-| Codex | Official App Server | Thread resume/fork, steer, interrupt, approvals, user questions, MCP elicitation, `/review` | `exec` |
-| Pi | JSONL RPC | Extension dialogs, widgets, thinking levels, steer/follow-up queues, interrupt, session forks | `headless` |
-
-### Workflow
-
-- **Sessions and projects**: agent-isolated session lists, create/rename/delete, directory browsing, and project groups.
-- **Native history**: import Claude projects, Codex rollouts, and Pi JSONL sessions; Codex and Pi support native forks.
-- **Background execution**: tasks continue after browser disconnect; reconnect restores streaming state and pending interactions.
-- **Models and permissions**: each agent independently selects a model, AI provider, and YOLO / Default / Plan permission mode.
-- **In-flight guidance**: Codex and Pi can steer an active turn; Pi can also queue native follow-up messages.
-- **Rich content**: image attachments, Markdown, syntax highlighting, sandboxed HTML previews, tool calls, and thinking views.
-- **Command discovery**: the slash menu merges Web commands with live CLI capabilities and excludes unsupported TUI-only commands.
-- **Git workspace**: inspect status, diff, and log, then run add, commit, branch, and checkout operations; mobile uses grouped controls and a compact file list.
-- **Notifications and remote access**: five completion-notification providers, Cloudflare Quick Tunnel, and LAN access.
-
-### Security and Reliability
-
-- Password authentication, forced first-login reset, failed-login lockout, and token invalidation after password changes.
-- `CC_WEB_PASSWORD` is never passed to agent subprocesses.
-- CLI environment variables use per-agent allowlists; additional variables require explicit opt-in.
-- WebSocket message size, attachment MIME type, attachment count, and attachment lifetime are bounded.
-- Config writes, history import/deletion, and Git path operations enforce directory boundaries.
-- Persistent runtimes use idle and capacity cleanup; legacy transports retain PID-based recovery.
+- `CC_WEB_CONFIG_DIR=./config-ts`
+- `CC_WEB_SESSIONS_DIR=./sessions-ts`
+- `CC_WEB_LOGS_DIR=./logs-ts`
 
 ## Configuration
 
-Webcoding automatically loads `.env` from the repository root. See [`.env.example`](./.env.example) for the complete template.
+### Environment Variables (.env)
 
-### Common Variables
+| Variable | Required | Default | Description |
+|------|:---:|--------|------|
+| `CC_WEB_PASSWORD` | No | Auto-generated | Web login password (migrated into `config/auth.json` on first start) |
+| `PORT` | No | `8001` | Service port |
+| `HOST` | No | `0.0.0.0` | Service bind address |
+| `CLAUDE_PATH` | No | `claude` | Executable path to Claude CLI |
+| `CODEX_PATH` | No | `codex` | Executable path to Codex CLI |
+| `PUSHPLUS_TOKEN` | No | - | PushPlus token (migrated into notification config on first start) |
 
-| Variable | Default | Purpose |
-|---|---|---|
-| `PORT` | `8001` | Web service port |
-| `HOST` | `0.0.0.0` | Bind address; use `127.0.0.1` for local-only access |
-| `CC_WEB_PASSWORD` | Unset | Optional initial password; otherwise generated, with auth stored in `config/auth.json` |
-| `CLAUDE_PATH` | `claude` | Claude CLI path |
-| `CODEX_PATH` | `codex` | Codex CLI path |
-| `PI_PATH` | `pi` | Pi CLI path |
-| `CC_WEB_WS_MAX_PAYLOAD` | `4194304` | WebSocket message limit, clamped to 64 KB–32 MB |
+Note: the `CC_WEB_*` variable prefix is kept for backward compatibility with older installs. The product name is now `Webcoding`.
 
-<details>
-<summary>Advanced runtime variables</summary>
+### Notification Configuration
 
-| Variable | Default | Purpose |
-|---|---|---|
-| `CC_WEB_CLAUDE_TRANSPORT` | `stream-json` | Set to `headless` for legacy one-shot Claude transport |
-| `CC_WEB_CLAUDE_STREAM_IDLE_TIMEOUT_MINUTES` | `30` | Claude persistent-runtime idle timeout |
-| `CC_WEB_CLAUDE_STREAM_MAX_RUNTIMES` | `8` | Claude persistent-runtime limit |
-| `CC_WEB_CODEX_TRANSPORT` | `app-server` | Set to `exec` for legacy one-shot Codex transport |
-| `CC_WEB_CODEX_APP_IDLE_TIMEOUT_MINUTES` | `30` | Codex App Server idle timeout |
-| `CC_WEB_CODEX_APP_MAX_RUNTIMES` | `8` | Codex App Server runtime limit |
-| `CC_WEB_PI_TRANSPORT` | `rpc` | Set to `headless` for legacy one-shot Pi transport |
-| `CC_WEB_PI_RPC_IDLE_TIMEOUT_MINUTES` | `30` | Pi RPC idle timeout |
-| `CC_WEB_PI_RPC_MAX_RUNTIMES` | `8` | Pi RPC runtime limit |
-| `CLAUDE_CONFIG_DIR` | `~/.claude` | Claude config, authentication, and history directory |
-| `CODEX_HOME` | `~/.codex` | Codex config, authentication, and history directory |
-| `PI_CODING_AGENT_DIR` | `~/.pi/agent` | Pi config and resource directory |
-| `PI_CODING_AGENT_SESSION_DIR` | Pi default | Pi native-session directory |
-| `CC_WEB_CLI_ENV_PASSTHROUGH` | Empty | Extra variable names passed to agents, comma-separated; do not put values here |
-| `CC_WEB_CONFIG_DIR` | `./config` | Config storage directory |
-| `CC_WEB_SESSIONS_DIR` | `./sessions` | Session storage directory |
-| `CC_WEB_LOGS_DIR` | `./logs` | Log directory |
+Open the **Settings (⚙)** button in the sidebar to configure notifications in Web UI.
 
-Claude automatically receives common `ANTHROPIC_*` and `AWS_*` variables, Codex receives `OPENAI_*`, and Pi receives supported provider variables. Add non-standard names to `CC_WEB_CLI_ENV_PASSTHROUGH`.
+| Channel | Required Fields | How to Get |
+|---------|---------|---------|
+| **PushPlus** | Token | Register at [pushplus.plus](https://www.pushplus.plus/) |
+| **Telegram** | Bot Token + Chat ID | Create bot via [@BotFather](https://t.me/BotFather) |
+| **ServerChan** | SendKey | Register at [sct.ftqq.com](https://sct.ftqq.com/) |
+| **Feishu Bot** | Webhook URL | Feishu group → Settings → Group Bot |
+| **QQ (Qmsg)** | Qmsg Key | Obtain from [qmsg.zendee.cn](https://qmsg.zendee.cn/) |
 
-</details>
+Settings are stored in `config/notify.json`. Tokens are masked in UI display.
 
-### AI Providers
+### Password Management
 
-Under **Settings → Agent Channels**, you can:
+Passwords are stored in `config/auth.json` and support generation + UI updates:
 
-- Let Claude, Codex, and Pi independently use local configuration or an AI provider.
-- Save multiple API keys, base URLs, upstream protocols, and default models.
-- Fetch the current provider's model list from the backend only when `/model` or **Switch Model** is opened in a session.
-- Use isolated runtime directories for managed providers without overwriting local Codex or Pi configuration.
+- **First startup** (no password in `.env` and no `auth.json`): auto-generates a random 12-character password, prints it to console, and requires password reset on first login.
+- **Migration from `.env`**: if `CC_WEB_PASSWORD` is already set, it is migrated to `auth.json` automatically at startup.
+- **Change password in UI**: Settings panel → Change Password (requires current password).
+- **Password policy**: at least 8 characters, with at least 2 of these categories: uppercase, lowercase, number, special character.
+- **After password change**: all existing logged-in sessions are invalidated.
 
-API keys are masked in both the UI and WebSocket responses.
+## Project Structure
 
-### Notifications
+```text
+webcoding/
+├── server.ts              # TypeScript backend (HTTP + WebSocket + process management + notifications)
+├── public/
+│   ├── index.html          # UI structure
+│   ├── app.next.js         # Frontend bundle (WebSocket, UI interactions)
+│   ├── style.css           # Styles
+│   └── sw.js               # Service Worker (mobile notifications)
+├── config/
+│   ├── notify.json         # Notification channel config (generated at runtime)
+│   └── auth.json           # Auth config (generated at runtime)
+├── deploy/
+│   └── macos/
+│       └── com.webcoding.server.plist  # macOS LaunchAgent template
+├── sessions/               # Chat history JSON files (generated at runtime)
+├── logs/                   # Process lifecycle logs (generated at runtime)
+├── lib/                    # Agent runtime + Codex rollout parsing helpers
+├── scripts/                # Regression tooling + mock CLIs
+├── .env.example            # Environment variable template
+├── start.bat               # Windows startup script
+├── .gitignore
+├── package.json
+└── README.md
+```
 
-Under **Settings → Notifications**, configure PushPlus, Telegram, ServerChan, Feishu bot, or QQ (Qmsg). Notification settings are stored in `config/notify.json`.
+## Architecture
 
-## Remote Access
+### Process Model
 
-### Recommended Options
+```text
+Browser ←WebSocket→ Node.js (server.ts) ←file I/O→ Claude / Codex CLI (detached)
+```
 
-- **Local only**: set `HOST=127.0.0.1`.
-- **Same LAN**: keep `HOST=0.0.0.0` and use the `Network` address printed at startup.
-- **Temporary public access**: install and start Cloudflare Quick Tunnel under **Settings → Remote Access**. No domain or Cloudflare account is required.
-- **Stable private network**: connect the computer and phone to the same Tailscale network and use the Tailscale IP.
+- Each user message spawns either a Claude or Codex subprocess depending on the session agent.
+- Subprocesses use `detached: true` + `proc.unref()` and run independently from Node.js lifecycle.
+- stdin/stdout/stderr are bridged via files in `sessions/{id}-run/`.
+- PID is persisted to disk and recovered after service restart (`recoverProcesses()`).
+- `FileTailer` streams file updates to frontend in real time.
 
-> Do not expose port `8001` directly to the public internet. Use a strong password and prefer an HTTPS tunnel, Tailscale, or a TLS reverse proxy.
+### Background Task Flow
+
+1. User sends a message → spawn Claude subprocess.
+2. User closes browser → subprocess keeps running.
+3. Process completes → PID monitor detects exit.
+4. Completion notification is sent.
+5. User reconnects → completed response is synced.
+
+### Process Logs
+
+`logs/process.log` uses JSONL format with automatic 2MB rotation.
+
+| Event | Description |
+|------|------|
+| `process_spawn` | Process created (PID, mode, model) |
+| `process_complete` | Process finished (exit code, duration, cost) |
+| `ws_connect` / `ws_disconnect` | Client connected/disconnected |
+| `ws_resume_attach` | Client reconnected to running process |
+| `recovery_alive` / `recovery_dead` | Process recovery during service restart |
+| `heartbeat` | Active process snapshot every 60 seconds |
+
+View logs:
+
+```bash
+tail -f logs/process.log | jq .
+```
+
+## Production Deployment
+
+### systemd Service
+
+Create `/etc/systemd/system/webcoding.service`:
+
+```ini
+[Unit]
+Description=Webcoding - Claude Code / Codex Web Workspace
+After=network.target
+
+[Service]
+Type=simple
+User=your-user
+WorkingDirectory=/path/to/webcoding
+ExecStart=/usr/bin/env bash -lc 'PORT=8001 npx tsx /path/to/webcoding/server.ts'
+Restart=on-failure
+RestartSec=5
+# Important: only stop Node.js process, not Claude child processes
+KillMode=process
+
+[Install]
+WantedBy=multi-user.target
+```
+
+`KillMode=process` is important. It ensures systemd restart only stops Node.js, while Claude subprocesses continue and are reattached after recovery.
+
+```bash
+sudo systemctl enable webcoding
+sudo systemctl start webcoding
+```
+
+### macOS LaunchAgent
+
+The repository includes a template:
+
+```text
+deploy/macos/com.webcoding.server.plist
+```
+
+Before using it, replace these placeholder paths with real paths from your machine:
+
+- `/absolute/path/to/pnpm`
+- `/absolute/path/to/node/bin`
+- `/absolute/path/to/webcoding`
+
+Then copy it to `~/Library/LaunchAgents/com.webcoding.server.plist` and load it:
+
+```bash
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.webcoding.server.plist
+launchctl kickstart -k gui/$(id -u)/com.webcoding.server
+```
+
+If you previously used the old label `com.ccweb.server`, unload it first so two launch items do not compete for the same port:
+
+```bash
+launchctl bootout gui/$(id -u) ~/Library/LaunchAgents/com.ccweb.server.plist 2>/dev/null || true
+```
 
 ### Nginx Reverse Proxy
-
-<details>
-<summary>Show example</summary>
 
 ```nginx
 server {
@@ -194,96 +277,73 @@ server {
     location / {
         proxy_pass http://127.0.0.1:8001;
         proxy_http_version 1.1;
+
+        # WebSocket support
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection "upgrade";
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
+
+        # Long-running tasks may take time
         proxy_read_timeout 3600s;
         proxy_send_timeout 3600s;
     }
 }
 ```
 
-</details>
+### Windows Deployment
 
-## Architecture and Recovery Semantics
+Use this mode when running Webcoding on a personal PC and controlling Claude / Codex from mobile.
 
-```text
-Browser ←WebSocket→ Node.js (server.js) ─┬─stream-json→ Claude CLI
-                                        ├─JSON-RPC→ Codex App Server
-                                        └─JSONL RPC→ Pi CLI
+Start with `start.bat`, or run manually:
+
+```cmd
+cd webcoding
+pnpm install
+pnpm start
 ```
 
-- A browser disconnect does not stop the active task; reconnecting restores status and results.
-- Restarting Webcoding interrupts active persistent turns and cleans up child processes that cannot be reattached.
-- Native session/thread IDs for all three CLIs are persisted, so the next request resumes native context after restart.
-- In legacy one-shot mode, PID files and file tailing can reattach to a still-running process after server restart.
-- Sessions, run directories, attachments, and logs are stored locally without an external database.
+**LAN access** (same Wi-Fi):
+- Open `http://<your-lan-ip>:8001`
 
-## Long-running Deployment
+**Remote access**:
+- Recommended: [Tailscale](https://tailscale.com/) for secure private networking.
+- Alternative: [Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/) (requires domain setup).
 
-The one-line installer configures persistence for the current user without requiring administrator access:
+## Release Notes
 
-- Linux: writes `~/.config/systemd/user/webcoding.service` and enables the user service; falls back to `nohup` when a user systemd manager is unavailable.
-- macOS: writes `~/Library/LaunchAgents/com.webcoding.server.plist` and loads it with `launchctl`.
-- Windows: registers the per-user `Webcoding` Scheduled Task. Closing PowerShell, CMD, or the `start.bat` window does not stop the server.
+- **v1.3.2**
+  - Expanded the unified API runtime so Claude and Codex can switch across local/custom channels with safer native resume behavior.
+  - Added structured carryover when a thread must be rebuilt, preserving recent context, paths, models, and key constraints.
+  - Backed up and restored `~/.claude/settings.json` when entering or leaving unified API mode.
+  - Added cache-busting query versions for frontend assets and broader regression coverage for bridge/runtime edge cases.
 
-Advanced users can also use the [Linux service template](./deploy/linux/webcoding.service) or [macOS LaunchAgent template](./deploy/macos/com.webcoding.server.plist). On a headless Linux server, run `sudo loginctl enable-linger "$USER"` if the user service must survive SSH logout and start during boot.
+- **v1.3.0**
+  - Added a macOS LaunchAgent template at `deploy/macos/com.webcoding.server.plist`.
+  - Renamed the LaunchAgent label to `com.webcoding.server` so it matches the project name.
+  - Renamed the package metadata to `webcoding`, so startup logs now show `webcoding@1.3.0 start`.
 
-## Updating
+- **v1.2.8**
+  - **Dual-agent (Codex)**: create Claude or Codex sessions on the same backend; agent-isolated sidebar, settings, and import
+  - **Image upload**: drag, paste, or attach images in both Claude and Codex sessions; client-side WebP compression, 7-day server cache, up to 4 images per message
+  - **Session loading**: loading overlay, hot session cache (4 slots, strong/weak hit), fix for streaming content disappearing on tab switch
+  - **Theme system**: full theme engine with CoolVibe Light, washi, and editorial variants; theme picker moved to sub-page
+  - **Mobile UX**: swipe-to-open/close sidebar, running-state badge replaces cwd label, button sizing fixes
+  - **Backend refactor**: spawn spec + event parsing extracted to `lib/agent-runtime.js`; isolated regression script `pnpm run regression`
 
-Run the one-line installer again and select **Update**, or update manually:
+- **v1.2.2**
+  - Aligned context compression with Claude Code native behavior: `/compact` is now actually sent to CLI instead of doing a local pseudo-reset.
+  - Added automatic overflow recovery: when `Request too large (max 20MB)` occurs, Webcoding runs `/compact` and replays the failed prompt automatically.
+  - Added retry guard: if context is still too large after compacting, Webcoding stops auto-retry and asks for a narrower prompt range.
+- **v1.2.1**
+  - Fixed missing `AskUserQuestion` options in Web UI by preserving structured tool input in backend and rendering question/option cards on frontend.
+  - Added option-to-input shortcut: click an option to append it into the input box for quick confirmation.
+- **v1.2**
+  - Fixed layout overflow caused by long code blocks in messages. The page no longer stretches horizontally; code blocks scroll within the block.
+  - Improved mobile input behavior: Enter inserts newline by default, and sending is done via the send button.
+- **v1.1**
+  - Added compatibility improvements for Claude Code CLI on Windows.
 
-```bash
-git pull --ff-only
-npm install
-npm start
-```
+## Notes
 
-The installer offers to restart the background service after an update. You can also run `webcoding restart` later.
-
-## Development and Verification
-
-```bash
-npm start             # Start the server; there is no build step
-npm run regression    # 48 isolated mock regressions; no real model calls
-npm run contract:cli  # Validate local CLI flags and protocols; no model calls
-npm test              # Run both suites in sequence
-```
-
-The only runtime dependency is `ws`. The frontend uses vanilla JavaScript and modular CSS with no bundler.
-
-<details>
-<summary>Project structure</summary>
-
-```text
-webcoding/
-├── server.js              # HTTP, WebSocket, auth, config, and runtime orchestration
-├── lib/                   # Agent adapters, bidirectional clients, history parsers, local API bridge
-├── public/                # Vanilla JavaScript SPA and modular CSS
-├── scripts/               # Regression suite, CLI contracts, and mock CLIs
-├── deploy/                # Linux, macOS, and Windows background-service assets
-├── config/                # Runtime config (generated)
-├── sessions/              # Sessions, attachments, and per-turn run files (generated)
-├── logs/                  # JSONL process logs (generated)
-├── install.sh / install.ps1 / start.bat
-└── package.json
-```
-
-</details>
-
-## Troubleshooting
-
-| Symptom | What to do |
-|---|---|
-| CLI not found | Confirm the CLI runs in your terminal, or set `CLAUDE_PATH`, `CODEX_PATH`, or `PI_PATH` |
-| Browser cannot connect | Confirm the server is running, then check `HOST`, `PORT`, and the firewall |
-| Features break after a CLI update | Run `npm run contract:cli`; update the CLI or temporarily select its legacy transport |
-| Old UI remains after updating | Hard-refresh the browser; static assets receive automatic version query strings |
-| Public access is unsafe | Do not expose the port directly; use Quick Tunnel, Tailscale, or an HTTPS reverse proxy |
-
-## Releases and Documentation
-
-- [v2.1.0 release notes](https://github.com/HsMirage/webcoding/releases/tag/v2.1.0)
-- [Full changelog](./CHANGELOG.md)
-- [简体中文 README](./README.md)
+- Claude support is still the more mature path, while Codex now supports isolated sessions, resume, import, background execution, and local cleanup.

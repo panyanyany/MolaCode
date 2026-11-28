@@ -1,0 +1,40 @@
+// === DOM Element References ===
+
+const $ = (sel: string) => document.querySelector(sel);
+
+export const loginOverlay = $('#login-overlay') as HTMLElement;
+export const loginForm = $('#login-form') as HTMLFormElement;
+export const loginPassword = $('#login-password') as HTMLInputElement;
+export const loginError = $('#login-error') as HTMLElement;
+export const rememberPw = $('#remember-pw') as HTMLInputElement;
+export const app = $('#app') as HTMLElement;
+export const sessionLoadingOverlay = $('#session-loading-overlay') as HTMLElement;
+export const sessionLoadingLabel = $('#session-loading-label') as HTMLElement;
+export const sidebar = $('#sidebar') as HTMLElement;
+export const sidebarResizer = $('#sidebar-resizer') as HTMLElement;
+export const sidebarOverlay = $('#sidebar-overlay') as HTMLElement;
+export const menuBtn = $('#menu-btn') as HTMLElement;
+export const workspaceMain = document.querySelector('.workspace-main') as HTMLElement;
+export const chatMain = document.querySelector('.chat-main') as HTMLElement;
+export const workspaceInsights = $('#workspace-insights') as HTMLElement;
+export const workspaceInsightsContent = $('#workspace-insights-content') as HTMLElement;
+export const gitPanelEl = $('#git-panel') as HTMLElement;
+export const gitPanelContent = $('#git-panel-content') as HTMLElement;
+export const gitPanelBtn = $('#git-panel-btn') as HTMLElement;
+export const newChatBtn = $('#new-chat-btn') as HTMLElement;
+export const projectSearchInput = $('#project-search-input') as HTMLInputElement;
+export const sessionList = $('#session-list') as HTMLElement;
+export const chatTitle = $('#chat-title') as HTMLElement;
+export const chatAgentContext = $('#chat-agent-context') as HTMLElement;
+export const chatCwd = $('#topbar-chat-cwd') as HTMLElement;
+export const costDisplay = $('#topbar-cost-display') as HTMLElement;
+export const attachmentTray = $('#attachment-tray') as HTMLElement;
+export const imageUploadInput = $('#image-upload-input') as HTMLInputElement;
+export const attachBtn = $('#attach-btn') as HTMLElement;
+export const messagesDiv = $('#messages') as HTMLElement;
+export const msgInput = $('#msg-input') as HTMLTextAreaElement;
+export const inputWrapper = msgInput?.closest('.input-wrapper') as HTMLElement;
+export const sendBtn = $('#send-btn') as HTMLElement;
+export const abortBtn = $('#abort-btn') as HTMLElement;
+export const cmdMenu = $('#cmd-menu') as HTMLElement;
+export const modeSelect = $('#mode-select') as HTMLSelectElement;

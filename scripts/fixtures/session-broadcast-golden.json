@@ -1,0 +1,26 @@
+{
+  "projection": {
+    "messages": [
+      { "role": "user", "content": "旧消息" },
+      { "role": "assistant", "content": "运行中回复" }
+    ],
+    "historyTotal": 2,
+    "historyBuffered": 2,
+    "isRunning": true
+  },
+  "fallback": {
+    "orderedMessageCountForAcknowledgedViewer": 1,
+    "legacyMessageCountForAcknowledgedViewer": 0,
+    "orderedMessageCountForUnacknowledgedViewer": 1,
+    "legacyMessageCountForUnacknowledgedViewer": 1,
+    "unacknowledgedHistoryBuffered": 2
+  },
+  "failure": {
+    "correctionCount": 1,
+    "orderedMessageCount": 0,
+    "legacyMessageCount": 1
+  },
+  "sessionList": {
+    "sendCountForRepeatedBroadcast": 1
+  }
+}

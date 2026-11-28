@@ -5,21 +5,26 @@ const http = require('http');
 const net = require('net');
 const os = require('os');
 const path = require('path');
-const zlib = require('zlib');
+const { isDeepStrictEqual } = require('util');
 const { spawn, spawnSync } = require('child_process');
 const WebSocket = require('ws');
-const { createAgentRuntime } = require('../lib/agent-runtime');
-const { PiRpcClient } = require('../lib/pi-rpc-client');
-const { CodexAppServerClient } = require('../lib/codex-app-server-client');
-const { ClaudeStreamClient } = require('../lib/claude-stream-client');
-const { buildVersionedEndpointUrl, detectConfiguredEndpoint } = require('../lib/api-endpoint');
 
 const REPO_DIR = path.resolve(__dirname, '..');
-const SERVER_PATH = path.join(REPO_DIR, 'server.js');
+const argv = process.argv.slice(2);
+const requestedServerTarget = (() => {
+  const cliArg = argv.find((arg) => arg.startsWith('--server='));
+  if (cliArg) return cliArg.slice('--server='.length).trim().toLowerCase();
+  return String(process.env.CC_WEB_REGRESSION_SERVER || 'ts').trim().toLowerCase();
+})();
+const USE_TS_SERVER = requestedServerTarget === 'ts' || requestedServerTarget === 'server.ts';
+const SERVER_PATH = path.join(REPO_DIR, 'server.ts');
 const BRIDGE_PATH = path.join(REPO_DIR, 'lib', 'local-api-bridge.js');
 const MOCK_CLAUDE = path.join(REPO_DIR, 'scripts', 'mock-claude.js');
 const MOCK_CODEX = path.join(REPO_DIR, 'scripts', 'mock-codex.js');
-const MOCK_PI = path.join(REPO_DIR, 'scripts', 'mock-pi.js');
+const MOCK_OPENCODE = path.join(REPO_DIR, 'scripts', 'mock-opencode.js');
+const AGENT_RUNTIME_REGRESSION_PATH = path.join(REPO_DIR, 'scripts', 'regression-agent-runtime.js');
+const CACHE_STREAMING_REGRESSION_PATH = path.join(REPO_DIR, 'scripts', 'regression-cache-streaming.js');
+const { runModelPickerRegressionCase } = require('./regression-model-picker');
 const WS_AUTH_TIMEOUT_MS = 3000;
 const WS_CONNECT_TIMEOUT_MS = 10000;
 const THREAD_RESET_WARNING_RE = /重新建立新线程|无法原生续接旧线程|已新开线程并补充历史摘要/;
@@ -50,12 +55,38 @@ function assert(condition, message) {
 }
 
 function runSqliteScript(dbPath, script) {
-  const result = spawnSync('sqlite3', [dbPath, script], { encoding: 'utf8' });
-  if (result.status !== 0) {
-    const preview = String(script || '').trim().slice(0, 160);
-    throw new Error(result.stderr || `sqlite3 failed: ${preview}`);
+  const sqliteResult = spawnSync('sqlite3', [dbPath, script], { encoding: 'utf8' });
+  if (sqliteResult.status === 0) {
+    return sqliteResult.stdout.trim();
   }
-  return result.stdout.trim();
+  const pythonResult = spawnSync('python3', ['-c', `
+import sqlite3, sys
+db_path = sys.argv[1]
+script = sys.argv[2]
+conn = sqlite3.connect(db_path)
+try:
+    cur = conn.cursor()
+    last_rows = []
+    for statement in [part.strip() for part in script.split(';') if part.strip()]:
+        cur.execute(statement)
+        if cur.description:
+            last_rows = cur.fetchall()
+    conn.commit()
+    if last_rows:
+        for row in last_rows:
+            print('|'.join('' if value is None else str(value) for value in row))
+finally:
+    conn.close()
+`, dbPath, script], { encoding: 'utf8' });
+  if (pythonResult.status !== 0) {
+    const preview = String(script || '').trim().slice(0, 160);
+    throw new Error(
+      sqliteResult.stderr
+      || pythonResult.stderr
+      || `sqlite3 failed: ${preview}`,
+    );
+  }
+  return pythonResult.stdout.trim();
 }
 
 function runSqliteStatements(dbPath, statements) {
@@ -198,28 +229,12 @@ async function waitForPort(port, timeoutMs = 10000) {
   throw new Error(`Timed out waiting for port ${port}`);
 }
 
-// Cases isolate per-run state by pointing HOME at a temp directory. Host variables
-// that redirect the server to a different config root silently defeat that: with
-// CLAUDE_CONFIG_DIR exported, getClaudeConfigDir() ignores HOME entirely and the
-// fixture ~/.claude/settings.json is never read. Running this suite from inside an
-// agent CLI exports exactly those variables, so results would otherwise depend on who
-// runs the tests. CLI path overrides are preserved — cases use them to reach the mocks.
-const HOST_ENV_BLOCKED = /^(?:ANTHROPIC_|CLAUDECODE|CLAUDE_CODE|CLAUDE_CONFIG_DIR|CLAUDE_EFFORT|CLAUDE_PID|CODEX_HOME|PI_CONFIG_DIR|CC_WEB_)/;
-const HOST_ENV_PRESERVED = new Set(['CLAUDE_PATH', 'CODEX_PATH', 'PI_PATH']);
-
-function buildIsolatedServerEnv(env) {
-  const base = {};
-  for (const [key, value] of Object.entries(process.env)) {
-    if (HOST_ENV_BLOCKED.test(key) && !HOST_ENV_PRESERVED.has(key)) continue;
-    base[key] = value;
-  }
-  return { ...base, ...env };
-}
-
 async function startServer(env) {
-  const child = spawn(process.execPath, [SERVER_PATH], {
+  const command = USE_TS_SERVER ? 'pnpm' : process.execPath;
+  const args = USE_TS_SERVER ? ['exec', 'tsx', SERVER_PATH] : [SERVER_PATH];
+  const child = spawn(command, args, {
     cwd: REPO_DIR,
-    env: buildIsolatedServerEnv(env),
+    env: { ...process.env, ...env },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let stdout = '';
@@ -240,21 +255,6 @@ async function stopServer(handle) {
   if (child.exitCode === null && child.signalCode === null) {
     try { child.kill('SIGKILL'); } catch {}
     await waitChildExit(child, 800);
-  }
-
-  const configDir = String(handle?.env?.CC_WEB_CONFIG_DIR || '').trim();
-  if (!configDir) return;
-  const bridgeStatePath = path.join(configDir, 'bridge-state.json');
-  let bridgePid = 0;
-  try {
-    bridgePid = Number.parseInt(JSON.parse(fs.readFileSync(bridgeStatePath, 'utf8'))?.pid, 10);
-  } catch {}
-  if (!isPidAlive(bridgePid)) return;
-  try { process.kill(bridgePid, 'SIGTERM'); } catch {}
-  const deadline = Date.now() + 1200;
-  while (isPidAlive(bridgePid) && Date.now() < deadline) await sleep(30);
-  if (isPidAlive(bridgePid)) {
-    try { process.kill(bridgePid, 'SIGKILL'); } catch {}
   }
 }
 
@@ -305,32 +305,6 @@ function requestHttpJson({ port, path: reqPath, method = 'GET', headers = {}, bo
   });
 }
 
-// requestHttpJson accumulates the response as a string, which mangles compressed
-// bodies. Static-asset assertions need the raw bytes.
-function requestHttpBuffer({ port, path: reqPath, headers = {} }) {
-  return new Promise((resolve, reject) => {
-    const req = http.request({
-      hostname: '127.0.0.1',
-      port,
-      path: reqPath,
-      method: 'GET',
-      headers,
-      timeout: 10000,
-    }, (res) => {
-      const chunks = [];
-      res.on('data', (chunk) => chunks.push(chunk));
-      res.on('end', () => resolve({
-        statusCode: res.statusCode || 0,
-        headers: res.headers || {},
-        body: Buffer.concat(chunks),
-      }));
-    });
-    req.on('error', reject);
-    req.on('timeout', () => req.destroy(new Error('timeout')));
-    req.end();
-  });
-}
-
 async function startBridgeProcess(tempDir, upstreamPort, options = {}) {
   const runtimePath = path.join(tempDir, 'bridge-runtime.json');
   const statePath = path.join(tempDir, 'bridge-state.json');
@@ -343,8 +317,7 @@ async function startBridgeProcess(tempDir, upstreamPort, options = {}) {
       name: 'Fallback OpenAI',
       apiKey: 'upstream-test-key',
       apiBase: upstreamApiBase,
-      kind: options.upstreamKind === 'anthropic' ? 'anthropic' : 'openai',
-      ...(options.upstreamProtocol ? { protocol: options.upstreamProtocol } : {}),
+      kind: 'openai',
       defaultModel,
       modelReasoningEffort,
     },
@@ -460,53 +433,10 @@ async function stopBridgeProcess(handle) {
   await stopServer(handle.child);
 }
 
-function isPidAlive(pid) {
-  if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return error?.code === 'EPERM';
-  }
-}
-
-async function cleanupRegressionBridgeProcesses(tempRoot) {
-  const statePaths = [];
-  const pendingDirs = [tempRoot];
-  while (pendingDirs.length > 0) {
-    const currentDir = pendingDirs.pop();
-    let entries = [];
-    try { entries = fs.readdirSync(currentDir, { withFileTypes: true }); } catch { continue; }
-    for (const entry of entries) {
-      const entryPath = path.join(currentDir, entry.name);
-      if (entry.isDirectory()) pendingDirs.push(entryPath);
-      else if (entry.isFile() && entry.name === 'bridge-state.json') statePaths.push(entryPath);
-    }
-  }
-
-  const pids = new Set();
-  for (const statePath of statePaths) {
-    try {
-      const pid = Number.parseInt(JSON.parse(fs.readFileSync(statePath, 'utf8'))?.pid, 10);
-      if (isPidAlive(pid)) pids.add(pid);
-    } catch {}
-  }
-  for (const pid of pids) {
-    try { process.kill(pid, 'SIGTERM'); } catch {}
-  }
-  const deadline = Date.now() + 1500;
-  while ([...pids].some(isPidAlive) && Date.now() < deadline) await sleep(30);
-  for (const pid of pids) {
-    if (!isPidAlive(pid)) continue;
-    try { process.kill(pid, 'SIGKILL'); } catch {}
-  }
-}
-
 async function startResponsesFallbackUpstream(port, options = {}) {
   const counters = {
     responses: 0,
     chatCompletions: 0,
-    messages: 0,
     models: 0,
   };
   const requests = [];
@@ -519,7 +449,6 @@ async function startResponsesFallbackUpstream(port, options = {}) {
         method: req.method,
         path: requestUrl.pathname,
         search: requestUrl.search,
-        headers: { ...req.headers },
         bodyText: body,
         bodyJson: (() => {
           try { return body ? JSON.parse(body) : null; } catch { return null; }
@@ -527,14 +456,9 @@ async function startResponsesFallbackUpstream(port, options = {}) {
       });
       if (req.method === 'GET' && requestUrl.pathname === '/v1/models') {
         counters.models += 1;
-        const modelsStatus = Number(options.modelsStatus || 200);
-        res.writeHead(modelsStatus, { 'content-type': 'application/json' });
-        if (modelsStatus < 200 || modelsStatus >= 300) {
-          res.end(JSON.stringify(options.modelsError || { error: { message: 'models unavailable' } }));
-          return;
-        }
-        res.end(JSON.stringify(options.modelsResponse || {
-          data: Array.isArray(options.models) ? options.models : [
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({
+          data: [
             {
               id: 'regression-api-model',
               display_name: 'regression-api-model',
@@ -558,49 +482,23 @@ async function startResponsesFallbackUpstream(port, options = {}) {
       if (req.method === 'POST' && requestUrl.pathname === '/v1/responses') {
         counters.responses += 1;
         const responsesStatus = Number(options.responsesStatus || 500);
-        res.writeHead(responsesStatus, { 'content-type': 'application/json' });
-        if (responsesStatus >= 200 && responsesStatus < 300) {
-          const parsed = body ? JSON.parse(body) : {};
-          res.end(JSON.stringify(options.responsesResponse || {
-            id: 'resp_regression',
-            object: 'response',
-            model: parsed.model || 'fallback-model',
-            output: [{
-              type: 'message',
-              role: 'assistant',
-              content: [{ type: 'output_text', text: 'responses pong' }],
-            }],
-            output_text: 'responses pong',
-            usage: { input_tokens: 5, output_tokens: 2, total_tokens: 7 },
-          }));
-          return;
-        }
-        res.end(JSON.stringify(options.responsesError || {
+        const responsesError = options.responsesError || {
           error: {
             message: 'not implemented',
             type: 'new_api_error',
             code: 'convert_request_failed',
           },
-        }));
+        };
+        res.writeHead(responsesStatus, { 'content-type': 'application/json' });
+        res.end(JSON.stringify(responsesError));
         return;
       }
       if (req.method === 'POST' && requestUrl.pathname === '/v1/chat/completions') {
         counters.chatCompletions += 1;
         const parsed = body ? JSON.parse(body) : {};
-        const chatCompletionsStatus = Number(options.chatCompletionsStatus || 200);
-        res.writeHead(chatCompletionsStatus, { 'content-type': 'application/json' });
-        if (chatCompletionsStatus < 200 || chatCompletionsStatus >= 300) {
-          res.end(JSON.stringify(options.chatCompletionsError || {
-            error: {
-              message: 'chat completions unavailable',
-              type: 'invalid_request_error',
-              code: 'unsupported_endpoint',
-            },
-          }));
-          return;
-        }
         const model = parsed.model || 'fallback-model';
-        res.end(JSON.stringify(options.chatCompletionsResponse || {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({
           id: 'chatcmpl_regression',
           object: 'chat.completion',
           model,
@@ -617,21 +515,6 @@ async function startResponsesFallbackUpstream(port, options = {}) {
             completion_tokens: 1,
             total_tokens: 6,
           },
-        }));
-        return;
-      }
-      if (req.method === 'POST' && requestUrl.pathname === '/v1/messages') {
-        counters.messages += 1;
-        const parsed = body ? JSON.parse(body) : {};
-        res.writeHead(200, { 'content-type': 'application/json' });
-        res.end(JSON.stringify({
-          id: 'msg_regression',
-          type: 'message',
-          role: 'assistant',
-          model: parsed.model || 'fallback-model',
-          content: [{ type: 'text', text: 'anthropic pong' }],
-          stop_reason: 'end_turn',
-          usage: { input_tokens: 5, output_tokens: 2 },
         }));
         return;
       }
@@ -703,141 +586,6 @@ async function startStreamingResponsesUpstream(port) {
 
       res.writeHead(404, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ error: { message: 'not found' } }));
-    });
-  });
-  await new Promise((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(port, '127.0.0.1', resolve);
-  });
-  return {
-    server,
-    counters,
-    requests,
-    async close() {
-      await new Promise((resolve) => server.close(() => resolve()));
-    },
-  };
-}
-
-async function startStreamingChatCompletionsUpstream(port, options = {}) {
-  const counters = {
-    chatCompletions: 0,
-    responses: 0,
-  };
-  const requests = [];
-  const server = http.createServer((req, res) => {
-    const requestUrl = new URL(req.url, `http://127.0.0.1:${port}`);
-    let body = '';
-    req.on('data', (chunk) => { body += chunk; });
-    req.on('end', () => {
-      const bodyJson = (() => {
-        try { return body ? JSON.parse(body) : null; } catch { return null; }
-      })();
-      requests.push({
-        method: req.method,
-        path: requestUrl.pathname,
-        bodyText: body,
-        bodyJson,
-      });
-
-      if (req.method === 'POST' && requestUrl.pathname === '/v1/responses') {
-        counters.responses += 1;
-        res.writeHead(404, { 'content-type': 'application/json' });
-        res.end(JSON.stringify({ error: { message: 'responses endpoint unavailable' } }));
-        return;
-      }
-
-      if (req.method !== 'POST' || requestUrl.pathname !== '/v1/chat/completions') {
-        res.writeHead(404, { 'content-type': 'application/json' });
-        res.end(JSON.stringify({ error: { message: 'not found' } }));
-        return;
-      }
-
-      counters.chatCompletions += 1;
-      if (bodyJson?.stream !== true) {
-        res.writeHead(400, { 'content-type': 'application/json' });
-        res.end(JSON.stringify({ error: { message: 'expected stream=true' } }));
-        return;
-      }
-
-      const model = bodyJson.model || 'fallback-model';
-      const id = `chatcmpl_stream_${counters.chatCompletions}`;
-      const send = (payload) => res.write(`data: ${JSON.stringify(payload)}\n\n`);
-      res.writeHead(200, {
-        'content-type': 'text/event-stream',
-        'cache-control': 'no-cache',
-        connection: 'keep-alive',
-      });
-      send({
-        id,
-        object: 'chat.completion.chunk',
-        model,
-        choices: [{ index: 0, delta: { role: 'assistant' }, finish_reason: null }],
-      });
-      send({
-        id,
-        object: 'chat.completion.chunk',
-        model,
-        choices: [{ index: 0, delta: { reasoning_content: 'stream reasoning' }, finish_reason: null }],
-      });
-      send({
-        id,
-        object: 'chat.completion.chunk',
-        model,
-        choices: [{ index: 0, delta: { content: options.text || 'stream pong' }, finish_reason: null }],
-      });
-      if (options.includeTool !== false) {
-        send({
-          id,
-          object: 'chat.completion.chunk',
-          model,
-          choices: [{
-            index: 0,
-            delta: {
-              tool_calls: [{
-                index: 0,
-                id: 'call_stream_regression',
-                type: 'function',
-                function: { name: 'read_file', arguments: '{"path":' },
-              }],
-            },
-            finish_reason: null,
-          }],
-        });
-        send({
-          id,
-          object: 'chat.completion.chunk',
-          model,
-          choices: [{
-            index: 0,
-            delta: {
-              tool_calls: [{
-                index: 0,
-                function: { arguments: '"demo.txt"}' },
-              }],
-            },
-            finish_reason: null,
-          }],
-        });
-      }
-      send({
-        id,
-        object: 'chat.completion.chunk',
-        model,
-        choices: [{
-          index: 0,
-          delta: {},
-          finish_reason: options.includeTool === false ? 'stop' : 'tool_calls',
-        }],
-      });
-      send({
-        id,
-        object: 'chat.completion.chunk',
-        model,
-        choices: [],
-        usage: { prompt_tokens: 12, completion_tokens: 4, total_tokens: 16 },
-      });
-      res.end('data: [DONE]\n\n');
     });
   });
   await new Promise((resolve, reject) => {
@@ -1084,16 +832,15 @@ function typeMatcher(type, predicate = null) {
   return (msg) => msg.type === type && (!predicate || predicate(msg));
 }
 
-function buildAgentMessagePayload({ text, sessionId, mode, agent, attachments, clientMessageId, streamingBehavior }) {
+function buildAgentMessagePayload({ text, sessionId, mode, agent, attachments, command = false }) {
   return {
     type: 'message',
     text,
     sessionId,
     mode,
     agent,
+    command,
     ...(attachments ? { attachments } : {}),
-    ...(clientMessageId ? { clientMessageId } : {}),
-    ...(streamingBehavior ? { streamingBehavior } : {}),
   };
 }
 
@@ -1130,6 +877,9 @@ function createTestRunner() {
   const results = [];
   return {
     async run(name, fn) {
+      // 可按场景定向回归，避免无关的旧配置用例遮蔽当前功能结果。
+      const filter = argv.find(arg => arg.startsWith('--filter='))?.slice('--filter='.length);
+      if (filter && !name.includes(filter)) return;
       const startedAt = Date.now();
       try {
         await fn();
@@ -1154,393 +904,6 @@ function createTestRunner() {
   };
 }
 
-function createRuntimeEnvFixture(processEnv, options = {}) {
-  const noop = () => {};
-  return createAgentRuntime({
-    processEnv,
-    CLAUDE_PATH: '/mock/claude',
-    CODEX_PATH: '/mock/codex',
-    PI_PATH: '/mock/pi',
-    SESSIONS_DIR: path.join(processEnv.HOME, 'sessions'),
-    MODEL_MAP: {},
-    loadModelConfig: () => options.modelConfig || { mode: 'local', activeTemplate: '', templates: [] },
-    applyCustomTemplateToSettings: noop,
-    getClaudeRuntimeFingerprint: () => 'claude-runtime-fixture',
-    loadCodexConfig: () => ({ mode: options.codexRuntimeConfig?.mode === 'custom' ? 'unified' : 'local' }),
-    prepareCodexCustomRuntime: () => options.codexRuntimeConfig || { mode: 'local' },
-    getCodexRuntimeFingerprint: () => 'codex-runtime-fixture',
-    loadPiConfig: () => ({ mode: 'local' }),
-    preparePiCustomRuntime: () => ({ mode: 'local' }),
-    getPiRuntimeFingerprint: () => 'pi-runtime-fixture',
-    wsSend: noop,
-    truncateObj: (value) => value,
-    sanitizeToolInput: (_name, value) => value,
-    loadSession: options.loadSession || (() => null),
-    saveSession: options.saveSession || noop,
-    getRuntimeSessionState: () => null,
-    getFallbackRuntimeSessionState: () => null,
-    setRuntimeSessionState: noop,
-    setRuntimeSessionId: noop,
-    getRuntimeSessionId: () => null,
-    runtimeFingerprintsCompatible: (agent, left, right) => left === right,
-    onSlashCommandsDiscovered: noop,
-  });
-}
-
-async function runClaudeCostLedgerRegressionCase({ tempRoot }) {
-  let storedSession = {
-    id: 'claude-cost-session',
-    totalCost: 0,
-  };
-  const runtime = createRuntimeEnvFixture({
-    PATH: process.env.PATH || '/usr/bin',
-    HOME: path.join(tempRoot, 'claude-cost-home'),
-  }, {
-    loadSession: (sessionId) => (sessionId === storedSession.id ? storedSession : null),
-    saveSession: (session) => { storedSession = JSON.parse(JSON.stringify(session)); },
-  });
-
-  const applyResult = (runId, totalCostUsd) => {
-    const entry = { runId, fullText: '', toolCalls: [], outputSegments: [] };
-    runtime.processClaudeEvent(entry, {
-      type: 'result',
-      total_cost_usd: totalCostUsd,
-    }, storedSession.id);
-  };
-
-  applyResult('run-a', 1.25);
-  applyResult('run-a', 1.25);
-  assert(storedSession.totalCost === 1.25, 'Replaying one Claude run must not double-count its cost');
-
-  applyResult('run-a', 1.5);
-  assert(storedSession.totalCost === 1.5, 'A later cumulative cost for one Claude run should add only the delta');
-
-  applyResult('run-b', 0.5);
-  assert(storedSession.totalCost === 2, 'A distinct Claude run should add its own cost');
-  assert(storedSession.runtimeCostLedger?.['run-a'] === 1.5, 'Claude cost ledger should persist the latest run total');
-  assert(storedSession.runtimeCostLedger?.['run-b'] === 0.5, 'Claude cost ledger should track separate runs');
-}
-
-async function runClaudeSlashProbeEnvironmentRegressionCase({ port, password, claudeEnvCapturePath }) {
-  await withAuthedClient(port, password, async ({ client }) => {
-    await client.sendAndWaitType(
-      { type: 'get_slash_commands', agent: 'claude' },
-      'slash_commands_list',
-      (msg) => msg.agent === 'claude' && msg.commands?.some((command) => command.cmd === '/compact'),
-    );
-    const discoveredList = await client.waitForType(
-      'slash_commands_list',
-      (msg) => msg.agent === 'claude' && msg.commands?.some((command) => command.cmd === '/review'),
-      5000,
-    );
-    assert(discoveredList.commands.some((command) => command.cmd === '/review'), 'Claude slash discovery should return init metadata without a user prompt');
-  });
-
-  await waitForCondition(() => fs.existsSync(claudeEnvCapturePath), {
-    timeoutMs: 3000,
-    label: 'Claude slash discovery environment capture',
-  });
-  const captures = fs.readFileSync(claudeEnvCapturePath, 'utf8')
-    .split('\n')
-    .filter(Boolean)
-    .map((line) => JSON.parse(line));
-  const probe = captures.find((capture) => capture.args?.includes('--no-session-persistence'));
-  assert(probe, 'Claude slash discovery should use an ephemeral no-persistence process');
-  assert(!probe.args.includes('say hi'), 'Claude slash discovery must not send a hidden user prompt');
-  assert(probe.hasWebPassword === false, 'Claude slash discovery must not inherit CC_WEB_PASSWORD');
-  assert(probe.hasClaudeNestingMarker === false, 'Claude slash discovery must not inherit Claude nesting markers');
-}
-
-async function runAgentRuntimeEnvironmentRegressionCase({ tempRoot }) {
-  const fixtureHome = path.join(tempRoot, 'runtime-env-home');
-  const processEnv = {
-    PATH: process.env.PATH || '/usr/bin',
-    HOME: fixtureHome,
-    LANG: 'en_US.UTF-8',
-    SSH_AUTH_SOCK: '/tmp/webcoding-regression-ssh.sock',
-    CC_WEB_PASSWORD: 'must-not-reach-agent',
-    CLAUDECODE: 'must-not-reach-agent',
-    CLAUDE_CONFIG_DIR: path.join(fixtureHome, 'custom-claude'),
-    ANTHROPIC_API_KEY: 'claude-local-key',
-    ANTHROPIC_BASE_URL: 'https://anthropic.example.test',
-    AWS_PROFILE: 'claude-bedrock-profile',
-    CODEX_HOME: path.join(fixtureHome, 'custom-codex'),
-    OPENAI_API_KEY: 'codex-local-key',
-    OPENAI_BASE_URL: 'https://openai.example.test',
-    CUSTOM_PROVIDER_TOKEN: 'explicit-provider-key',
-    UNRELATED_SECRET: 'must-not-reach-agent',
-    CC_WEB_CLI_ENV_PASSTHROUGH: 'CUSTOM_PROVIDER_TOKEN, CC_WEB_PASSWORD',
-  };
-  const session = { id: 'runtime-env-session', cwd: fixtureHome, permissionMode: 'yolo' };
-  const runtime = createRuntimeEnvFixture(processEnv);
-
-  const claudeEnv = runtime.buildClaudeSpawnSpec(session).env;
-  assert(claudeEnv.CLAUDE_CONFIG_DIR === processEnv.CLAUDE_CONFIG_DIR, 'Claude should inherit CLAUDE_CONFIG_DIR');
-  assert(claudeEnv.ANTHROPIC_API_KEY === 'claude-local-key', 'Claude should inherit local ANTHROPIC_API_KEY');
-  assert(claudeEnv.AWS_PROFILE === 'claude-bedrock-profile', 'Claude should inherit AWS provider configuration');
-  assert(claudeEnv.SSH_AUTH_SOCK === processEnv.SSH_AUTH_SOCK, 'Claude should inherit SSH agent access');
-  assert(claudeEnv.CUSTOM_PROVIDER_TOKEN === 'explicit-provider-key', 'Claude should inherit explicitly allowed provider env');
-  assert(!claudeEnv.OPENAI_API_KEY, 'Claude should not inherit Codex credentials by default');
-  assert(!claudeEnv.CC_WEB_PASSWORD && !claudeEnv.CLAUDECODE, 'Claude must not inherit Web server credentials or nesting markers');
-  assert(!claudeEnv.UNRELATED_SECRET, 'Claude should not inherit unrelated secrets');
-  const claudeSpec = runtime.buildClaudeSpawnSpec(session);
-  assert(claudeSpec.args.includes('--input-format') && claudeSpec.args.includes('stream-json'), 'Claude text turns should always use structured stream-json input');
-  assert(claudeSpec.args.includes('--include-partial-messages') && claudeSpec.args.includes('--include-hook-events'), 'Claude stream transport should request partial messages and hook events');
-  const claudeEffortSpec = runtime.buildClaudeSpawnSpec({ ...session, effort: 'high' });
-  assert(claudeEffortSpec.args.includes('--effort') && claudeEffortSpec.args.includes('high'), 'Claude effort should use the native --effort flag');
-  const localClaudeModelSpec = runtime.buildClaudeSpawnSpec({ ...session, model: 'claude-local-explicit' });
-  assert(localClaudeModelSpec.args[localClaudeModelSpec.args.indexOf('--model') + 1] === 'claude-local-explicit', 'Claude local models must not receive a synthetic [1m] suffix');
-  const customClaudeRuntime = createRuntimeEnvFixture(processEnv, {
-    modelConfig: {
-      mode: 'custom',
-      activeTemplate: 'Custom Claude',
-      templates: [{ name: 'Custom Claude', defaultModel: 'claude-custom-model' }],
-    },
-  });
-  const customClaudeSpec = customClaudeRuntime.buildClaudeSpawnSpec(session);
-  assert(customClaudeSpec.args[customClaudeSpec.args.indexOf('--model') + 1] === 'claude-custom-model[1m]', 'Claude custom default models should enable the native 1M context suffix');
-  const existingLongContextSpec = customClaudeRuntime.buildClaudeSpawnSpec({ ...session, model: 'claude-custom-alt[1M]' });
-  assert(existingLongContextSpec.args[existingLongContextSpec.args.indexOf('--model') + 1] === 'claude-custom-alt[1m]', 'Claude custom model suffix should be normalized without duplication');
-
-  const codexEnv = runtime.buildCodexSpawnSpec(session).env;
-  assert(codexEnv.CODEX_HOME === processEnv.CODEX_HOME, 'Codex should inherit CODEX_HOME');
-  assert(codexEnv.OPENAI_API_KEY === 'codex-local-key', 'Codex should inherit local OPENAI_API_KEY');
-  assert(codexEnv.OPENAI_BASE_URL === processEnv.OPENAI_BASE_URL, 'Codex should inherit local OPENAI_BASE_URL');
-  assert(codexEnv.SSH_AUTH_SOCK === processEnv.SSH_AUTH_SOCK, 'Codex should inherit SSH agent access');
-  assert(codexEnv.CUSTOM_PROVIDER_TOKEN === 'explicit-provider-key', 'Codex should inherit explicitly allowed provider env');
-  assert(!codexEnv.ANTHROPIC_API_KEY, 'Codex should not inherit Claude credentials by default');
-  assert(!codexEnv.CC_WEB_PASSWORD && !codexEnv.UNRELATED_SECRET, 'Codex must not inherit Web or unrelated secrets');
-  const codexAppSpec = runtime.buildCodexSpawnSpec(session, { transport: 'app-server' });
-  assert(codexAppSpec.args[0] === 'app-server', 'Codex rich-client transport should launch app-server');
-  assert(codexAppSpec.transport === 'app-server' && codexAppSpec.parser === 'codex-app-server', 'Codex App Server spawn metadata should identify the bidirectional transport');
-  assert(codexAppSpec.approvalPolicy === 'never' && codexAppSpec.threadSandbox === 'danger-full-access', 'Codex YOLO mode should map to native App Server permissions');
-  const codexEffortSpec = runtime.buildCodexSpawnSpec({ ...session, effort: 'xhigh' }, { transport: 'app-server' });
-  assert(codexEffortSpec.effort === 'xhigh', 'Codex App Server spawn metadata should preserve reasoning effort');
-
-  const piEnv = runtime.buildPiSpawnSpec(session).env;
-  assert(piEnv.ANTHROPIC_API_KEY === 'claude-local-key', 'Pi should keep supported provider credentials');
-  assert(piEnv.OPENAI_API_KEY === 'codex-local-key', 'Pi should keep supported OpenAI credentials');
-  assert(piEnv.CUSTOM_PROVIDER_TOKEN === 'explicit-provider-key', 'Pi should inherit explicitly allowed provider env');
-  assert(!piEnv.CC_WEB_PASSWORD && !piEnv.UNRELATED_SECRET, 'Pi must not inherit Web or unrelated secrets');
-  const piRpcSpec = runtime.buildPiSpawnSpec(session, { transport: 'rpc' });
-  assert(piRpcSpec.args.includes('rpc') && !piRpcSpec.args.includes('-p'), 'Pi RPC transport should keep stdin open without print mode');
-  assert(piRpcSpec.transport === 'rpc' && piRpcSpec.parser === 'pi-rpc', 'Pi RPC spawn metadata should identify the persistent transport');
-  const piThinkingSpec = runtime.buildPiSpawnSpec({ ...session, thinking: 'xhigh' }, { transport: 'rpc' });
-  assert(piThinkingSpec.args.includes('--thinking') && piThinkingSpec.args.includes('xhigh'), 'Pi thinking level should use the native --thinking flag');
-  const piHeadlessSpec = runtime.buildPiSpawnSpec(session, { transport: 'headless' });
-  assert(piHeadlessSpec.args.includes('json') && piHeadlessSpec.args.includes('-p'), 'Pi headless fallback should remain available');
-
-  const managedRuntime = createRuntimeEnvFixture(processEnv, {
-    codexRuntimeConfig: {
-      mode: 'custom',
-      homeDir: path.join(fixtureHome, 'managed-codex'),
-      apiKey: 'managed-codex-key',
-      apiBase: 'http://127.0.0.1:9999/openai',
-      profileName: 'Managed fixture',
-      defaultModel: 'managed-model',
-    },
-  });
-  const managedCodexEnv = managedRuntime.buildCodexSpawnSpec(session).env;
-  assert(managedCodexEnv.CODEX_HOME.endsWith('managed-codex'), 'Managed Codex should use its isolated CODEX_HOME');
-  assert(managedCodexEnv.OPENAI_API_KEY === 'managed-codex-key', 'Managed Codex credentials should override local credentials');
-  assert(!managedCodexEnv.OPENAI_BASE_URL, 'Managed Codex should not inherit a conflicting OPENAI_BASE_URL');
-}
-
-async function runPiRpcClientLifecycleRegressionCase({ tempRoot }) {
-  const sessionDir = path.join(tempRoot, 'pi-rpc-client-lifecycle');
-  mkdirp(sessionDir);
-  let exitInfo = null;
-  const client = new PiRpcClient({
-    command: process.execPath,
-    args: [MOCK_PI, '--mode', 'rpc', '--session-dir', sessionDir, '--session-id', 'lifecycle-test'],
-    env: {
-      ...process.env,
-      MOCK_PI_RPC_GET_STATE_DELAY_MS: '2000',
-    },
-    cwd: REPO_DIR,
-    startupTimeoutMs: 60,
-    onExit: (info) => { exitInfo = info; },
-  });
-
-  let startupError = null;
-  try {
-    await client.start();
-  } catch (error) {
-    startupError = error;
-  }
-  assert(/timed out/i.test(startupError?.message || ''), 'Pi RPC handshake timeout should reject startup');
-  await waitForCondition(() => client.closed, {
-    timeoutMs: 3500,
-    label: 'Pi RPC child exit after failed handshake',
-  });
-  assert(exitInfo?.expected === true, 'Pi RPC failed startup should dispose the child as an expected exit');
-  assert(client.isAlive === false, 'Pi RPC failed startup must not leave a live child process');
-}
-
-async function runCodexAppServerClientLifecycleRegressionCase() {
-  let approvalMethod = null;
-  let completed = false;
-  let exitInfo = null;
-  const client = await CodexAppServerClient.start({
-    command: process.execPath,
-    args: [MOCK_CODEX, 'app-server', '--listen', 'stdio://'],
-    env: process.env,
-    cwd: REPO_DIR,
-    onRequest: (method) => {
-      approvalMethod = method;
-      return { decision: 'accept' };
-    },
-    onNotification: (method) => {
-      if (method === 'turn/completed') completed = true;
-    },
-    onExit: (info) => { exitInfo = info; },
-  });
-  const models = await client.request('model/list', { limit: 20 });
-  assert(models.data?.some((model) => model.id === 'mock-codex-model'), 'Codex App Server client should correlate JSON-RPC responses');
-  const thread = await client.request('thread/start', { cwd: REPO_DIR });
-  await client.request('turn/start', {
-    threadId: thread.thread.id,
-    input: [{ type: 'text', text: 'trigger codex interactive approval' }],
-  });
-  await waitForCondition(() => completed, { timeoutMs: 3000, label: 'Codex App Server turn completion' });
-  assert(approvalMethod === 'item/commandExecution/requestApproval', 'Codex App Server client should handle server-initiated approval requests');
-  client.dispose();
-  await waitForCondition(() => client.closed, { timeoutMs: 3500, label: 'Codex App Server client disposal' });
-  assert(exitInfo?.expected === true, 'Codex App Server disposal should be reported as an expected exit');
-}
-
-async function runClaudeStreamClientLifecycleRegressionCase() {
-  const events = [];
-  let exitInfo = null;
-  const client = await ClaudeStreamClient.start({
-    command: process.execPath,
-    args: [
-      MOCK_CLAUDE,
-      '-p',
-      '--input-format', 'stream-json',
-      '--output-format', 'stream-json',
-      '--verbose',
-    ],
-    env: process.env,
-    cwd: REPO_DIR,
-    onEvent: (event) => events.push(event),
-    onExit: (info) => { exitInfo = info; },
-  });
-  const pid = client.pid;
-  await client.sendUserMessage([{ type: 'text', text: 'first persistent claude turn' }]);
-  await waitForCondition(() => events.filter((event) => event.type === 'result').length === 1, {
-    timeoutMs: 3000,
-    label: 'first Claude stream result',
-  });
-  await client.sendUserMessage([{ type: 'text', text: 'second persistent claude turn' }]);
-  await waitForCondition(() => events.filter((event) => event.type === 'result').length === 2, {
-    timeoutMs: 3000,
-    label: 'second Claude stream result',
-  });
-  assert(client.pid === pid && client.isAlive, 'Claude stream client should reuse one process across turns');
-  assert(events.some((event) => event.type === 'assistant' && /second persistent claude turn/.test(event.message?.content?.[0]?.text || '')), 'Claude stream client should parse later turn events');
-  client.dispose();
-  await waitForCondition(() => client.closed, { timeoutMs: 3500, label: 'Claude stream client disposal' });
-  assert(exitInfo?.expected === true, 'Claude stream disposal should be reported as expected');
-}
-
-async function runCustomCliDirectoriesRegressionCase({ tempRoot }) {
-  const caseRoot = path.join(tempRoot, 'custom-cli-directories');
-  const configDir = path.join(caseRoot, 'config');
-  const sessionsDir = path.join(caseRoot, 'sessions');
-  const logsDir = path.join(caseRoot, 'logs');
-  const homeDir = path.join(caseRoot, 'home');
-  const claudeConfigDir = path.join(caseRoot, 'claude-data');
-  const codexHome = path.join(caseRoot, 'codex-data');
-  mkdirp(configDir);
-  mkdirp(sessionsDir);
-  mkdirp(logsDir);
-  mkdirp(homeDir);
-  mkdirp(claudeConfigDir);
-  mkdirp(codexHome);
-
-  const claudeFixture = createFakeClaudeHistoryInConfigDir(claudeConfigDir);
-  fs.writeFileSync(path.join(claudeConfigDir, 'settings.json'), JSON.stringify({
-    env: {
-      ANTHROPIC_DEFAULT_OPUS_MODEL: 'custom-dir-opus',
-      ANTHROPIC_DEFAULT_SONNET_MODEL: 'custom-dir-sonnet',
-      ANTHROPIC_DEFAULT_HAIKU_MODEL: 'custom-dir-haiku',
-    },
-  }, null, 2));
-  const codexThreadId = 'codex-custom-home-thread';
-  writeFakeCodexRolloutInHome(codexHome, codexThreadId);
-
-  const port = await getFreePort();
-  const password = 'Regression!234';
-  await withServer({
-    PORT: String(port),
-    HOST: '127.0.0.1',
-    CC_WEB_PASSWORD: password,
-    CC_WEB_CONFIG_DIR: configDir,
-    CC_WEB_SESSIONS_DIR: sessionsDir,
-    CC_WEB_LOGS_DIR: logsDir,
-    CC_WEB_WS_MAX_PAYLOAD: String(64 * 1024),
-    HOME: homeDir,
-    CLAUDE_CONFIG_DIR: claudeConfigDir,
-    CODEX_HOME: codexHome,
-    CLAUDE_PATH: MOCK_CLAUDE,
-    CODEX_PATH: MOCK_CODEX,
-    PI_PATH: MOCK_PI,
-  }, async (serverHandle) => {
-    assert(
-      serverHandle.stdout().includes(`webcoding server listening on 127.0.0.1:${port}`),
-      'Server should respect an explicit loopback HOST',
-    );
-
-    await withAuthedClient(port, password, async ({ client }) => {
-      const nativeSessions = await client.sendAndWaitType(
-        { type: 'list_native_sessions' },
-        'native_sessions',
-      );
-      const claudeItem = nativeSessions.groups
-        .flatMap((group) => group.sessions || [])
-        .find((item) => item.sessionId === claudeFixture.sessionId);
-      assert(claudeItem, 'Claude history should be discovered under CLAUDE_CONFIG_DIR');
-
-      const codexSessions = await client.sendAndWaitType(
-        { type: 'list_codex_sessions' },
-        'codex_sessions',
-      );
-      const codexItem = codexSessions.groups
-        .flatMap((group) => group.sessions || [])
-        .find((item) => item.threadId === codexThreadId);
-      assert(codexItem, 'Codex history should be discovered under CODEX_HOME');
-
-      const session = await client.sendAndWaitType(
-        { type: 'new_session', agent: 'claude', cwd: caseRoot, mode: 'yolo' },
-        'session_info',
-        (msg) => msg.agent === 'claude' && msg.cwd === caseRoot,
-      );
-      const modelList = await client.sendAndWaitType(
-        buildAgentMessagePayload({ text: '/model', sessionId: session.sessionId, mode: 'yolo', agent: 'claude' }),
-        'model_list',
-        (msg) => msg.agent === 'claude',
-      );
-      assert(modelList.source === 'claude-settings', 'Claude settings should be read from CLAUDE_CONFIG_DIR');
-      assert(modelList.entries?.some((entry) => entry.value === 'custom-dir-sonnet'), 'Claude local model list should include CLAUDE_CONFIG_DIR Sonnet mapping');
-      assert(modelList.entries?.some((entry) => entry.value === 'custom-dir-opus'), 'Claude local model list should include CLAUDE_CONFIG_DIR Opus mapping');
-    });
-
-    const oversized = await openWs(port);
-    const closeResult = new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error('Oversized WebSocket payload was not closed')), 3000);
-      oversized.ws.once('close', (code, reason) => {
-        clearTimeout(timer);
-        resolve({ code, reason: String(reason || '') });
-      });
-      oversized.ws.once('error', () => {});
-    });
-    oversized.ws.send(JSON.stringify({ type: 'oversized', data: 'x'.repeat(70 * 1024) }));
-    const closed = await closeResult;
-    assert(closed.code === 1009, `Oversized WebSocket payload should close with 1009, got ${closed.code}`);
-  });
-}
-
 async function connectAuthedClient(port, password, options = {}) {
   const { ws, messages, token } = await connectWs(port, password, WS_CONNECT_TIMEOUT_MS, options);
   const client = createScenarioClient(messages, ws);
@@ -1555,88 +918,6 @@ async function withAuthedClient(port, password, fn, options = {}) {
   } finally {
     await closeWs(connection.ws);
   }
-}
-
-async function runDirectoryBrowserRegressionCase({ port, password, tempRoot, homeDir }) {
-  const appSource = fs.readFileSync(path.join(REPO_DIR, 'public', 'app.js'), 'utf8');
-  assert(!appSource.includes('crypto.randomUUID()'), 'Browser UI should not require secure-context randomUUID to open a directory');
-  assert(appSource.includes("type: 'create_directory'"), 'New-session browser should expose the create-directory action');
-
-  await withAuthedClient(port, password, async ({ client }) => {
-    const homeRealPath = fs.realpathSync(homeDir);
-    const homeListing = await client.sendAndWaitType(
-      { type: 'browse_directory', path: homeDir },
-      'directory_listing',
-      (msg) => msg.path === homeRealPath,
-    );
-    assert(!homeListing.error, `Home directory should be browseable: ${homeListing.error || ''}`);
-
-    const folderName = 'new-project-folder';
-    const expectedPath = path.join(homeRealPath, folderName);
-    const created = await client.sendAndWaitType(
-      { type: 'create_directory', parentPath: homeDir, name: folderName },
-      'directory_created',
-      (msg) => msg.name === folderName,
-    );
-    assert(created.success === true && created.path === expectedPath, 'create_directory should return the created child path');
-    assert(fs.statSync(expectedPath).isDirectory(), 'create_directory should create a real directory');
-
-    const createdListing = await client.sendAndWaitType(
-      { type: 'browse_directory', path: expectedPath },
-      'directory_listing',
-      (msg) => msg.path === expectedPath,
-    );
-    assert(!createdListing.error, 'The newly created directory should be immediately browseable');
-
-    const projectsConfig = await client.sendAndWaitType(
-      { type: 'save_project', path: expectedPath, name: folderName },
-      'projects_config',
-      (msg) => msg.projects?.some((project) => project.path === expectedPath),
-    );
-    const savedProject = projectsConfig.projects.find((project) => project.path === expectedPath);
-    assert(savedProject?.id, 'Server should generate the project ID when the browser omits it');
-
-    const session = await client.sendAndWaitType(
-      { type: 'new_session', agent: 'codex', cwd: expectedPath, mode: 'yolo' },
-      'session_info',
-      (msg) => msg.agent === 'codex' && msg.cwd === expectedPath,
-    );
-    assert(session.projectId === savedProject.id, 'Opening a directory should attach the new session to the server-generated project');
-
-    const duplicate = await client.sendAndWaitType(
-      { type: 'create_directory', parentPath: homeDir, name: folderName },
-      'directory_created',
-      (msg) => msg.name === folderName && msg.success === false,
-    );
-    assert(/同名/.test(duplicate.error || ''), 'Duplicate directory names should return a clear error');
-
-    const traversal = await client.sendAndWaitType(
-      { type: 'create_directory', parentPath: homeDir, name: '../escape' },
-      'directory_created',
-      (msg) => msg.name === '../escape',
-    );
-    assert(traversal.success === false, 'create_directory should reject path traversal names');
-    assert(!fs.existsSync(path.join(tempRoot, 'escape')), 'Path traversal must not create a directory outside HOME');
-
-    const outside = await client.sendAndWaitType(
-      { type: 'create_directory', parentPath: tempRoot, name: 'outside-home' },
-      'directory_created',
-      (msg) => msg.name === 'outside-home',
-    );
-    assert(outside.success === false, 'create_directory should reject parent paths outside the browse root');
-    assert(!fs.existsSync(path.join(tempRoot, 'outside-home')), 'Rejected outside-root requests must not create a directory');
-
-    await client.sendAndWaitType(
-      { type: 'delete_session', sessionId: session.sessionId },
-      'session_list',
-      (msg) => !msg.sessions.some((item) => item.id === session.sessionId),
-    );
-    await client.sendAndWaitType(
-      { type: 'delete_project', projectId: savedProject.id },
-      'projects_config',
-      (msg) => !msg.projects?.some((project) => project.id === savedProject.id),
-    );
-  });
 }
 
 function findProcessLogLine(logsDir, sessionId, eventName) {
@@ -1751,9 +1032,6 @@ function getActiveStoredRuntimeId(session, agent) {
   if (normalizedAgent === 'codex') {
     return String(session.codexThreadId || '').trim();
   }
-  if (normalizedAgent === 'pi') {
-    return String(session.piSessionId || '').trim();
-  }
   return '';
 }
 
@@ -1844,8 +1122,8 @@ function createExpiredAttachmentFixture(sessionsDir) {
   return { sessionId, attachmentId, dataPath, metaPath };
 }
 
-function createFakeClaudeHistoryInConfigDir(claudeConfigDir) {
-  const projectDir = path.join(claudeConfigDir, 'projects', 'tmp-project');
+function createFakeClaudeHistory(homeDir) {
+  const projectDir = path.join(homeDir, '.claude', 'projects', 'tmp-project');
   mkdirp(projectDir);
   const sessionId = 'claude-import-test';
   const filePath = path.join(projectDir, `${sessionId}.jsonl`);
@@ -1866,123 +1144,9 @@ function createFakeClaudeHistoryInConfigDir(claudeConfigDir) {
   return { sessionId, projectDir: 'tmp-project', filePath };
 }
 
-function createFakeClaudeHistory(homeDir) {
-  const claudeDir = path.join(homeDir, '.claude');
-  const fixture = createFakeClaudeHistoryInConfigDir(claudeDir);
-  fs.writeFileSync(path.join(claudeDir, 'settings.json'), JSON.stringify({
-    env: {
-      ANTHROPIC_MODEL: 'claude-local-default',
-      ANTHROPIC_DEFAULT_OPUS_MODEL: 'claude-local-alt',
-      ANTHROPIC_DEFAULT_SONNET_MODEL: 'claude-local-default',
-      ANTHROPIC_DEFAULT_HAIKU_MODEL: 'claude-local-fast',
-    },
-  }, null, 2));
-  return fixture;
-}
-
-function createFakePiHistory(homeDir) {
-  const agentDir = path.join(homeDir, '.pi', 'agent');
-  const cwd = path.join(homeDir, 'pi-import-project');
-  const nativeSessionsDir = path.join(homeDir, 'pi-native-sessions');
-  const sessionDir = path.join(nativeSessionsDir, '--pi-import-project--');
-  const sessionId = 'pi-import-session';
-  const filePath = path.join(sessionDir, `2026-03-12T00-00-00-000Z_${sessionId}.jsonl`);
-  mkdirp(cwd);
-  mkdirp(sessionDir);
-  for (const resourceDir of ['extensions', 'skills', 'prompts', 'themes', 'npm', 'git']) {
-    mkdirp(path.join(agentDir, resourceDir));
-  }
-  fs.writeFileSync(path.join(agentDir, 'custom-extension.ts'), 'export default function () {}\n');
-  fs.writeFileSync(path.join(agentDir, 'settings.json'), JSON.stringify({
-    defaultProvider: 'local-provider',
-    defaultModel: 'local-model',
-    defaultThinkingLevel: 'high',
-    enabledModels: ['local/*'],
-    sessionDir: './custom-sessions',
-    theme: 'light',
-    packages: ['mock-pi-package'],
-    extensions: ['./custom-extension.ts'],
-    skills: ['./skills'],
-    prompts: ['./prompts'],
-    themes: ['./themes'],
-  }, null, 2));
-  fs.writeFileSync(path.join(agentDir, 'models.json'), JSON.stringify({
-    providers: {
-      'local-provider': {
-        api: 'openai-completions',
-        baseUrl: 'http://127.0.0.1:9',
-        apiKey: 'local-fixture-key',
-        models: [
-          { id: 'local-model', name: 'Local Pi Default' },
-          { id: 'pi-local-alt', name: 'Local Pi Alternate', reasoning: true },
-        ],
-      },
-    },
-  }, null, 2));
-
-  const lines = [
-    { type: 'session', version: 3, id: sessionId, timestamp: '2026-03-12T00:00:00.000Z', cwd },
-    { type: 'model_change', id: 'model-1', parentId: null, timestamp: '2026-03-12T00:00:00.010Z', provider: 'mock', modelId: 'mock-pi-model' },
-    { type: 'thinking_level_change', id: 'thinking-1', parentId: 'model-1', timestamp: '2026-03-12T00:00:00.020Z', thinkingLevel: 'high' },
-    { type: 'session_info', id: 'info-1', parentId: 'thinking-1', timestamp: '2026-03-12T00:00:00.030Z', name: 'Pi import fixture' },
-    {
-      type: 'message', id: 'user-1', parentId: 'info-1', timestamp: '2026-03-12T00:00:01.000Z',
-      message: { role: 'user', content: [{ type: 'text', text: 'Pi import prompt' }], timestamp: 1773273601000 },
-    },
-    {
-      type: 'message', id: 'assistant-1', parentId: 'user-1', timestamp: '2026-03-12T00:00:02.000Z',
-      message: {
-        role: 'assistant', provider: 'mock', model: 'mock-pi-model',
-        content: [
-          { type: 'thinking', thinking: 'Pi import reasoning' },
-          { type: 'text', text: 'Pi import answer' },
-          { type: 'toolCall', id: 'pi-tool-1', name: 'read', arguments: { path: 'README.md' } },
-        ],
-        usage: { input: 5, cacheRead: 2, output: 7, cost: { total: 0.01 } },
-      },
-    },
-    {
-      type: 'message', id: 'tool-1', parentId: 'assistant-1', timestamp: '2026-03-12T00:00:03.000Z',
-      message: { role: 'toolResult', toolCallId: 'pi-tool-1', toolName: 'read', content: [{ type: 'text', text: 'fixture tool result' }], isError: false },
-    },
-    {
-      type: 'bashExecution', id: 'bash-1', parentId: 'tool-1', timestamp: '2026-03-12T00:00:03.500Z',
-      command: 'printf fixture-bash && exit 7', output: 'fixture-bash', exitCode: 7, cancelled: false, truncated: true,
-      fullOutputPath: '/tmp/pi-fixture-full-output.log',
-    },
-    {
-      type: 'message', id: 'discarded-user', parentId: 'bash-1', timestamp: '2026-03-12T00:00:04.000Z',
-      message: { role: 'user', content: [{ type: 'text', text: 'discarded Pi branch' }] },
-    },
-    {
-      type: 'message', id: 'discarded-assistant', parentId: 'discarded-user', timestamp: '2026-03-12T00:00:05.000Z',
-      message: { role: 'assistant', provider: 'mock', model: 'mock-pi-model', content: [{ type: 'text', text: 'discarded answer' }], usage: { input: 99, output: 99, cost: { total: 9 } } },
-    },
-    {
-      type: 'message', id: 'active-user', parentId: 'bash-1', timestamp: '2026-03-12T00:00:06.000Z',
-      message: { role: 'user', content: [{ type: 'text', text: 'active Pi branch' }] },
-    },
-    {
-      type: 'message', id: 'active-assistant', parentId: 'active-user', timestamp: '2026-03-12T00:00:07.000Z',
-      message: { role: 'assistant', provider: 'mock', model: 'mock-pi-model', content: [{ type: 'text', text: 'active branch answer' }], usage: { input: 3, cacheRead: 1, output: 4, cost: { total: 0.02 } } },
-    },
-  ];
-  fs.writeFileSync(filePath, `${lines.map((entry) => JSON.stringify(entry)).join('\n')}\n`);
-  return { agentDir, cwd, nativeSessionsDir, sessionDir, sessionId, filePath };
-}
-
 function writeFakeCodexModelsCache(homeDir) {
-  const codexHome = path.join(homeDir, '.codex');
-  const modelsCachePath = path.join(codexHome, 'models_cache.json');
-  mkdirp(codexHome);
-  fs.writeFileSync(path.join(codexHome, 'config.toml'), [
-    'profile = "fixture"',
-    'model = "codex-local-default"',
-    '',
-    '[profiles.fixture]',
-    'model = "codex-profile-model"',
-    '',
-  ].join('\n'));
+  const modelsCachePath = path.join(homeDir, '.codex', 'models_cache.json');
+  mkdirp(path.dirname(modelsCachePath));
   fs.writeFileSync(modelsCachePath, JSON.stringify({
     fetched_at: '2026-03-12T00:00:00.000Z',
     client_version: '0.114.0',
@@ -2007,11 +1171,10 @@ function writeFakeCodexModelsCache(homeDir) {
   }, null, 2));
 }
 
-function writeFakeCodexRolloutInHome(codexHome, threadId) {
-  const sessionsDir = path.join(codexHome, 'sessions', '2026', '03', '12');
+function writeFakeCodexRollout(homeDir, threadId) {
+  const sessionsDir = path.join(homeDir, '.codex', 'sessions', '2026', '03', '12');
   mkdirp(sessionsDir);
-  const safeThreadId = String(threadId).replace(/[^a-zA-Z0-9-]/g, '-');
-  const rolloutPath = path.join(sessionsDir, `rollout-2026-03-12T00-00-00-${safeThreadId}.jsonl`);
+  const rolloutPath = path.join(sessionsDir, 'rollout-2026-03-12T00-00-00-codex-import-thread.jsonl');
   const rolloutLines = [
     JSON.stringify({
       timestamp: '2026-03-12T00:00:00.000Z',
@@ -2054,16 +1217,8 @@ function writeFakeCodexRolloutInHome(codexHome, threadId) {
   return rolloutPath;
 }
 
-function writeFakeCodexRollout(homeDir, threadId) {
-  return writeFakeCodexRolloutInHome(path.join(homeDir, '.codex'), threadId);
-}
-
 function writeFakeCodexStateDb(homeDir, threadId, rolloutPath) {
-  return writeFakeCodexStateDbInHome(path.join(homeDir, '.codex'), threadId, rolloutPath);
-}
-
-function writeFakeCodexStateDbInHome(codexHome, threadId, rolloutPath) {
-  const stateDb = path.join(codexHome, 'state_5.sqlite');
+  const stateDb = path.join(homeDir, '.codex', 'state_5.sqlite');
   mkdirp(path.dirname(stateDb));
   runSqliteStatements(stateDb, [
     'PRAGMA journal_mode = WAL;',
@@ -2120,11 +1275,7 @@ function writeFakeCodexStateDbInHome(codexHome, threadId, rolloutPath) {
 }
 
 function writeFakeCodexLogsDb(homeDir, threadId) {
-  return writeFakeCodexLogsDbInHome(path.join(homeDir, '.codex'), threadId);
-}
-
-function writeFakeCodexLogsDbInHome(codexHome, threadId) {
-  const logsDb = path.join(codexHome, 'logs_1.sqlite');
+  const logsDb = path.join(homeDir, '.codex', 'logs_1.sqlite');
   mkdirp(path.dirname(logsDb));
   runSqliteStatements(logsDb, [
     SQL_CREATE_LOGS_TABLE,
@@ -2143,90 +1294,6 @@ function buildFakeCodexFixture(homeDir, threadId) {
 
 function createFakeCodexHistory(homeDir) {
   return buildFakeCodexFixture(homeDir, 'codex-import-thread');
-}
-
-async function runLocalAgentModelSourcesRegressionCase({ port, password, tempRoot, sessionsDir, logsDir }) {
-  await withAuthedClient(port, password, async ({ client }) => {
-    const sessions = {};
-    const expectedDefaults = {
-      claude: 'claude-local-default',
-      codex: 'codex-profile-model',
-      pi: 'local-provider/local-model',
-    };
-    for (const agent of ['claude', 'codex', 'pi']) {
-      const cwd = path.join(tempRoot, `${agent}-local-model-source`);
-      mkdirp(cwd);
-      sessions[agent] = await client.sendAndWaitType(
-        { type: 'new_session', agent, cwd, mode: 'yolo' },
-        'session_info',
-        (msg) => msg.agent === agent && msg.cwd === cwd,
-      );
-      assert(sessions[agent].activeRuntime?.defaultModel === expectedDefaults[agent], `${agent} new session should expose its real local default model`);
-    }
-
-    const claudeModels = await client.sendAndWaitType(
-      buildAgentMessagePayload({ text: '/model', sessionId: sessions.claude.sessionId, mode: 'yolo', agent: 'claude' }),
-      'model_list',
-      (msg) => msg.sessionId === sessions.claude.sessionId && msg.agent === 'claude',
-      8000,
-    );
-    const claudeIds = new Set((claudeModels.entries || []).map((entry) => entry.value));
-    assert(claudeModels.source === 'claude-settings', 'Claude local models should come from the real settings file');
-    assert(claudeIds.has('claude-local-default') && claudeIds.has('claude-local-alt') && claudeIds.has('claude-local-fast'), 'Claude local menu should match configured model IDs');
-    assert(!claudeIds.has('sonnet[1m]') && !claudeIds.has('opus[1m]'), 'Claude local menu should not inject fixed aliases');
-
-    const codexModels = await client.sendAndWaitType(
-      buildAgentMessagePayload({ text: '/model', sessionId: sessions.codex.sessionId, mode: 'yolo', agent: 'codex' }),
-      'model_list',
-      (msg) => msg.sessionId === sessions.codex.sessionId && msg.agent === 'codex',
-      8000,
-    );
-    const codexIds = new Set((codexModels.entries || []).map((entry) => entry.value));
-    assert(codexIds.has('codex-local-default'), 'Codex local menu should include the root config model');
-    assert(codexIds.has('codex-profile-model'), 'Codex local menu should include models from local profiles');
-    assert(codexIds.has('custom-regression-model'), 'Codex local menu should include the real local model cache');
-
-    const piModels = await client.sendAndWaitType(
-      buildAgentMessagePayload({ text: '/model', sessionId: sessions.pi.sessionId, mode: 'yolo', agent: 'pi' }),
-      'model_list',
-      (msg) => msg.sessionId === sessions.pi.sessionId && msg.agent === 'pi',
-      8000,
-    );
-    const piIds = new Set((piModels.entries || []).map((entry) => entry.value));
-    assert(piIds.has('local-provider/local-model') && piIds.has('local-provider/pi-local-alt'), 'Pi local menu should include models.json provider models');
-    assert(piIds.has('mock/mock-pi-fast'), 'Pi local menu should merge live RPC model discovery');
-
-    const selections = {
-      claude: 'claude-local-alt',
-      codex: 'codex-profile-model',
-      pi: 'local-provider/pi-local-alt',
-    };
-    for (const agent of ['claude', 'codex', 'pi']) {
-      await client.sendAndWaitType(
-        buildAgentMessagePayload({ text: `/model ${selections[agent]}`, sessionId: sessions[agent].sessionId, mode: 'yolo', agent }),
-        'model_changed',
-        (msg) => msg.sessionId === sessions[agent].sessionId && msg.model === selections[agent],
-      );
-      client.send(buildAgentMessagePayload({
-        text: `run ${agent} with local selected model`,
-        sessionId: sessions[agent].sessionId,
-        mode: 'yolo',
-        agent,
-      }));
-      await client.waitForType('done', (msg) => msg.sessionId === sessions[agent].sessionId, 8000);
-    }
-
-    const claudeSpawn = findProcessLogLines(logsDir, sessions.claude.sessionId, 'process_spawn').at(-1) || '';
-    const codexTurnLine = findProcessLogLines(logsDir, sessions.codex.sessionId, 'codex_app_turn_start').at(-1) || '';
-    const codexArgs = codexTurnLine ? (JSON.parse(codexTurnLine).args || '') : '';
-    const piSpawn = findProcessLogLines(logsDir, sessions.pi.sessionId, 'process_spawn').at(-1) || '';
-    assert(claudeSpawn.includes('--model claude-local-alt'), 'Claude local CLI startup args should use the selected session model');
-    assert(!claudeSpawn.includes('claude-local-alt[1m]'), 'Claude local model selection must preserve the real local model id');
-    assert(codexArgs.includes('-c model="codex-profile-model"'), 'Codex local App Server startup args should use the selected session model');
-    assert(piSpawn.includes('--provider local-provider') && piSpawn.includes('--model pi-local-alt'), 'Pi local CLI startup args should split provider and model correctly');
-    const storedPi = readStoredSessionFile(sessionsDir, sessions.pi.sessionId);
-    assert(storedPi.model === 'pi-local-alt' && storedPi.piProvider === 'local-provider', 'Pi session selection should persist provider and model separately');
-  });
 }
 
 async function runAuthRegressionCase({ port, password }) {
@@ -2264,896 +1331,6 @@ async function runAuthRegressionCase({ port, password }) {
   }
 }
 
-async function runHttpSecurityRegressionCase({ port, password, tempRoot }) {
-  await withAuthedClient(port, password, async ({ token }) => {
-    const index = await requestHttpJson({ port, path: '/' });
-    assert(index.statusCode === 200, 'Index should be served successfully');
-    const csp = String(index.headers['content-security-policy'] || '');
-    assert(csp.includes("script-src 'self';"), 'CSP should confine script execution to the application origin');
-    assert(!csp.includes('cdnjs.cloudflare.com'), 'CSP should not grant any third-party script or style origin');
-    assert(!/script-src[^;]*unsafe-inline/.test(csp), 'CSP must block inline script execution');
-    assert(
-      /css\/00-tokens\.css\?v=[a-z0-9]+/.test(index.text)
-        && /css\/12-cli-integrations\.css\?v=[a-z0-9]+/.test(index.text)
-        && /app\.js\?v=[a-z0-9]+/.test(index.text),
-      'Index should receive automatic asset cache versions',
-    );
-    assert(
-      index.text.includes('vendor/marked.min.js')
-        && index.text.includes('vendor/highlight.min.js')
-        && !index.text.includes('cdnjs.cloudflare.com'),
-      'Index should load marked and highlight.js from the bundled vendor directory, not a CDN',
-    );
-    assert(
-      index.text.includes('id="mobile-agent-trigger"')
-        && index.text.includes('id="mobile-mode-trigger"')
-        && !index.text.includes('id="color-scheme-btn-mobile"'),
-      'Mobile header should use compact custom pickers and keep theme switching in the sidebar',
-    );
-    assert(
-      index.text.includes('class="git-toolbar-group git-toolbar-worktree"')
-        && index.text.includes('class="git-toolbar-group git-toolbar-branches"'),
-      'Git toolbar should keep worktree and branch actions in separate groups',
-    );
-
-    const mobileCss = await requestHttpJson({ port, path: '/css/08-mobile.css' });
-    assert(mobileCss.statusCode === 200, 'Mobile stylesheet should be served successfully');
-    assert(
-      mobileCss.text.includes('grid-template-areas: "menu title controls"')
-        && mobileCss.text.includes('.mobile-picker-menu')
-        && mobileCss.text.includes('.sidebar .color-scheme-btn'),
-      'Mobile stylesheet should retain the compact header, custom picker menus, and sidebar theme entry',
-    );
-    assert(
-      mobileCss.text.includes('.git-toolbar-worktree')
-        && mobileCss.text.includes('grid-template-columns: 16px minmax(0, 1fr) auto')
-        && mobileCss.text.includes('.git-panel-section-heading'),
-      'Mobile Git panel should retain grouped actions and compact file rows',
-    );
-
-    const appAsset = await requestHttpJson({ port, path: '/app.js' });
-    assert(appAsset.statusCode === 200, 'Frontend application asset should be served successfully');
-    assert(
-      (appAsset.text.match(/https:\/\/ai\.hsnb\.fun\//g) || []).length === 2,
-      'MirageAI welcome link should appear in settings home and AI provider pages',
-    );
-    assert(
-      (appAsset.text.match(/https:\/\/pay\.ldxp\.cn\/shop\/mirage/g) || []).length === 1,
-      'MirageAI subscription link should appear once on the settings home page',
-    );
-    assert(
-      (appAsset.text.match(/rel="noopener noreferrer"/g) || []).length >= 3,
-      'External settings promotions should prevent opener access',
-    );
-
-    // --- Static delivery: compression, revalidation, immutable versioned URLs ---
-    const assetVersion = (index.text.match(/app\.js\?v=([a-z0-9]+)/) || [])[1];
-    assert(!!assetVersion, 'Index should stamp app.js with a cache version');
-
-    const versionedApp = await requestHttpJson({ port, path: `/app.js?v=${assetVersion}` });
-    assert(
-      String(versionedApp.headers['cache-control'] || '').includes('immutable'),
-      'Version-stamped assets should be cached immutably',
-    );
-    assert(
-      String(appAsset.headers['cache-control'] || '') === 'no-cache' && !!appAsset.headers.etag,
-      'Unversioned assets should revalidate and carry an ETag',
-    );
-
-    // The ?v= value is client-supplied. Only a version matching the served bytes may
-    // earn a year-long immutable cache entry, otherwise any URL could pin content.
-    const forgedVersion = await requestHttpJson({ port, path: '/app.js?v=not-a-real-version' });
-    assert(
-      forgedVersion.statusCode === 200
-        && !String(forgedVersion.headers['cache-control'] || '').includes('immutable'),
-      'A mismatched ?v= must not be served as immutable',
-    );
-    assert(
-      /^[0-9a-f]{16}$/.test(assetVersion),
-      'Asset versions should be content fingerprints, not filesystem timestamps',
-    );
-
-    const revalidated = await requestHttpJson({
-      port,
-      path: '/app.js',
-      headers: { 'If-None-Match': appAsset.headers.etag },
-    });
-    assert(revalidated.statusCode === 304, 'A matching ETag should return 304 Not Modified');
-    assert(revalidated.text === '', '304 responses must not carry a body');
-
-    const wildcardMatch = await requestHttpJson({
-      port,
-      path: '/app.js',
-      headers: { 'If-None-Match': '*' },
-    });
-    assert(wildcardMatch.statusCode === 304, 'If-None-Match: * should match an existing resource');
-
-    const weakMatch = await requestHttpJson({
-      port,
-      path: '/app.js',
-      headers: { 'If-None-Match': `W/${appAsset.headers.etag}` },
-    });
-    assert(weakMatch.statusCode === 304, 'Conditional GET should use weak ETag comparison');
-
-    const headResponse = await requestHttpJson({ port, path: '/app.js', method: 'HEAD' });
-    assert(
-      headResponse.statusCode === 200 && headResponse.text === '',
-      'HEAD should return headers with no body',
-    );
-
-    const gzipped = await requestHttpBuffer({
-      port,
-      path: '/app.js',
-      headers: { 'Accept-Encoding': 'gzip' },
-    });
-    assert(gzipped.headers['content-encoding'] === 'gzip', 'Large text assets should be gzipped when accepted');
-    assert(
-      String(gzipped.headers.vary || '').includes('Accept-Encoding'),
-      'Negotiated responses must vary on Accept-Encoding',
-    );
-    const identity = await requestHttpBuffer({
-      port,
-      path: '/app.js',
-      headers: { 'Accept-Encoding': 'gzip;q=0' },
-    });
-    assert(
-      !identity.headers['content-encoding'],
-      'A client refusing gzip should receive the identity encoding',
-    );
-    assert(
-      !!gzipped.headers.etag && gzipped.headers.etag !== identity.headers.etag,
-      'gzip and identity are distinct representations and need distinct ETags',
-    );
-
-    const inflated = zlib.gunzipSync(gzipped.body);
-    assert(inflated.length > gzipped.body.length, 'gzip should measurably shrink the payload');
-    // Compare buffers, not strings: chunked reads split multi-byte UTF-8 sequences.
-    assert(
-      inflated.equals(identity.body),
-      'The inflated asset should be byte-identical to the identity response',
-    );
-
-    const vendorAsset = await requestHttpJson({ port, path: '/vendor/marked.min.js' });
-    assert(vendorAsset.statusCode === 200, 'Bundled marked runtime should be served locally');
-    assert(
-      vendorAsset.text.includes('marked'),
-      'Bundled marked runtime should contain the library source',
-    );
-
-    const markdownPath = path.join(tempRoot, 'unsafe-preview.md');
-    fs.writeFileSync(markdownPath, '# Preview\n\n<img src=x onerror="window.__xss=1">\n\n[bad](javascript:alert(1))\n');
-    const preview = await requestHttpJson({
-      port,
-      path: `/api/localfile?path=${encodeURIComponent(markdownPath)}`,
-      headers: { Authorization: `Bearer ${token}` },
-    });
-    assert(preview.statusCode === 200, 'Authenticated Markdown preview should load');
-    assert(preview.text.includes('/markdown-viewer.js?v='), 'Markdown preview should use the isolated viewer script');
-    assert(!preview.text.includes("innerHTML=marked.parse"), 'Markdown preview must not execute inline rendering code');
-    assert(preview.text.includes('\\u003cimg'), 'Markdown source should be escaped before embedding in HTML');
-
-    const unauthenticated = await requestHttpJson({
-      port,
-      path: `/api/localfile?path=${encodeURIComponent(markdownPath)}`,
-    });
-    assert(unauthenticated.statusCode === 401, 'Local file preview must require authentication');
-  });
-}
-
-/**
- * Headless parity: interactive event classification, local slash lifecycle,
- * TUI-only blocking, capabilities on slash list, run-meta snapshot.
- */
-async function runHeadlessParityRegressionCase({ port, password, configDir, sessionsDir, logsDir, codexFixture }) {
-  await withAuthedClient(port, password, async ({ client }) => {
-    // --- Codex App Server approval → respondable browser request ---
-    const codexInteractiveSession = await client.sendAndWaitType(
-      buildAgentMessagePayload({ text: 'trigger codex interactive approval', mode: 'yolo', agent: 'codex' }),
-      'session_info',
-      (msg) => msg.agent === 'codex' && msg.title === 'trigger codex interactive approval',
-    );
-    const interactiveReq = await client.waitForType(
-      'interactive_request',
-      (msg) => msg.sessionId === codexInteractiveSession.sessionId
-        && msg.protocol === 'codex-app-server'
-        && msg.respondable === true,
-      8000,
-    );
-    assert(interactiveReq.interactiveKind === 'select', 'Codex command approval should render as a selectable browser request');
-    const approvalResult = await client.sendAndWaitType(
-      {
-        type: 'interactive_response',
-        sessionId: codexInteractiveSession.sessionId,
-        requestId: interactiveReq.requestId,
-        value: 'accept',
-      },
-      'interactive_response_result',
-      (msg) => msg.requestId === interactiveReq.requestId && msg.success === true,
-      8000,
-    );
-    assert(approvalResult.success === true, 'Codex command approval response should reach App Server');
-    await client.waitForType('text_delta', (msg) => /approval decision: accept/.test(msg.text || ''), 8000);
-    await client.waitForType('done', (msg) => msg.sessionId === codexInteractiveSession.sessionId, 8000);
-
-    const codexStructuredApprovalSession = await client.sendAndWaitType(
-      buildAgentMessagePayload({ text: 'trigger codex structured approval', mode: 'default', agent: 'codex' }),
-      'session_info',
-      (msg) => msg.agent === 'codex' && msg.title === 'trigger codex structured approval',
-    );
-    const structuredApprovalRequest = await client.waitForType(
-      'interactive_request',
-      (msg) => msg.sessionId === codexStructuredApprovalSession.sessionId
-        && msg.options?.some((option) => /记住类似命令/.test(option.label || '')),
-      8000,
-    );
-    const structuredApprovalOption = structuredApprovalRequest.options.find((option) => /记住类似命令/.test(option.label || ''));
-    await client.sendAndWaitType(
-      {
-        type: 'interactive_response',
-        sessionId: codexStructuredApprovalSession.sessionId,
-        requestId: structuredApprovalRequest.requestId,
-        value: structuredApprovalOption.value,
-      },
-      'interactive_response_result',
-      (msg) => msg.requestId === structuredApprovalRequest.requestId && msg.success === true,
-      8000,
-    );
-    const structuredApprovalDelta = await client.waitForType('text_delta', (msg) => /approval decision:/.test(msg.text || ''), 8000);
-    assert(/acceptWithExecpolicyAmendment/.test(structuredApprovalDelta.text || ''), 'Codex structured approval decisions should round-trip without hard-coded loss');
-    await client.waitForType('done', (msg) => msg.sessionId === codexStructuredApprovalSession.sessionId, 8000);
-
-    const codexQuestionSession = await client.sendAndWaitType(
-      buildAgentMessagePayload({ text: 'trigger codex user input', mode: 'default', agent: 'codex' }),
-      'session_info',
-      (msg) => msg.agent === 'codex' && msg.title === 'trigger codex user input',
-    );
-    const questionRequest = await client.waitForType(
-      'interactive_request',
-      (msg) => msg.sessionId === codexQuestionSession.sessionId
-        && msg.interactiveKind === 'questions'
-        && msg.questions?.[0]?.id === 'environment',
-      8000,
-    );
-    await client.sendAndWaitType(
-      {
-        type: 'interactive_response',
-        sessionId: codexQuestionSession.sessionId,
-        requestId: questionRequest.requestId,
-        answers: { environment: ['生产环境'] },
-      },
-      'interactive_response_result',
-      (msg) => msg.requestId === questionRequest.requestId && msg.success === true,
-      8000,
-    );
-    await client.waitForType('text_delta', (msg) => /user input: 生产环境/.test(msg.text || ''), 8000);
-    await client.waitForType('done', (msg) => msg.sessionId === codexQuestionSession.sessionId, 8000);
-
-    const codexMcpFormSession = await client.sendAndWaitType(
-      buildAgentMessagePayload({ text: 'trigger codex mcp form', mode: 'default', agent: 'codex' }),
-      'session_info',
-      (msg) => msg.agent === 'codex' && msg.title === 'trigger codex mcp form',
-    );
-    const mcpFormRequest = await client.waitForType(
-      'interactive_request',
-      (msg) => msg.sessionId === codexMcpFormSession.sessionId
-        && msg.interactiveKind === 'questions'
-        && msg.questions?.some((question) => question.id === 'scopes'),
-      8000,
-    );
-    const scopesQuestion = mcpFormRequest.questions.find((question) => question.id === 'scopes');
-    const retriesQuestion = mcpFormRequest.questions.find((question) => question.id === 'retries');
-    assert(scopesQuestion?.multiple === true && scopesQuestion?.minItems === 1 && scopesQuestion?.maxItems === 2, 'MCP elicitation should preserve multi-select limits');
-    assert(retriesQuestion?.inputType === 'number' && retriesQuestion?.min === 1 && retriesQuestion?.max === 5 && retriesQuestion?.step === 1, 'MCP elicitation should preserve integer input constraints');
-    await client.sendAndWaitType(
-      {
-        type: 'interactive_response',
-        sessionId: codexMcpFormSession.sessionId,
-        requestId: mcpFormRequest.requestId,
-        answers: { scopes: ['read', 'write'], retries: ['3'], note: [''] },
-      },
-      'interactive_response_result',
-      (msg) => msg.requestId === mcpFormRequest.requestId && msg.success === true,
-      8000,
-    );
-    const mcpFormDelta = await client.waitForType('text_delta', (msg) => /Codex mock MCP form:/.test(msg.text || ''), 8000);
-    assert(/"scopes":\["read","write"\]/.test(mcpFormDelta.text || ''), 'MCP elicitation should return all selected values');
-    assert(/"retries":3/.test(mcpFormDelta.text || '') && !/"note"/.test(mcpFormDelta.text || ''), 'MCP elicitation should coerce numbers and omit blank optional fields');
-    await client.waitForType('done', (msg) => msg.sessionId === codexMcpFormSession.sessionId, 8000);
-
-    const codexMcpUrlSession = await client.sendAndWaitType(
-      buildAgentMessagePayload({ text: 'trigger codex mcp unsafe url', mode: 'default', agent: 'codex' }),
-      'session_info',
-      (msg) => msg.agent === 'codex' && msg.title === 'trigger codex mcp unsafe url',
-    );
-    const mcpUrlRequest = await client.waitForType(
-      'interactive_request',
-      (msg) => msg.sessionId === codexMcpUrlSession.sessionId && msg.interactiveKind === 'confirm',
-      8000,
-    );
-    assert(mcpUrlRequest.url === '', 'MCP elicitation must remove non-HTTP authorization URLs');
-    await client.sendAndWaitType(
-      {
-        type: 'interactive_response',
-        sessionId: codexMcpUrlSession.sessionId,
-        requestId: mcpUrlRequest.requestId,
-        confirmed: false,
-      },
-      'interactive_response_result',
-      (msg) => msg.requestId === mcpUrlRequest.requestId && msg.success === true,
-      8000,
-    );
-    const mcpUrlDelta = await client.waitForType('text_delta', (msg) => /Codex mock MCP URL:/.test(msg.text || ''), 8000);
-    assert(/"action":"decline","content":null/.test(mcpUrlDelta.text || ''), 'Rejected MCP URL elicitation should return the native decline response');
-    await client.waitForType('done', (msg) => msg.sessionId === codexMcpUrlSession.sessionId, 8000);
-
-    // --- Codex goal update ---
-    const codexGoalSession = await client.sendAndWaitType(
-      buildAgentMessagePayload({ text: 'trigger codex goal update', mode: 'yolo', agent: 'codex' }),
-      'session_info',
-      (msg) => msg.agent === 'codex' && msg.title === 'trigger codex goal update',
-    );
-    const goalUpdate = await client.waitForType(
-      'goal_update',
-      (msg) => msg.sessionId === codexGoalSession.sessionId && /Ship App Server parity|Goals/i.test(msg.summary || ''),
-      8000,
-    );
-    assert(goalUpdate, 'Codex thread_goal_updated should surface as goal_update');
-    await client.waitForType('done', (msg) => msg.sessionId === codexGoalSession.sessionId, 8000);
-
-    // --- Codex current App Server plan notifications ---
-    const codexPlanSession = await client.sendAndWaitType(
-      buildAgentMessagePayload({ text: 'trigger codex plan updates', mode: 'plan', agent: 'codex' }),
-      'session_info',
-      (msg) => msg.agent === 'codex' && msg.title === 'trigger codex plan updates',
-    );
-    const planDelta = await client.waitForType(
-      'thinking_delta',
-      (msg) => msg.sessionId === codexPlanSession.sessionId && /Inspect the authentication boundary/.test(msg.text || ''),
-      8000,
-    );
-    assert(planDelta, 'Codex item/plan/delta should stream into the browser process view');
-    const planUpdate = await client.waitForType(
-      'goal_update',
-      (msg) => msg.sessionId === codexPlanSession.sessionId && /Verify authorization tests/.test(msg.summary || ''),
-      8000,
-    );
-    assert(/\[x\] Inspect the authentication boundary/.test(planUpdate.summary || ''), 'Codex turn/plan/updated should preserve completed plan steps');
-    assert(/\[>\] Verify authorization tests/.test(planUpdate.summary || ''), 'Codex turn/plan/updated should preserve in-progress plan steps');
-    await client.waitForType('done', (msg) => msg.sessionId === codexPlanSession.sessionId, 8000);
-
-    // --- Codex client-side utility requests from the official schema ---
-    const codexUtilitySession = await client.sendAndWaitType(
-      buildAgentMessagePayload({ text: 'trigger codex client utilities', mode: 'yolo', agent: 'codex' }),
-      'session_info',
-      (msg) => msg.agent === 'codex' && msg.title === 'trigger codex client utilities',
-    );
-    const utilityDelta = await client.waitForType(
-      'text_delta',
-      (msg) => msg.sessionId === codexUtilitySession.sessionId && /Codex mock client utilities:/.test(msg.text || ''),
-      8000,
-    );
-    assert(/"currentTimeAt":\d+/.test(utilityDelta.text || ''), 'Codex currentTime/read should return whole Unix seconds');
-    assert(/"success":false/.test(utilityDelta.text || '') && /mock_unregistered_tool/.test(utilityDelta.text || ''), 'Unknown item/tool/call requests should receive a schema-valid failure');
-    await client.waitForType('done', (msg) => msg.sessionId === codexUtilitySession.sessionId, 8000);
-
-    const codexSteerSession = await client.sendAndWaitType(
-      buildAgentMessagePayload({ text: 'trigger codex slow stream steer', mode: 'yolo', agent: 'codex' }),
-      'session_info',
-      (msg) => msg.agent === 'codex' && msg.title === 'trigger codex slow stream steer',
-    );
-    await client.waitForType('text_delta', (msg) => /slow-start:steer/.test(msg.text || ''), 5000);
-    const steerClientId = `codex-steer-${Date.now()}`;
-    const steerAck = await client.sendAndWaitType(
-      buildAgentMessagePayload({
-        text: 'focus on the auth boundary',
-        sessionId: codexSteerSession.sessionId,
-        mode: 'yolo',
-        agent: 'codex',
-        clientMessageId: steerClientId,
-        streamingBehavior: 'steer',
-      }),
-      'message_accepted',
-      (msg) => msg.clientMessageId === steerClientId && msg.execution === 'codex-steer',
-      5000,
-    );
-    assert(steerAck.streamingBehavior === 'steer', 'Codex App Server should accept native turn/steer input');
-    await client.waitForType('text_delta', (msg) => /steer:focus on the auth boundary/.test(msg.text || ''), 5000);
-    await client.waitForType('done', (msg) => msg.sessionId === codexSteerSession.sessionId, 8000);
-
-    // --- Claude bidirectional permission approval ---
-    const claudeInteractiveSession = await client.sendAndWaitType(
-      buildAgentMessagePayload({ text: 'trigger claude interactive permission', mode: 'default', agent: 'claude' }),
-      'session_info',
-      (msg) => msg.agent === 'claude' && msg.title === 'trigger claude interactive permission',
-    );
-    const claudeInteractive = await client.waitForType(
-      'interactive_request',
-      (msg) => msg.sessionId === claudeInteractiveSession.sessionId
-        && /can_use_tool/i.test(msg.eventType || ''),
-      8000,
-    );
-    assert(claudeInteractive.protocol === 'claude-stream-json' && claudeInteractive.respondable === true, 'Claude stream-json approval should be respondable in the browser');
-    assert(claudeInteractive.interactiveKind === 'select', 'Claude tool approval should render as a selectable browser request');
-    await client.sendAndWaitType(
-      {
-        type: 'interactive_response',
-        sessionId: claudeInteractiveSession.sessionId,
-        requestId: claudeInteractive.requestId,
-        value: 'allow-once',
-      },
-      'interactive_response_result',
-      (msg) => msg.requestId === claudeInteractive.requestId && msg.success === true,
-      8000,
-    );
-    const claudeApprovalDelta = await client.waitForType(
-      'text_delta',
-      (msg) => msg.sessionId === claudeInteractiveSession.sessionId && /Claude mock permission response:/.test(msg.text || ''),
-      8000,
-    );
-    assert(/"behavior":"allow"/.test(claudeApprovalDelta.text || ''), 'Claude allow-once decision should reach the stream-json control request');
-    await client.waitForType('done', (msg) => msg.sessionId === claudeInteractiveSession.sessionId, 8000);
-
-    // --- Claude AskUserQuestion browser answers ---
-    const claudeQuestionSession = await client.sendAndWaitType(
-      buildAgentMessagePayload({ text: 'trigger claude ask user', mode: 'default', agent: 'claude' }),
-      'session_info',
-      (msg) => msg.agent === 'claude' && msg.title === 'trigger claude ask user',
-    );
-    const claudeQuestionRequest = await client.waitForType(
-      'interactive_request',
-      (msg) => msg.sessionId === claudeQuestionSession.sessionId
-        && msg.protocol === 'claude-stream-json'
-        && msg.interactiveKind === 'questions',
-      8000,
-    );
-    assert(claudeQuestionRequest.questions?.[0]?.id === 'question-1', 'Claude questions should receive stable browser field IDs');
-    assert(claudeQuestionRequest.questions?.[1]?.multiple === true, 'Claude multiSelect questions should remain multi-select in the browser');
-    await client.sendAndWaitType(
-      {
-        type: 'interactive_response',
-        sessionId: claudeQuestionSession.sessionId,
-        requestId: claudeQuestionRequest.requestId,
-        answers: {
-          'question-1': ['Production'],
-          'question-2': ['Tests', 'Lint'],
-        },
-      },
-      'interactive_response_result',
-      (msg) => msg.requestId === claudeQuestionRequest.requestId && msg.success === true,
-      8000,
-    );
-    const claudeQuestionDelta = await client.waitForType(
-      'text_delta',
-      (msg) => msg.sessionId === claudeQuestionSession.sessionId && /Claude mock AskUser response:/.test(msg.text || ''),
-      8000,
-    );
-    assert(/"Which environment should Claude target\?":"Production"/.test(claudeQuestionDelta.text || ''), 'Claude AskUser single-select answer should use the original question text');
-    assert(/"Which checks should run\?":"Tests, Lint"/.test(claudeQuestionDelta.text || ''), 'Claude AskUser multi-select answers should round-trip as one native answer');
-    assert(/"questions":\[/.test(claudeQuestionDelta.text || ''), 'Claude AskUser response should preserve the original tool input');
-    await client.waitForType('done', (msg) => msg.sessionId === claudeQuestionSession.sessionId, 8000);
-
-    const claudeEffortList = await client.sendAndWaitType(
-      buildAgentMessagePayload({
-        text: '/effort',
-        sessionId: claudeQuestionSession.sessionId,
-        mode: 'default',
-        agent: 'claude',
-      }),
-      'effort_list',
-      (msg) => msg.sessionId === claudeQuestionSession.sessionId && msg.agent === 'claude',
-      8000,
-    );
-    assert(claudeEffortList.entries.some((entry) => entry.value === 'max'), 'Claude /effort should expose current CLI effort levels');
-    client.send(buildAgentMessagePayload({
-      text: '/effort high',
-      sessionId: claudeQuestionSession.sessionId,
-      mode: 'default',
-      agent: 'claude',
-    }));
-    await client.waitForType(
-      'system_message',
-      (msg) => msg.sessionId === claudeQuestionSession.sessionId && /Claude 推理强度已切换为：high/.test(msg.message || ''),
-      8000,
-    );
-    client.send(buildAgentMessagePayload({
-      text: 'verify claude native effort',
-      sessionId: claudeQuestionSession.sessionId,
-      mode: 'default',
-      agent: 'claude',
-    }));
-    await client.waitForType('done', (msg) => msg.sessionId === claudeQuestionSession.sessionId, 8000);
-    const claudeEffortSpawn = findProcessLogLines(logsDir, claudeQuestionSession.sessionId, 'process_spawn').at(-1) || '';
-    assert(claudeEffortSpawn.includes('--effort high'), 'Claude turns should receive the selected native --effort flag');
-
-    // --- Claude permission_denials on result ---
-    const claudeDenialSession = await client.sendAndWaitType(
-      buildAgentMessagePayload({ text: 'trigger claude permission denials', mode: 'yolo', agent: 'claude' }),
-      'session_info',
-      (msg) => msg.agent === 'claude' && msg.title === 'trigger claude permission denials',
-    );
-    const denialMsg = await client.waitForType(
-      'system_message',
-      (msg) => msg.sessionId === claudeDenialSession.sessionId && /permission_denials|权限拒绝/i.test(msg.message || ''),
-      8000,
-    );
-    assert(denialMsg, 'Claude permission_denials should become a system_message');
-    await client.waitForType('done', (msg) => msg.sessionId === claudeDenialSession.sessionId, 8000);
-
-    // --- Local slash: /web-help must ACK as local and not require a CLI turn ---
-    const helpSession = await client.sendAndWaitType(
-      { type: 'new_session', agent: 'claude', mode: 'yolo' },
-      'session_info',
-      (msg) => msg.agent === 'claude',
-    );
-    const helpClientId = `help-${Date.now()}`;
-    const helpAccepted = await client.sendAndWaitType(
-      buildAgentMessagePayload({
-        text: '/web-help',
-        sessionId: helpSession.sessionId,
-        mode: 'yolo',
-        agent: 'claude',
-        clientMessageId: helpClientId,
-      }),
-      'message_accepted',
-      (msg) => msg.clientMessageId === helpClientId && msg.execution === 'local',
-      5000,
-    );
-    assert(helpAccepted.execution === 'local', '/web-help should accept with execution=local');
-    const helpBody = await client.waitForType(
-      'system_message',
-      (msg) => /Webcoding 平台帮助|平台命令/i.test(msg.message || ''),
-      5000,
-    );
-    assert(helpBody, '/web-help should return platform help text');
-
-    // --- App Server slash capabilities and native review/fork ---
-    const codexSlashSession = await client.sendAndWaitType(
-      { type: 'new_session', agent: 'codex', mode: 'yolo' },
-      'session_info',
-      (msg) => msg.agent === 'codex',
-    );
-    client.send(buildAgentMessagePayload({
-      text: 'warm up codex app thread',
-      sessionId: codexSlashSession.sessionId,
-      mode: 'yolo',
-      agent: 'codex',
-    }));
-    await client.waitForType('done', (msg) => msg.sessionId === codexSlashSession.sessionId, 8000);
-    const reviewThreadId = getActiveStoredRuntimeId(readStoredSessionFile(sessionsDir, codexSlashSession.sessionId), 'codex');
-    assert(reviewThreadId, 'Codex App Server warmup should persist a native thread id');
-    client.send(buildAgentMessagePayload({
-      text: '/status',
-      sessionId: codexSlashSession.sessionId,
-      mode: 'yolo',
-      agent: 'codex',
-    }));
-    const codexStatus = await client.waitForType(
-      'system_message',
-      (msg) => msg.sessionId === codexSlashSession.sessionId && /Codex App Server 状态/.test(msg.message || ''),
-      8000,
-    );
-    assert(/累计 Token: 输入 10 · 缓存 2 · 输出 5/.test(codexStatus.message || ''), 'Codex /status should expose persisted App Server token usage');
-
-    // --- Slash list carries capabilities ---
-    const slashList = await client.sendAndWaitType(
-      { type: 'get_slash_commands', agent: 'codex' },
-      'slash_commands_list',
-      (msg) => msg.agent === 'codex' && Array.isArray(msg.commands),
-      15000,
-    );
-    assert(slashList.capabilities && slashList.capabilities.headless === false, 'slash_commands_list should report the bidirectional App Server transport');
-    assert(slashList.capabilities.protocol === 'codex-app-server', 'Codex capability protocol should identify App Server');
-    assert(slashList.capabilities.interactiveApproval === true, 'Codex App Server capabilities should expose browser approvals');
-    assert(slashList.capabilities.goalsWritable === true, 'Codex App Server capabilities should expose writable native goals');
-    assert(slashList.capabilities.reasoningEffort === true, 'Codex App Server capabilities should expose reasoning-effort controls');
-    assert(Array.isArray(slashList.capabilities.knownInteractiveEventTypes), 'capabilities should list known interactive event types');
-    for (const command of ['/effort', '/status', '/usage', '/ps', '/stop', '/fork', '/rename', '/personality', '/mcp', '/skills', '/goal']) {
-      const entry = slashList.commands.find((item) => item.cmd === command);
-      assert(entry?.availability === 'platform', `${command} should use its native Codex App Server platform handler`);
-      assert(!/TUI/.test(entry.desc || ''), `${command} should not be mislabeled as TUI-only when a Web handler exists`);
-    }
-    assert(
-      slashList.commands.find((item) => item.cmd === '/init')?.availability === 'tui-only',
-      'Codex /init should not be advertised as working when App Server has no native equivalent',
-    );
-    for (const command of ['/plugins', '/plan', '/diff']) {
-      assert(
-        slashList.commands.find((item) => item.cmd === command)?.availability === 'tui-only',
-        `${command} should be discoverable but honestly marked as TUI-only`,
-      );
-    }
-
-    const codexEffortList = await client.sendAndWaitType(
-      buildAgentMessagePayload({
-        text: '/effort',
-        sessionId: codexSlashSession.sessionId,
-        mode: 'yolo',
-        agent: 'codex',
-      }),
-      'effort_list',
-      (msg) => msg.sessionId === codexSlashSession.sessionId && msg.agent === 'codex',
-      8000,
-    );
-    assert(codexEffortList.entries.some((entry) => entry.value === 'xhigh'), 'Codex /effort should use model/list reasoning metadata');
-    client.send(buildAgentMessagePayload({
-      text: '/effort xhigh',
-      sessionId: codexSlashSession.sessionId,
-      mode: 'yolo',
-      agent: 'codex',
-    }));
-    await client.waitForType(
-      'system_message',
-      (msg) => msg.sessionId === codexSlashSession.sessionId && /Codex 推理强度已切换为：xhigh/.test(msg.message || ''),
-      8000,
-    );
-    assert(readStoredSessionFile(sessionsDir, codexSlashSession.sessionId).effort === 'xhigh', 'Codex effort should persist with the Web session');
-    client.send(buildAgentMessagePayload({
-      text: 'verify codex native effort',
-      sessionId: codexSlashSession.sessionId,
-      mode: 'yolo',
-      agent: 'codex',
-    }));
-    await client.waitForType('done', (msg) => msg.sessionId === codexSlashSession.sessionId, 8000);
-    const effortTurnLines = findProcessLogLines(logsDir, codexSlashSession.sessionId, 'codex_app_turn_start');
-    assert(effortTurnLines.some((line) => line.includes('"effort":"xhigh"')), 'Codex turns should receive the selected native effort');
-
-    client.send(buildAgentMessagePayload({
-      text: '/personality pragmatic',
-      sessionId: codexSlashSession.sessionId,
-      mode: 'yolo',
-      agent: 'codex',
-    }));
-    const personalityMessage = await client.waitForType(
-      'system_message',
-      (msg) => msg.sessionId === codexSlashSession.sessionId && /沟通风格已切换为：pragmatic/.test(msg.message || ''),
-      8000,
-    );
-    assert(personalityMessage, 'Codex /personality should use thread/settings/update');
-    assert(readStoredSessionFile(sessionsDir, codexSlashSession.sessionId).codexPersonality === 'pragmatic', 'Codex personality should persist for later App Server resumes');
-
-    client.send(buildAgentMessagePayload({
-      text: '/usage',
-      sessionId: codexSlashSession.sessionId,
-      mode: 'yolo',
-      agent: 'codex',
-    }));
-    const usageMessage = await client.waitForType(
-      'system_message',
-      (msg) => msg.sessionId === codexSlashSession.sessionId && /Codex 账户用量/.test(msg.message || ''),
-      8000,
-    );
-    assert(/累计 Token: 123456/.test(usageMessage.message || '') && /主要限额: 已用 40%/.test(usageMessage.message || ''), 'Codex /usage should use native account usage and rate-limit endpoints');
-
-    client.send(buildAgentMessagePayload({
-      text: '/ps',
-      sessionId: codexSlashSession.sessionId,
-      mode: 'yolo',
-      agent: 'codex',
-    }));
-    const backgroundTerminals = await client.waitForType(
-      'system_message',
-      (msg) => msg.sessionId === codexSlashSession.sessionId && /Codex 后台终端/.test(msg.message || ''),
-      8000,
-    );
-    assert(/npm run mock:watch/.test(backgroundTerminals.message || ''), 'Codex /ps should list native background terminals');
-
-    client.send(buildAgentMessagePayload({
-      text: '/stop',
-      sessionId: codexSlashSession.sessionId,
-      mode: 'yolo',
-      agent: 'codex',
-    }));
-    const stopTerminals = await client.waitForType(
-      'system_message',
-      (msg) => msg.sessionId === codexSlashSession.sessionId && /已停止 1 个 Codex 后台终端/.test(msg.message || ''),
-      8000,
-    );
-    assert(stopTerminals, 'Codex /stop should terminate every native background terminal');
-
-    client.send(buildAgentMessagePayload({
-      text: '/skills',
-      sessionId: codexSlashSession.sessionId,
-      mode: 'yolo',
-      agent: 'codex',
-    }));
-    const skillsMessage = await client.waitForType(
-      'system_message',
-      (msg) => msg.sessionId === codexSlashSession.sessionId && /\$mock-skill/.test(msg.message || ''),
-      8000,
-    );
-    assert(/Mock native Codex skill/.test(skillsMessage.message || ''), 'Codex /skills should use native skills/list metadata');
-
-    client.send(buildAgentMessagePayload({
-      text: '/mcp',
-      sessionId: codexSlashSession.sessionId,
-      mode: 'yolo',
-      agent: 'codex',
-    }));
-    const mcpMessage = await client.waitForType(
-      'system_message',
-      (msg) => msg.sessionId === codexSlashSession.sessionId && /mock-mcp/.test(msg.message || ''),
-      8000,
-    );
-    assert(/mock_tool/.test(mcpMessage.message || ''), 'Codex /mcp should use native MCP status and tool metadata');
-
-    client.send(buildAgentMessagePayload({
-      text: '/goal Ship native slash parity',
-      sessionId: codexSlashSession.sessionId,
-      mode: 'yolo',
-      agent: 'codex',
-    }));
-    await client.waitForType(
-      'system_message',
-      (msg) => msg.sessionId === codexSlashSession.sessionId && /目标已更新/.test(msg.message || ''),
-      8000,
-    );
-    client.send(buildAgentMessagePayload({
-      text: '/goal',
-      sessionId: codexSlashSession.sessionId,
-      mode: 'yolo',
-      agent: 'codex',
-    }));
-    const goalMessage = await client.waitForType(
-      'system_message',
-      (msg) => msg.sessionId === codexSlashSession.sessionId && /Ship native slash parity/.test(msg.message || ''),
-      8000,
-    );
-    assert(/状态：active/.test(goalMessage.message || ''), 'Codex /goal should read native goal state');
-    client.send(buildAgentMessagePayload({
-      text: '/goal clear',
-      sessionId: codexSlashSession.sessionId,
-      mode: 'yolo',
-      agent: 'codex',
-    }));
-    await client.waitForType(
-      'system_message',
-      (msg) => msg.sessionId === codexSlashSession.sessionId && /目标已清除/.test(msg.message || ''),
-      8000,
-    );
-
-    // --- Codex /review maps to inline review/start and preserves the thread ---
-    client.send(buildAgentMessagePayload({
-      text: '/review focus on authentication boundaries',
-      sessionId: codexSlashSession.sessionId,
-      mode: 'yolo',
-      agent: 'codex',
-    }));
-    const reviewDelta = await client.waitForType(
-      'text_delta',
-      (msg) => msg.sessionId === codexSlashSession.sessionId && /focus on authentication boundaries/.test(msg.text || ''),
-      8000,
-    );
-    assert(!/\/review/.test(reviewDelta.text || ''), 'Codex review instructions should not include the Web slash command wrapper');
-    await client.waitForType('done', (msg) => msg.sessionId === codexSlashSession.sessionId, 8000);
-    const reviewSpawnLines = findProcessLogLines(logsDir, codexSlashSession.sessionId, 'codex_app_turn_start');
-    const reviewSpawnLine = reviewSpawnLines[reviewSpawnLines.length - 1] || '';
-    assert(reviewSpawnLine.includes('"review":true'), 'Codex /review should invoke App Server review/start');
-    const threadAfterReview = getActiveStoredRuntimeId(readStoredSessionFile(sessionsDir, codexSlashSession.sessionId), 'codex');
-    assert(threadAfterReview === reviewThreadId, 'Inline Codex review must not replace the active conversation thread');
-
-    client.send(buildAgentMessagePayload({
-      text: 'verify codex plan collaboration mode',
-      sessionId: codexSlashSession.sessionId,
-      mode: 'plan',
-      agent: 'codex',
-    }));
-    await client.waitForType('done', (msg) => msg.sessionId === codexSlashSession.sessionId, 8000);
-    let collaborationSpawnLines = findProcessLogLines(logsDir, codexSlashSession.sessionId, 'codex_app_turn_start');
-    assert(
-      collaborationSpawnLines[collaborationSpawnLines.length - 1]?.includes('"collaborationMode":"plan"'),
-      'Codex Plan should use the native plan collaboration mode',
-    );
-
-    client.send(buildAgentMessagePayload({
-      text: 'verify codex default collaboration mode',
-      sessionId: codexSlashSession.sessionId,
-      mode: 'default',
-      agent: 'codex',
-    }));
-    await client.waitForType('done', (msg) => msg.sessionId === codexSlashSession.sessionId, 8000);
-    collaborationSpawnLines = findProcessLogLines(logsDir, codexSlashSession.sessionId, 'codex_app_turn_start');
-    assert(
-      collaborationSpawnLines[collaborationSpawnLines.length - 1]?.includes('"collaborationMode":"default"'),
-      'Codex should explicitly leave Plan by sending the native default collaboration mode',
-    );
-
-    const nativeRenameTitle = 'Codex native rename parity';
-    client.send(buildAgentMessagePayload({
-      text: `/rename ${nativeRenameTitle}`,
-      sessionId: codexSlashSession.sessionId,
-      mode: 'default',
-      agent: 'codex',
-    }));
-    const renamed = await client.waitForType(
-      'session_renamed',
-      (msg) => msg.sessionId === codexSlashSession.sessionId && msg.title === nativeRenameTitle,
-      8000,
-    );
-    assert(renamed.title === nativeRenameTitle, 'Codex /rename should update the Web session title');
-    await waitForCondition(
-      () => !!findProcessLogLine(logsDir, codexSlashSession.sessionId, 'codex_thread_renamed'),
-      { label: 'Codex native thread rename' },
-    );
-
-    const codexSlashSessionPath = path.join(sessionsDir, `${codexSlashSession.sessionId}.json`);
-    const codexSlashStoredSession = readStoredSessionFile(sessionsDir, codexSlashSession.sessionId);
-    codexSlashStoredSession.importedRolloutPath = codexFixture.rolloutPath;
-    fs.writeFileSync(codexSlashSessionPath, JSON.stringify(codexSlashStoredSession, null, 2));
-
-    const forkClientId = `fork-${Date.now()}`;
-    const forkAccepted = await client.sendAndWaitType(
-      buildAgentMessagePayload({
-        text: '/fork',
-        sessionId: codexSlashSession.sessionId,
-        mode: 'yolo',
-        agent: 'codex',
-        clientMessageId: forkClientId,
-      }),
-      'message_accepted',
-      (msg) => msg.clientMessageId === forkClientId && msg.execution === 'local',
-      5000,
-    );
-    assert(forkAccepted, 'Codex /fork should be handled locally through App Server');
-    const forkedSession = await client.waitForType(
-      'session_info',
-      (msg) => msg.agent === 'codex' && msg.sessionId !== codexSlashSession.sessionId && /分支/.test(msg.title || ''),
-      8000,
-    );
-    const forkedStoredSession = readStoredSessionFile(sessionsDir, forkedSession.sessionId);
-    const forkedThreadId = getActiveStoredRuntimeId(forkedStoredSession, 'codex');
-    assert(
-      forkedThreadId && forkedThreadId !== reviewThreadId,
-      `Codex /fork should persist a distinct native thread id (forked=${forkedThreadId || 'empty'}, original=${reviewThreadId}, mirror=${forkedStoredSession.codexThreadId || 'empty'})`,
-    );
-    const forkedRuntimeIds = listAgentRuntimeContexts(forkedStoredSession, 'codex')
-      .map((entry) => readRuntimeIdFromContextLike(entry.context))
-      .filter(Boolean);
-    assert(
-      forkedRuntimeIds.length === 1 && forkedRuntimeIds[0] === forkedThreadId,
-      'Codex /fork must not copy source thread ids into the forked Web session',
-    );
-    assert(!forkedStoredSession.importedRolloutPath, 'Codex /fork must not inherit the source rollout deletion path');
-
-    const managedCodexHome = path.join(configDir, 'codex-runtime-home');
-    const managedForkRollout = writeFakeCodexRolloutInHome(managedCodexHome, forkedThreadId);
-    const managedForkStateDb = writeFakeCodexStateDbInHome(managedCodexHome, forkedThreadId, managedForkRollout);
-    const managedForkLogsDb = writeFakeCodexLogsDbInHome(managedCodexHome, forkedThreadId);
-    client.send({ type: 'delete_session', sessionId: forkedSession.sessionId });
-    await client.waitForType(
-      'session_list',
-      (msg) => !msg.sessions.some((item) => item.id === forkedSession.sessionId),
-      8000,
-    );
-    await waitForCondition(() => !fs.existsSync(managedForkRollout), { label: 'managed Codex fork rollout deletion' });
-    await waitForCondition(
-      () => sql(managedForkStateDb, `select count(*) from threads where id=${sqlQuote(forkedThreadId)}`) === '0',
-      { label: 'managed Codex fork state row deletion' },
-    );
-    await waitForCondition(
-      () => sql(managedForkLogsDb, `select count(*) from logs where thread_id=${sqlQuote(forkedThreadId)}`) === '0',
-      { label: 'managed Codex fork log row deletion' },
-    );
-    assert(fs.existsSync(codexFixture.rolloutPath), 'Deleting a Codex fork must preserve the source imported rollout');
-
-    // --- run-meta written on spawn ---
-    const metaSession = await client.sendAndWaitType(
-      buildAgentMessagePayload({ text: 'hello run meta', mode: 'plan', agent: 'claude' }),
-      'session_info',
-      (msg) => msg.agent === 'claude' && msg.title === 'hello run meta',
-    );
-    await client.waitForType('done', (msg) => msg.sessionId === metaSession.sessionId, 8000);
-    const runMetaPath = path.join(sessionsDir, `${metaSession.sessionId}-run`, 'run-meta.json');
-    // run dir is cleaned after complete; check process log for mode instead if meta gone.
-    const spawnLine = findProcessLogLine(logsDir, metaSession.sessionId, 'process_spawn');
-    assert(spawnLine && spawnLine.includes('"mode":"plan"'), 'process_spawn should record plan mode from spawn snapshot');
-    // If run dir still exists (race), validate meta content.
-    if (fs.existsSync(runMetaPath)) {
-      const meta = JSON.parse(fs.readFileSync(runMetaPath, 'utf8'));
-      assert(meta.permissionMode === 'plan', 'run-meta should snapshot permissionMode=plan');
-    }
-  });
-}
-
 async function runRuntimeErrorRegressionCase({ port, password, logsDir }) {
   await withAuthedClient(port, password, async ({ client }) => {
     const erroredSession = await client.sendAndWaitType(
@@ -3177,11 +1354,11 @@ async function runRuntimeErrorRegressionCase({ port, password, logsDir }) {
       (msg) => msg.agent === 'codex' && msg.title === 'trigger codex silent exit',
     );
     await client.waitForType('text_delta', (msg) => /silent exit/.test(msg.text || ''), 8000);
-    const silentCodexError = await client.waitForType('error', (msg) => /Codex 任务失败（退出码 1）/.test(msg.message || ''), 8000);
-    assert(/mock turn failed without additional output/.test(silentCodexError.message || ''), 'Codex failed App Server turn should surface its structured error');
+    const silentCodexError = await client.waitForType('error', (msg) => /Codex 任务异常结束（退出码 1）/.test(msg.message || ''), 8000);
+    assert(/Codex 任务异常结束（退出码 1）/.test(silentCodexError.message || ''), 'Codex silent non-zero exit should surface a generic failure message');
     await client.waitForType('done', (msg) => msg.sessionId === silentCodexSession.sessionId, 8000);
     const silentCodexProcessCompleteLine = findProcessLogLine(logsDir, silentCodexSession.sessionId, 'process_complete');
-    assert(silentCodexProcessCompleteLine.includes('Codex mock turn failed without additional output'), 'Codex failed turn should be explicit in process_complete log');
+    assert(silentCodexProcessCompleteLine.includes('process exited with non-zero status 1 but returned no stderr'), 'Codex silent exit should be explicit in process_complete log');
 
     const silentClaudeSession = await client.sendAndWaitType(
       buildAgentMessagePayload({ text: 'trigger claude silent exit', mode: 'yolo', agent: 'claude' }),
@@ -3194,965 +1371,6 @@ async function runRuntimeErrorRegressionCase({ port, password, logsDir }) {
     await client.waitForType('done', (msg) => msg.sessionId === silentClaudeSession.sessionId, 8000);
     const silentClaudeProcessCompleteLine = findProcessLogLine(logsDir, silentClaudeSession.sessionId, 'process_complete');
     assert(silentClaudeProcessCompleteLine.includes('process exited with non-zero status 1 but returned no stderr'), 'Claude silent exit should be explicit in process_complete log');
-  });
-}
-
-async function runPiManagedRuntimeRegressionCase({ port, password, configDir, homeDir, piFixture }) {
-  await withAuthedClient(port, password, async ({ client }) => {
-    const modelConfig = await saveConfigAndWait(
-      client,
-      'save_model_config',
-      {
-        mode: 'custom',
-        activeTemplate: 'Pi Responses Regression',
-        templates: [{
-          name: 'Pi Responses Regression',
-          apiKey: 'sk-pi-regression',
-          apiBase: 'https://example.com/v1',
-          upstreamType: 'openai-responses',
-          defaultModel: 'pi-responses-model',
-        }],
-      },
-      'model_config',
-    );
-    assert(modelConfig.config.templates?.[0]?.upstreamType === 'openai-responses', 'Provider config should preserve the explicit OpenAI Responses protocol');
-    const responsesBridgeRuntime = JSON.parse(fs.readFileSync(path.join(configDir, 'bridge-runtime.json'), 'utf8'));
-    const responsesBridgeEntry = Object.values(responsesBridgeRuntime.runtimes || {})
-      .find((entry) => entry?.upstream?.name === 'Pi Responses Regression');
-    assert(responsesBridgeEntry?.upstream?.protocol === 'responses', 'Explicit OpenAI Responses providers should persist the Responses wire protocol');
-    const piConfig = await saveConfigAndWait(
-      client,
-      'save_pi_config',
-      { mode: 'unified', sharedTemplate: 'Pi Responses Regression' },
-      'pi_config',
-    );
-    assert(piConfig.config.mode === 'unified', 'Pi should save unified provider mode');
-
-    const runtimeDir = path.join(configDir, 'pi-runtime-home');
-    const models = JSON.parse(fs.readFileSync(path.join(runtimeDir, 'models.json'), 'utf8'));
-    const provider = models.providers?.webcoding;
-    assert(provider?.api === 'openai-responses', 'Pi unified runtime should use the Responses API');
-    assert(/^http:\/\/127\.0\.0\.1:\d+\/openai$/.test(provider?.baseUrl || ''), 'Pi unified runtime should route through the local bridge');
-    assert(provider?.apiKey === '$WEBCODING_PI_API_KEY', 'Pi runtime should reference the isolated bridge token env var');
-    const managedModel = provider?.models?.[0] || {};
-    assert(managedModel.id === 'pi-responses-model', 'Pi runtime should preserve the selected model id');
-    assert(!Object.prototype.hasOwnProperty.call(managedModel, 'contextWindow'), 'Pi runtime must not invent a model context window');
-    assert(!Object.prototype.hasOwnProperty.call(managedModel, 'maxTokens'), 'Pi runtime must not invent a model output limit');
-    assert(!Object.prototype.hasOwnProperty.call(managedModel, 'input'), 'Pi runtime must not claim unsupported image input');
-
-    const settings = JSON.parse(fs.readFileSync(path.join(runtimeDir, 'settings.json'), 'utf8'));
-    assert(settings.defaultProvider === 'webcoding' && settings.defaultModel === 'pi-responses-model', 'Pi managed settings should override only provider selection');
-    assert(settings.defaultThinkingLevel === 'high' && settings.theme === 'light', 'Pi managed settings should inherit user behavior preferences');
-    assert(Array.isArray(settings.packages) && settings.packages.includes('mock-pi-package'), 'Pi managed settings should inherit package configuration');
-    assert(!Object.prototype.hasOwnProperty.call(settings, 'enabledModels'), 'Pi managed settings should not retain incompatible local model cycling filters');
-    assert(!Object.prototype.hasOwnProperty.call(settings, 'sessionDir'), 'Pi managed settings should let Webcoding own session storage');
-    for (const key of ['extensions', 'skills', 'prompts', 'themes']) {
-      assert(
-        Array.isArray(settings[key]) && settings[key].some((entry) => String(entry).startsWith(path.join(homeDir, '.pi', 'agent'))),
-        `Pi managed settings should inherit global ${key}`,
-      );
-    }
-    for (const dirName of ['npm', 'git']) {
-      const mounted = path.join(runtimeDir, dirName);
-      assert(fs.realpathSync(mounted) === fs.realpathSync(path.join(piFixture.agentDir, dirName)), `Pi managed runtime should mount the user ${dirName} package store`);
-    }
-  });
-}
-
-async function runPiUnifiedBridgeRegressionCase({ port, password, configDir, sessionsDir }) {
-  const upstreamPort = await getFreePort();
-  const upstream = await startResponsesFallbackUpstream(upstreamPort);
-  try {
-    await withAuthedClient(port, password, async ({ client }) => {
-      await saveConfigAndWait(
-        client,
-        'save_model_config',
-        {
-          mode: 'custom',
-          activeTemplate: 'Pi Unified Bridge',
-          templates: [{
-            name: 'Pi Unified Bridge',
-            apiKey: 'sk-pi-unified-bridge',
-            // No /v1 suffix: this reproduces providers that reject Pi's direct endpoint with HTTP 405.
-            apiBase: `http://127.0.0.1:${upstreamPort}`,
-            upstreamType: 'openai',
-            defaultModel: 'regression-pi-model',
-            opusModel: 'regression-pi-model',
-            sonnetModel: 'regression-pi-model',
-            haikuModel: 'regression-pi-model',
-          }],
-        },
-        'model_config',
-      );
-
-      await saveConfigAndWait(
-        client,
-        'save_pi_config',
-        {
-          mode: 'unified',
-          sharedTemplate: 'Pi Unified Bridge',
-        },
-        'pi_config',
-      );
-
-      const modelsJson = JSON.parse(fs.readFileSync(path.join(configDir, 'pi-runtime-home', 'models.json'), 'utf8'));
-      const provider = modelsJson?.providers?.webcoding;
-      assert(provider, 'Pi unified runtime should materialize the managed webcoding provider');
-      assert(provider.api === 'openai-responses', 'Pi openai upstream should use openai-responses via the local bridge');
-      assert(/http:\/\/127\.0\.0\.1:\d+\/openai$/.test(provider.baseUrl || ''), 'Pi unified runtime should route through the local bridge openai base URL');
-      assert(provider.apiKey === '$WEBCODING_PI_API_KEY', 'Pi unified runtime should resolve API key from WEBCODING_PI_API_KEY');
-      assert(provider.models?.some((model) => model.id === 'regression-pi-model'), 'Pi unified runtime should expose the selected template default model');
-
-      const settingsJson = JSON.parse(fs.readFileSync(path.join(configDir, 'pi-runtime-home', 'settings.json'), 'utf8'));
-      assert(settingsJson.defaultProvider === 'webcoding', 'Pi unified runtime should default to the managed provider');
-      assert(settingsJson.defaultModel === 'regression-pi-model', 'Pi unified runtime should default to the selected template model');
-      const bridgeRuntime = JSON.parse(fs.readFileSync(path.join(configDir, 'bridge-runtime.json'), 'utf8'));
-      const bridgeEntry = Object.values(bridgeRuntime.runtimes || {})
-        .find((entry) => entry?.upstream?.name === 'Pi Unified Bridge');
-      assert(bridgeEntry?.upstream?.protocol === 'chat-completions', 'Default OpenAI providers should persist the Chat Completions wire protocol');
-
-      const probeSession = await client.sendAndWaitType(
-        buildAgentMessagePayload({ text: 'verify pi unified bridge', mode: 'yolo', agent: 'pi' }),
-        'session_info',
-        (msg) => msg.agent === 'pi' && msg.title === 'verify pi unified bridge',
-      );
-      await client.waitForType(
-        'text_delta',
-        (msg) => msg.sessionId === probeSession.sessionId && /provider probe/.test(msg.text || ''),
-        8000,
-      );
-      await client.waitForType('done', (msg) => msg.sessionId === probeSession.sessionId, 8000);
-      const probeText = getLastStoredAssistantText(sessionsDir, probeSession.sessionId);
-      assert(/provider probe: pong/.test(probeText || ''), 'Pi managed runtime should reach the configured provider through the local bridge');
-      assert(upstream.counters.responses === 0, 'Default OpenAI providers should not probe Responses before Chat Completions');
-      assert(upstream.counters.chatCompletions === 1, 'Default OpenAI providers should use Chat Completions directly');
-
-      await saveConfigAndWait(
-        client,
-        'save_model_config',
-        {
-          mode: 'custom',
-          activeTemplate: 'Pi Unified Anthropic',
-          templates: [{
-            name: 'Pi Unified Anthropic',
-            apiKey: 'sk-pi-unified-anthropic',
-            apiBase: 'https://pi-unified-anthropic.example.test',
-            upstreamType: 'anthropic',
-            defaultModel: 'claude-sonnet-4-6',
-            opusModel: 'claude-opus-4-6',
-            sonnetModel: 'claude-sonnet-4-6',
-            haikuModel: 'claude-haiku-4-5-20251001',
-          }],
-        },
-        'model_config',
-      );
-
-      await saveConfigAndWait(
-        client,
-        'save_pi_config',
-        {
-          mode: 'unified',
-          sharedTemplate: 'Pi Unified Anthropic',
-        },
-        'pi_config',
-      );
-
-      const anthropicModelsJson = JSON.parse(fs.readFileSync(path.join(configDir, 'pi-runtime-home', 'models.json'), 'utf8'));
-      const anthropicProvider = anthropicModelsJson?.providers?.webcoding;
-      assert(anthropicProvider?.api === 'anthropic-messages', 'Pi anthropic upstream should use anthropic-messages via the local bridge');
-      assert(/http:\/\/127\.0\.0\.1:\d+\/anthropic$/.test(anthropicProvider?.baseUrl || ''), 'Pi anthropic unified runtime should route through the local bridge anthropic base URL');
-    });
-  } finally {
-    await upstream.close();
-  }
-}
-
-async function runPiNativeImportAndForkRegressionCase({ port, password, sessionsDir, piFixture }) {
-  await withAuthedClient(port, password, async ({ client }) => {
-    const listed = await client.sendAndWaitType(
-      { type: 'list_pi_sessions' },
-      'pi_sessions',
-      (msg) => msg.groups?.some((group) => group.sessions?.some((item) => item.sessionId === piFixture.sessionId)),
-      8000,
-    );
-    const listedItem = listed.groups.flatMap((group) => group.sessions || [])
-      .find((item) => item.sessionId === piFixture.sessionId);
-    assert(listedItem && listedItem.title === 'Pi import fixture', 'Pi native listing should expose session name and id');
-
-    const imported = await client.sendAndWaitType(
-      { type: 'import_pi_session', sessionId: piFixture.sessionId, sessionPath: piFixture.filePath },
-      'session_info',
-      (msg) => msg.agent === 'pi' && msg.imported === true,
-      8000,
-    );
-    const importedText = (imported.messages || []).map((message) => message.content || '').join('\n');
-    assert(importedText.includes('Pi import prompt') && importedText.includes('active Pi branch'), 'Pi import should restore the active branch');
-    assert(!importedText.includes('discarded Pi branch') && !importedText.includes('discarded answer'), 'Pi import should exclude abandoned branches');
-    const importedAssistant = imported.messages.find((message) => message.role === 'assistant' && /Pi import answer/.test(message.content || ''));
-    assert(importedAssistant?.segments?.some((segment) => segment.thinking === true && /reasoning/.test(segment.text || '')), 'Pi import should preserve thinking segments');
-    assert(importedAssistant?.toolCalls?.[0]?.result === 'fixture tool result', 'Pi import should attach tool results to their calls');
-    const importedBash = imported.messages.find((message) => message.toolCalls?.some((tool) => tool.name === 'bash'));
-    const importedBashTool = importedBash?.toolCalls?.find((tool) => tool.name === 'bash');
-    assert(importedBashTool?.input?.command === 'printf fixture-bash && exit 7', 'Pi import should preserve native bashExecution commands');
-    assert(/fixture-bash/.test(importedBashTool?.result || '') && /输出已截断/.test(importedBashTool?.result || ''), 'Pi import should preserve bashExecution output and truncation details');
-    assert(importedBashTool?.isError === true && importedBashTool?.meta?.exitCode === 7, 'Pi import should preserve bashExecution failure state');
-    assert(imported.totalUsage?.inputTokens === 8 && imported.totalUsage?.cachedInputTokens === 3 && imported.totalUsage?.outputTokens === 11, 'Pi import should aggregate active-branch usage only');
-    assert(Math.abs(Number(imported.totalCost || 0) - 0.03) < 1e-9, 'Pi import should aggregate active-branch cost only');
-
-    let stored = readStoredSessionFile(sessionsDir, imported.sessionId);
-    assert(stored.piSessionId === piFixture.sessionId && stored.claudeSessionId === null, 'Pi import should persist its native id without reusing Claude metadata');
-    assert(getActiveStoredRuntimeId(stored, 'pi') === piFixture.sessionId, 'Pi import should bind the native id to the active Pi runtime context');
-    const importedStorageDir = path.join(sessionsDir, '_pi-sessions', imported.sessionId);
-    assert(fs.readdirSync(importedStorageDir).some((name) => name.endsWith('.jsonl')), 'Pi import should copy native JSONL into Webcoding-owned storage');
-
-    client.send(buildAgentMessagePayload({
-      text: 'continue imported Pi context',
-      sessionId: imported.sessionId,
-      mode: 'yolo',
-      agent: 'pi',
-    }));
-    await client.waitForType('done', (msg) => msg.sessionId === imported.sessionId, 8000);
-    stored = readStoredSessionFile(sessionsDir, imported.sessionId);
-    assert(getActiveStoredRuntimeId(stored, 'pi') === piFixture.sessionId, 'Continuing an imported Pi session should retain its native id');
-
-    const forkOptions = await client.sendAndWaitType(
-      buildAgentMessagePayload({
-        text: '/fork',
-        sessionId: imported.sessionId,
-        mode: 'yolo',
-        agent: 'pi',
-        clientMessageId: 'pi-native-fork',
-      }),
-      'pi_fork_options',
-      (msg) => msg.sessionId === imported.sessionId,
-      8000,
-    );
-    const selectedForkOption = forkOptions.options?.find((option) => option.entryId === 'active-user');
-    assert(selectedForkOption?.text === 'active Pi branch', 'Pi /fork should expose native user-message branch points');
-    client.send({
-      type: 'fork_pi_session',
-      sessionId: imported.sessionId,
-      entryId: selectedForkOption.entryId,
-    });
-    client.send({ type: 'delete_session', sessionId: imported.sessionId });
-    const blockedDelete = await client.waitForType(
-      'error',
-      (msg) => msg.sessionId === imported.sessionId && /正在创建分支/.test(msg.message || ''),
-      8000,
-    );
-    assert(blockedDelete, 'Deleting a Pi session must be blocked while its fork selection is in progress');
-    const forked = await client.waitForType(
-      'session_info',
-      (msg) => msg.agent === 'pi' && msg.sessionId !== imported.sessionId && /分支/.test(msg.title || ''),
-      8000,
-    );
-    assert(forked.forked === true && forked.draftText === 'active Pi branch', 'Pi /fork should return the selected prompt as an editable Web draft');
-    const forkedHistoryText = (forked.messages || []).map((message) => message.content || '').join('\n');
-    assert(forkedHistoryText.includes('Pi import prompt') && !forkedHistoryText.includes('active Pi branch'), 'Pi /fork should show history only up to the selected branch point');
-    assert(forked.totalUsage?.inputTokens === 5 && Math.abs(Number(forked.totalCost || 0) - 0.01) < 1e-9, 'Pi /fork should recalculate usage and cost for the selected history path');
-    const sourceAfterFork = readStoredSessionFile(sessionsDir, imported.sessionId);
-    const forkedStored = readStoredSessionFile(sessionsDir, forked.sessionId);
-    const sourceRuntimeId = getActiveStoredRuntimeId(sourceAfterFork, 'pi');
-    const forkedRuntimeId = getActiveStoredRuntimeId(forkedStored, 'pi');
-    assert(sourceRuntimeId === piFixture.sessionId, 'Pi /fork should restore the original RPC session after cloning');
-    assert(forkedRuntimeId && forkedRuntimeId !== sourceRuntimeId, 'Pi /fork should persist a distinct native session id');
-    assert(forkedStored.piSessionId === forkedRuntimeId && forkedStored.claudeSessionId === null, 'Pi fork should use dedicated Pi metadata');
-    const forkStorageDir = path.join(sessionsDir, '_pi-sessions', forked.sessionId);
-    assert(fs.readdirSync(forkStorageDir).some((name) => name.endsWith('.jsonl')), 'Pi /fork should copy the cloned native JSONL into the forked Web session');
-    assert(!fs.existsSync(path.join(importedStorageDir, `${forkedRuntimeId}.jsonl`)), 'Pi /fork should remove its temporary JSONL from the source Web session');
-
-    client.send(buildAgentMessagePayload({
-      text: 'continue forked Pi context',
-      sessionId: forked.sessionId,
-      mode: 'yolo',
-      agent: 'pi',
-    }));
-    await client.waitForType('done', (msg) => msg.sessionId === forked.sessionId, 8000);
-    assert(getActiveStoredRuntimeId(readStoredSessionFile(sessionsDir, forked.sessionId), 'pi') === forkedRuntimeId, 'Forked Pi session should resume its own native id');
-  });
-}
-
-async function runPiAgentRegressionCase({ port, password, sessionsDir, logsDir }) {
-  await withAuthedClient(port, password, async ({ client }) => {
-    const session = await client.sendAndWaitType(
-      buildAgentMessagePayload({ text: 'hello from pi adapter', mode: 'yolo', agent: 'pi' }),
-      'session_info',
-      (msg) => msg.agent === 'pi' && /hello from pi adapter/.test(msg.title || ''),
-    );
-    assert(session.agent === 'pi', 'New session should be tagged as pi agent');
-
-    const delta = await client.waitForType(
-      'text_delta',
-      (msg) => msg.sessionId === session.sessionId && /Pi mock handled/.test(msg.text || ''),
-      8000,
-    );
-    assert(/Pi mock handled/.test(delta.text || ''), 'Pi mock should stream text_delta events');
-    await client.waitForType('done', (msg) => msg.sessionId === session.sessionId, 8000);
-    const firstText = getLastStoredAssistantText(sessionsDir, session.sessionId);
-    assert(/turn 1/.test(firstText || ''), 'First Pi turn should persist mock turn counter');
-
-    const processSpawnLine = findProcessLogLine(logsDir, session.sessionId, 'process_spawn');
-    assert(processSpawnLine && processSpawnLine.includes('"agent":"pi"'), 'Pi spawn should be logged with agent=pi');
-    assert(processSpawnLine.includes('--mode') && processSpawnLine.includes('rpc'), 'Pi spawn should use persistent --mode rpc');
-    assert(processSpawnLine.includes('"transport":"rpc"'), 'Pi spawn log should identify RPC transport');
-
-    const modelList = await client.sendAndWaitType(
-      buildAgentMessagePayload({ text: '/model', sessionId: session.sessionId, mode: 'yolo', agent: 'pi' }),
-      'model_list',
-      (msg) => msg.agent === 'pi' && msg.source === 'pi-rpc',
-      8000,
-    );
-    assert(modelList.entries.some((entry) => entry.value === 'mock/mock-pi-fast'), 'Pi RPC should discover real model metadata');
-
-    const slashList = await client.sendAndWaitType(
-      { type: 'get_slash_commands', agent: 'pi' },
-      'slash_commands_list',
-      (msg) => msg.agent === 'pi' && msg.commands?.some((command) => command.cmd === '/rpc-demo'),
-      8000,
-    );
-    assert(slashList.capabilities?.protocol === 'pi-rpc', 'Pi capabilities should advertise the RPC protocol');
-    assert(slashList.capabilities?.askUser === true, 'Pi RPC capabilities should advertise respondable interaction');
-    assert(slashList.capabilities?.nativeStreamingQueue === true, 'Pi RPC capabilities should advertise its native streaming queue');
-    assert(slashList.capabilities?.thinkingLevel === true, 'Pi RPC capabilities should advertise native thinking-level controls');
-    assert(slashList.commands.find((entry) => entry.cmd === '/thinking')?.availability === 'platform', 'Pi /thinking should be handled through native RPC');
-    assert(
-      slashList.capabilities?.streamingBehaviors?.includes('steer')
-        && slashList.capabilities?.streamingBehaviors?.includes('followUp'),
-      'Pi RPC capabilities should advertise steer and followUp modes',
-    );
-
-    const thinkingList = await client.sendAndWaitType(
-      buildAgentMessagePayload({ text: '/thinking', sessionId: session.sessionId, mode: 'yolo', agent: 'pi' }),
-      'effort_list',
-      (msg) => msg.sessionId === session.sessionId && msg.agent === 'pi' && msg.command === 'thinking',
-      8000,
-    );
-    assert(thinkingList.current === 'medium', 'Pi /thinking should read the active RPC thinking level');
-    assert(thinkingList.entries.some((entry) => entry.value === 'xhigh'), 'Pi /thinking should expose every current native thinking level');
-    client.send(buildAgentMessagePayload({
-      text: '/thinking high',
-      sessionId: session.sessionId,
-      mode: 'yolo',
-      agent: 'pi',
-    }));
-    await client.waitForType(
-      'system_message',
-      (msg) => msg.sessionId === session.sessionId && /Pi 思考级别已切换为：high/.test(msg.message || ''),
-      8000,
-    );
-    assert(readStoredSessionFile(sessionsDir, session.sessionId).thinking === 'high', 'Pi thinking level should persist with the Web session');
-    const thinkingModelList = await client.sendAndWaitType(
-      buildAgentMessagePayload({ text: '/model', sessionId: session.sessionId, mode: 'yolo', agent: 'pi' }),
-      'model_list',
-      (msg) => msg.sessionId === session.sessionId && msg.agent === 'pi' && msg.thinkingLevel === 'high',
-      8000,
-    );
-    assert(thinkingModelList.thinkingLevel === 'high', 'Pi set_thinking_level should update the live RPC runtime without restarting it');
-
-    // Multi-turn resume via --session-id
-    client.send(buildAgentMessagePayload({
-      text: 'second turn on same pi session',
-      mode: 'yolo',
-      agent: 'pi',
-      sessionId: session.sessionId,
-    }));
-    await client.waitForType(
-      'text_delta',
-      (msg) => msg.sessionId === session.sessionId && /Pi mock handled/.test(msg.text || ''),
-      8000,
-    );
-    await client.waitForType('done', (msg) => msg.sessionId === session.sessionId, 8000);
-    const secondText = getLastStoredAssistantText(sessionsDir, session.sessionId);
-    assert(/turn 2/.test(secondText || ''), 'Pi second turn should resume the same mock session state');
-
-    client.send(buildAgentMessagePayload({
-      text: 'trigger pi rpc passive ui',
-      mode: 'yolo',
-      agent: 'pi',
-      sessionId: session.sessionId,
-    }));
-    const passiveTitle = await client.waitForType(
-      'pi_extension_ui',
-      (msg) => msg.sessionId === session.sessionId && msg.method === 'setTitle',
-      8000,
-    );
-    const passiveStatus = await client.waitForType(
-      'pi_extension_ui',
-      (msg) => msg.sessionId === session.sessionId && msg.method === 'setStatus',
-      8000,
-    );
-    const passiveWidget = await client.waitForType(
-      'pi_extension_ui',
-      (msg) => msg.sessionId === session.sessionId && msg.method === 'setWidget',
-      8000,
-    );
-    const passiveEditor = await client.waitForType(
-      'pi_extension_ui',
-      (msg) => msg.sessionId === session.sessionId && msg.method === 'set_editor_text',
-      8000,
-    );
-    assert(passiveTitle.title === 'Pi Mock Workspace', 'Pi setTitle should reach the browser');
-    assert(passiveStatus.key === 'build' && passiveStatus.text === 'Build ready', 'Pi setStatus should reach the browser');
-    assert(passiveWidget.key === 'checks' && passiveWidget.lines?.length === 2, 'Pi setWidget should preserve widget lines');
-    assert(passiveEditor.text === 'follow up from Pi extension', 'Pi set_editor_text should prefill the browser composer');
-    await client.waitForType('done', (msg) => msg.sessionId === session.sessionId, 8000);
-
-    client.send({ type: 'load_session', sessionId: session.sessionId });
-    await client.waitForType('session_info', (msg) => msg.sessionId === session.sessionId, 8000);
-    await client.waitForType(
-      'pi_extension_ui',
-      (msg) => msg.sessionId === session.sessionId && msg.method === 'setStatus' && msg.text === 'Build ready',
-      8000,
-    );
-    await client.waitForType(
-      'pi_extension_ui',
-      (msg) => msg.sessionId === session.sessionId && msg.method === 'setWidget' && msg.lines?.includes('Tests: passed'),
-      8000,
-    );
-
-    // Native streaming queue: follow-up is accepted first, but steering runs first.
-    client.send(buildAgentMessagePayload({
-      text: 'trigger pi rpc queue',
-      mode: 'yolo',
-      agent: 'pi',
-      sessionId: session.sessionId,
-    }));
-    await client.waitForType(
-      'text_delta',
-      (msg) => msg.sessionId === session.sessionId && /queue is waiting/.test(msg.text || ''),
-      8000,
-    );
-    const followUpPayload = buildAgentMessagePayload({
-      text: 'native follow-up message',
-      mode: 'yolo',
-      agent: 'pi',
-      sessionId: session.sessionId,
-      clientMessageId: 'pi-native-follow-up',
-    });
-    followUpPayload.streamingBehavior = 'followUp';
-    client.send(followUpPayload);
-    const followUpAck = await client.waitForType(
-      'message_accepted',
-      (msg) => msg.clientMessageId === 'pi-native-follow-up',
-      8000,
-    );
-    assert(followUpAck.execution === 'pi-queue' && followUpAck.streamingBehavior === 'followUp', 'Pi follow-up should ACK only after native queue acceptance');
-
-    const steerPayload = buildAgentMessagePayload({
-      text: 'native steering message',
-      mode: 'yolo',
-      agent: 'pi',
-      sessionId: session.sessionId,
-      clientMessageId: 'pi-native-steer',
-    });
-    steerPayload.streamingBehavior = 'steer';
-    client.send(steerPayload);
-    client.send(steerPayload); // same in-flight id must merge into one Pi request
-    const steerAck = await client.waitForType(
-      'message_accepted',
-      (msg) => msg.clientMessageId === 'pi-native-steer',
-      8000,
-    );
-    assert(steerAck.execution === 'pi-queue' && steerAck.streamingBehavior === 'steer', 'Pi steering should preserve its native queue mode in the ACK');
-    const queuedState = await client.waitForType(
-      'pi_queue_update',
-      (msg) => msg.sessionId === session.sessionId && msg.items?.length === 2,
-      8000,
-    );
-    assert(queuedState.steeringCount === 1 && queuedState.followUpCount === 1, 'Pi queue state should expose one item in each native queue');
-
-    const steerStart = await client.waitForType(
-      'pi_queued_turn_start',
-      (msg) => msg.sessionId === session.sessionId && msg.clientMessageId === 'pi-native-steer',
-      8000,
-    );
-    assert(steerStart.streamingBehavior === 'steer', 'Pi should start the steering message before an earlier follow-up');
-    const followUpStart = await client.waitForType(
-      'pi_queued_turn_start',
-      (msg) => msg.sessionId === session.sessionId && msg.clientMessageId === 'pi-native-follow-up',
-      8000,
-    );
-    assert(followUpStart.streamingBehavior === 'followUp', 'Pi should start the follow-up after steering is drained');
-    await client.waitForType('done', (msg) => msg.sessionId === session.sessionId, 8000);
-
-    const queuedHistory = readStoredSessionFile(sessionsDir, session.sessionId).messages;
-    const queueRootIndex = queuedHistory.findIndex((message) => message.role === 'user' && message.content === 'trigger pi rpc queue');
-    const queueSlice = queuedHistory.slice(queueRootIndex).map((message) => `${message.role}:${message.content || ''}`);
-    assert(queueRootIndex >= 0, 'Pi queue root prompt should be persisted');
-    assert(queueSlice[1]?.startsWith('assistant:Pi RPC queue is waiting...Pi RPC initial queued turn complete.'), 'Pi should persist the current assistant portion before queued user input');
-    assert(queueSlice[2] === 'user:native steering message', 'Pi history should persist the steering user message when it actually starts');
-    assert(queueSlice[3] === 'assistant:Pi RPC steer handled: native steering message', 'Pi history should keep the steering response adjacent to its user message');
-    assert(queueSlice[4] === 'user:native follow-up message', 'Pi history should persist follow-up after steering');
-    assert(queueSlice[5] === 'assistant:Pi RPC followUp handled: native follow-up message', 'Pi history should keep the follow-up response in order');
-    assert(
-      queuedHistory.filter((message) => message.role === 'user' && message.content === 'native steering message').length === 1,
-      'Duplicate in-flight clientMessageId must enqueue and persist only one steering message',
-    );
-
-    client.send(buildAgentMessagePayload({
-      text: 'trigger pi rpc select',
-      mode: 'yolo',
-      agent: 'pi',
-      sessionId: session.sessionId,
-    }));
-    const selectRequest = await client.waitForType(
-      'interactive_request',
-      (msg) => msg.sessionId === session.sessionId && msg.requestId === 'mock-pi-select',
-      8000,
-    );
-    assert(selectRequest.respondable === true, 'Pi RPC extension UI should be respondable from the Web client');
-    assert(selectRequest.options?.includes('生产环境'), 'Pi RPC select options should reach the browser');
-    client.send({
-      type: 'interactive_response',
-      sessionId: session.sessionId,
-      requestId: selectRequest.requestId,
-      value: '生产环境',
-    });
-    await client.waitForType(
-      'interactive_response_result',
-      (msg) => msg.sessionId === session.sessionId && msg.requestId === selectRequest.requestId && msg.success === true,
-      8000,
-    );
-    await client.waitForType(
-      'text_delta',
-      (msg) => msg.sessionId === session.sessionId && /Pi RPC interaction/.test(msg.text || ''),
-      8000,
-    );
-    await client.waitForType('done', (msg) => msg.sessionId === session.sessionId, 8000);
-    const interactionText = getLastStoredAssistantText(sessionsDir, session.sessionId);
-    assert(/interaction result: 生产环境/.test(interactionText), 'Pi RPC should persist the selected interaction value');
-
-    client.send(buildAgentMessagePayload({
-      text: 'trigger pi rpc slow',
-      mode: 'yolo',
-      agent: 'pi',
-      sessionId: session.sessionId,
-    }));
-    await client.waitForType(
-      'text_delta',
-      (msg) => msg.sessionId === session.sessionId && /still running/.test(msg.text || ''),
-      8000,
-    );
-    const discardedPayload = buildAgentMessagePayload({
-      text: 'discard this native follow-up',
-      mode: 'yolo',
-      agent: 'pi',
-      sessionId: session.sessionId,
-      clientMessageId: 'pi-native-discard',
-    });
-    discardedPayload.streamingBehavior = 'followUp';
-    client.send(discardedPayload);
-    await client.waitForType(
-      'message_accepted',
-      (msg) => msg.clientMessageId === 'pi-native-discard' && msg.execution === 'pi-queue',
-      8000,
-    );
-    client.send({ type: 'abort' });
-    const aborted = await client.waitForType(
-      'done',
-      (msg) => msg.sessionId === session.sessionId && msg.interrupted === true,
-      8000,
-    );
-    assert(aborted.interrupted === true, 'Pi RPC abort should stop the turn without killing the persistent session');
-    const abortedHistory = readStoredSessionFile(sessionsDir, session.sessionId).messages;
-    assert(!abortedHistory.some((message) => message.role === 'user' && message.content === 'discard this native follow-up'), 'Pi abort should discard queued user messages before they enter history');
-
-    // Plan mode maps to read-only tools (assert full stored text — deltas are chunked)
-    const planSession = await client.sendAndWaitType(
-      buildAgentMessagePayload({ text: 'plan mode check', mode: 'plan', agent: 'pi' }),
-      'session_info',
-      (msg) => msg.agent === 'pi' && msg.title === 'plan mode check',
-    );
-    await client.waitForType(
-      'text_delta',
-      (msg) => msg.sessionId === planSession.sessionId && /Pi mock handled/.test(msg.text || ''),
-      8000,
-    );
-    await client.waitForType('done', (msg) => msg.sessionId === planSession.sessionId, 8000);
-    const planText = getLastStoredAssistantText(sessionsDir, planSession.sessionId);
-    assert(/tools=read,grep,find,ls/.test(planText || ''), 'Plan mode should map to read-only Pi tools');
-    const planSpawnLine = findProcessLogLine(logsDir, planSession.sessionId, 'process_spawn');
-    assert(planSpawnLine.includes('--tools') && planSpawnLine.includes('read,grep,find,ls'), 'Plan spawn should pass --tools read,grep,find,ls');
-
-    // Auth error mapping
-    const authSession = await client.sendAndWaitType(
-      buildAgentMessagePayload({ text: 'trigger pi auth error', mode: 'yolo', agent: 'pi' }),
-      'session_info',
-      (msg) => msg.agent === 'pi' && msg.title === 'trigger pi auth error',
-    );
-    const authError = await client.waitForType('error', (msg) => /Pi 鉴权失败/.test(msg.message || ''), 8000);
-    assert(/Pi 鉴权失败/.test(authError.message || ''), 'Pi auth stderr should map to friendly auth error');
-    await client.waitForType('done', (msg) => msg.sessionId === authSession.sessionId, 8000);
-
-    // Structured JSON failure (exit 0 + stopReason=error) must surface as error, not silent success
-    const jsonErrSession = await client.sendAndWaitType(
-      buildAgentMessagePayload({ text: 'trigger pi json error', mode: 'yolo', agent: 'pi' }),
-      'session_info',
-      (msg) => msg.agent === 'pi' && msg.title === 'trigger pi json error',
-    );
-    const jsonError = await client.waitForType(
-      'error',
-      (msg) => msg.sessionId === jsonErrSession.sessionId && /stopReason=error|Pi mock structured failure|Pi 请求失败/.test(msg.message || ''),
-      8000,
-    );
-    assert(jsonError, 'Pi JSON stopReason=error should emit error event even with exit code 0');
-    await client.waitForType('done', (msg) => msg.sessionId === jsonErrSession.sessionId, 8000);
-
-    // An externally terminated RPC process must report its real signal instead
-    // of inventing exit code 1, which otherwise makes an intentional SIGTERM
-    // look like a protocol or model failure.
-    const terminatedSession = await client.sendAndWaitType(
-      buildAgentMessagePayload({ text: 'trigger pi rpc slow', mode: 'yolo', agent: 'pi' }),
-      'session_info',
-      (msg) => msg.agent === 'pi' && msg.title === 'trigger pi rpc slow',
-    );
-    await client.waitForType(
-      'text_delta',
-      (msg) => msg.sessionId === terminatedSession.sessionId && /still running/.test(msg.text || ''),
-      8000,
-    );
-    await waitForCondition(
-      () => !!findProcessLogLine(logsDir, terminatedSession.sessionId, 'process_spawn'),
-      { timeoutMs: 2000, intervalMs: 40, label: 'Pi RPC external termination spawn log' },
-    );
-    const terminatedSpawn = JSON.parse(findProcessLogLine(logsDir, terminatedSession.sessionId, 'process_spawn'));
-    process.kill(terminatedSpawn.pid, 'SIGTERM');
-    const terminatedError = await client.waitForType(
-      'error',
-      (msg) => msg.sessionId === terminatedSession.sessionId && /Pi 任务被外部终止（信号 SIGTERM）/.test(msg.message || ''),
-      8000,
-    );
-    assert(!/退出码 1/.test(terminatedError.message || ''), 'Pi SIGTERM must not be mislabeled as exit code 1');
-    await client.waitForType('done', (msg) => msg.sessionId === terminatedSession.sessionId, 8000);
-    const terminatedComplete = JSON.parse(findProcessLogLine(logsDir, terminatedSession.sessionId, 'process_complete'));
-    assert(terminatedComplete.exitCode === null && terminatedComplete.signal === 'SIGTERM', 'Pi SIGTERM should preserve the real process outcome in logs');
-
-    // Session dir should exist under sessions/_pi-sessions
-    const piRoot = path.join(sessionsDir, '_pi-sessions');
-    assert(fs.existsSync(piRoot), 'Pi session storage root should be created under sessions/_pi-sessions');
-  });
-}
-
-async function runPiRpcReconnectRegressionCase({ port, password }) {
-  let originalConnection = null;
-  let resumedConnection = null;
-  let sessionId = null;
-  let completed = false;
-  try {
-    originalConnection = await connectAuthedClient(port, password);
-    const session = await originalConnection.client.sendAndWaitType(
-      buildAgentMessagePayload({ text: 'trigger pi rpc select', mode: 'yolo', agent: 'pi' }),
-      'session_info',
-      (msg) => msg.agent === 'pi' && msg.title === 'trigger pi rpc select',
-    );
-    sessionId = session.sessionId;
-    const initialRequest = await originalConnection.client.waitForType(
-      'interactive_request',
-      (msg) => msg.sessionId === sessionId && msg.requestId === 'mock-pi-select',
-      8000,
-    );
-    assert(initialRequest.respondable === true, 'Pi RPC interaction should initially be respondable');
-
-    await closeWs(originalConnection.ws);
-    resumedConnection = await connectAuthedClient(port, password);
-    resumedConnection.client.send({ type: 'load_session', sessionId });
-    await resumedConnection.client.waitForType(
-      'session_info',
-      (msg) => msg.sessionId === sessionId && msg.isRunning === true,
-      5000,
-    );
-    await resumedConnection.client.waitForType(
-      'resume_generating',
-      (msg) => msg.sessionId === sessionId,
-      5000,
-    );
-    const replayedRequest = await resumedConnection.client.waitForType(
-      'interactive_request',
-      (msg) => msg.sessionId === sessionId && msg.requestId === initialRequest.requestId,
-      5000,
-    );
-    assert(replayedRequest.options?.includes('生产环境'), 'Pi RPC should replay pending interaction details after reconnect');
-
-    resumedConnection.client.send({
-      type: 'interactive_response',
-      sessionId,
-      requestId: replayedRequest.requestId,
-      value: '测试环境',
-    });
-    await resumedConnection.client.waitForType(
-      'interactive_response_result',
-      (msg) => msg.sessionId === sessionId && msg.requestId === replayedRequest.requestId && msg.success === true,
-      5000,
-    );
-    await resumedConnection.client.waitForType(
-      'text_delta',
-      (msg) => msg.sessionId === sessionId && /Pi RPC interaction/.test(msg.text || ''),
-      8000,
-    );
-    await resumedConnection.client.waitForType('done', (msg) => msg.sessionId === sessionId, 8000);
-
-    resumedConnection.client.send(buildAgentMessagePayload({
-      text: 'trigger pi rpc queue reconnect',
-      mode: 'yolo',
-      agent: 'pi',
-      sessionId,
-    }));
-    await resumedConnection.client.waitForType(
-      'text_delta',
-      (msg) => msg.sessionId === sessionId && /queue is waiting/.test(msg.text || ''),
-      8000,
-    );
-    const reconnectQueuePayload = buildAgentMessagePayload({
-      text: 'restore this native queue item',
-      mode: 'yolo',
-      agent: 'pi',
-      sessionId,
-      clientMessageId: 'pi-native-reconnect',
-    });
-    reconnectQueuePayload.streamingBehavior = 'followUp';
-    resumedConnection.client.send(reconnectQueuePayload);
-    await resumedConnection.client.waitForType(
-      'message_accepted',
-      (msg) => msg.clientMessageId === 'pi-native-reconnect' && msg.execution === 'pi-queue',
-      8000,
-    );
-    await resumedConnection.client.waitForType(
-      'pi_queue_update',
-      (msg) => msg.sessionId === sessionId && msg.items?.some((item) => item.clientMessageId === 'pi-native-reconnect'),
-      8000,
-    );
-
-    await closeWs(resumedConnection.ws);
-    resumedConnection = await connectAuthedClient(port, password);
-    resumedConnection.client.send({ type: 'load_session', sessionId });
-    await resumedConnection.client.waitForType(
-      'session_info',
-      (msg) => msg.sessionId === sessionId && msg.isRunning === true,
-      5000,
-    );
-    await resumedConnection.client.waitForType('resume_generating', (msg) => msg.sessionId === sessionId, 5000);
-    const restoredQueue = await resumedConnection.client.waitForType(
-      'pi_queue_update',
-      (msg) => msg.sessionId === sessionId && msg.items?.some((item) => item.clientMessageId === 'pi-native-reconnect'),
-      5000,
-    );
-    assert(restoredQueue.followUpCount === 1, 'Pi native queue should be replayed after WebSocket reconnect');
-    resumedConnection.client.send({ type: 'abort' });
-    await resumedConnection.client.waitForType(
-      'done',
-      (msg) => msg.sessionId === sessionId && msg.interrupted === true,
-      8000,
-    );
-    completed = true;
-  } finally {
-    if (!completed && resumedConnection?.ws?.readyState === WebSocket.OPEN && sessionId) {
-      resumedConnection.client.send({ type: 'abort' });
-      await sleep(100);
-    }
-    if (originalConnection) await closeWs(originalConnection.ws);
-    if (resumedConnection) await closeWs(resumedConnection.ws);
-  }
-}
-
-async function runClaudeCodexInteractionReconnectRegressionCase({ port, password }) {
-  async function exercise({ agent, prompt, protocol, value, completionPattern }) {
-    let originalConnection = null;
-    let resumedConnection = null;
-    let sessionId = null;
-    let completed = false;
-    try {
-      originalConnection = await connectAuthedClient(port, password);
-      const session = await originalConnection.client.sendAndWaitType(
-        buildAgentMessagePayload({ text: prompt, mode: 'default', agent }),
-        'session_info',
-        (msg) => msg.agent === agent && msg.title === prompt,
-      );
-      sessionId = session.sessionId;
-      const initialRequest = await originalConnection.client.waitForType(
-        'interactive_request',
-        (msg) => msg.sessionId === sessionId && msg.protocol === protocol && msg.respondable === true,
-        8000,
-      );
-
-      await closeWs(originalConnection.ws);
-      resumedConnection = await connectAuthedClient(port, password);
-      resumedConnection.client.send({ type: 'load_session', sessionId });
-      await resumedConnection.client.waitForType(
-        'session_info',
-        (msg) => msg.sessionId === sessionId && msg.isRunning === true,
-        5000,
-      );
-      await resumedConnection.client.waitForType('resume_generating', (msg) => msg.sessionId === sessionId, 5000);
-      const replayedRequest = await resumedConnection.client.waitForType(
-        'interactive_request',
-        (msg) => msg.sessionId === sessionId && msg.requestId === initialRequest.requestId,
-        5000,
-      );
-      assert(replayedRequest.protocol === protocol, `${agent} should replay its pending native interaction after reconnect`);
-
-      resumedConnection.client.send({
-        type: 'interactive_response',
-        sessionId,
-        requestId: replayedRequest.requestId,
-        value,
-      });
-      await resumedConnection.client.waitForType(
-        'interactive_response_result',
-        (msg) => msg.sessionId === sessionId && msg.requestId === replayedRequest.requestId && msg.success === true,
-        5000,
-      );
-      await resumedConnection.client.waitForType(
-        'text_delta',
-        (msg) => msg.sessionId === sessionId && completionPattern.test(msg.text || ''),
-        8000,
-      );
-      await resumedConnection.client.waitForType('done', (msg) => msg.sessionId === sessionId, 8000);
-      completed = true;
-    } finally {
-      if (!completed && resumedConnection?.ws?.readyState === WebSocket.OPEN && sessionId) {
-        resumedConnection.client.send({ type: 'abort' });
-        await sleep(100);
-      }
-      if (originalConnection) await closeWs(originalConnection.ws);
-      if (resumedConnection) await closeWs(resumedConnection.ws);
-    }
-  }
-
-  await exercise({
-    agent: 'claude',
-    prompt: 'trigger claude interactive permission',
-    protocol: 'claude-stream-json',
-    value: 'allow-once',
-    completionPattern: /Claude mock permission response:/,
-  });
-  await exercise({
-    agent: 'codex',
-    prompt: 'trigger codex interactive approval',
-    protocol: 'codex-app-server',
-    value: 'accept',
-    completionPattern: /approval decision: accept/,
-  });
-}
-
-async function runPiHeadlessFallbackRegressionCase({ tempRoot, password }) {
-  const fallbackRoot = path.join(tempRoot, 'pi-headless-fallback');
-  const configDir = path.join(fallbackRoot, 'config');
-  const sessionsDir = path.join(fallbackRoot, 'sessions');
-  const logsDir = path.join(fallbackRoot, 'logs');
-  const homeDir = path.join(fallbackRoot, 'home');
-  for (const dir of [configDir, sessionsDir, logsDir, homeDir]) mkdirp(dir);
-  const port = await getFreePort();
-  const serverEnv = {
-    PORT: String(port),
-    HOST: '127.0.0.1',
-    CC_WEB_PASSWORD: password,
-    CC_WEB_CONFIG_DIR: configDir,
-    CC_WEB_SESSIONS_DIR: sessionsDir,
-    CC_WEB_LOGS_DIR: logsDir,
-    CC_WEB_PI_TRANSPORT: 'headless',
-    HOME: homeDir,
-    CLAUDE_PATH: MOCK_CLAUDE,
-    CODEX_PATH: MOCK_CODEX,
-    PI_PATH: MOCK_PI,
-  };
-
-  await withServer(serverEnv, async () => {
-    await withAuthedClient(port, password, async ({ client }) => {
-      const session = await client.sendAndWaitType(
-        buildAgentMessagePayload({ text: 'pi headless fallback', mode: 'yolo', agent: 'pi' }),
-        'session_info',
-        (msg) => msg.agent === 'pi' && msg.title === 'pi headless fallback',
-      );
-      await client.waitForType(
-        'text_delta',
-        (msg) => msg.sessionId === session.sessionId && /Pi mock handled/.test(msg.text || ''),
-        8000,
-      );
-      await client.waitForType('done', (msg) => msg.sessionId === session.sessionId, 8000);
-      assert(/turn 1/.test(getLastStoredAssistantText(sessionsDir, session.sessionId) || ''), 'Pi headless fallback should persist the assistant response');
-
-      const spawnLine = findProcessLogLine(logsDir, session.sessionId, 'process_spawn');
-      assert(spawnLine.includes('--mode json') && spawnLine.includes('-p'), 'Pi headless fallback should spawn the legacy JSON print mode');
-      assert(!spawnLine.includes('"transport":"rpc"'), 'Pi headless fallback must not use the RPC transport');
-
-      const modelList = await client.sendAndWaitType(
-        buildAgentMessagePayload({ text: '/model', sessionId: session.sessionId, mode: 'yolo', agent: 'pi' }),
-        'model_list',
-        (msg) => msg.agent === 'pi',
-        5000,
-      );
-      assert(modelList.source === 'pi-local-config', 'Pi headless model menu should read its local settings/models configuration');
-    });
-  });
-}
-
-async function runPiRpcCapacityRegressionCase({ tempRoot, password }) {
-  const caseRoot = path.join(tempRoot, 'pi-rpc-capacity');
-  const configDir = path.join(caseRoot, 'config');
-  const sessionsDir = path.join(caseRoot, 'sessions');
-  const logsDir = path.join(caseRoot, 'logs');
-  const homeDir = path.join(caseRoot, 'home');
-  for (const dir of [configDir, sessionsDir, logsDir, homeDir]) mkdirp(dir);
-  const port = await getFreePort();
-
-  await withServer({
-    PORT: String(port),
-    HOST: '127.0.0.1',
-    CC_WEB_PASSWORD: password,
-    CC_WEB_CONFIG_DIR: configDir,
-    CC_WEB_SESSIONS_DIR: sessionsDir,
-    CC_WEB_LOGS_DIR: logsDir,
-    CC_WEB_PI_TRANSPORT: 'rpc',
-    CC_WEB_PI_RPC_MAX_RUNTIMES: '1',
-    HOME: homeDir,
-    CLAUDE_PATH: MOCK_CLAUDE,
-    CODEX_PATH: MOCK_CODEX,
-    PI_PATH: MOCK_PI,
-  }, async () => {
-    const first = await connectAuthedClient(port, password);
-    const second = await connectAuthedClient(port, password);
-    let firstSessionId = null;
-    try {
-      const firstSession = await first.client.sendAndWaitType(
-        buildAgentMessagePayload({ text: 'trigger pi rpc slow', mode: 'yolo', agent: 'pi' }),
-        'session_info',
-        (msg) => msg.agent === 'pi' && msg.title === 'trigger pi rpc slow',
-      );
-      firstSessionId = firstSession.sessionId;
-      await first.client.waitForType(
-        'text_delta',
-        (msg) => msg.sessionId === firstSessionId && /still running/.test(msg.text || ''),
-        8000,
-      );
-
-      const blockedSession = await second.client.sendAndWaitType(
-        buildAgentMessagePayload({ text: 'second pi runtime', mode: 'yolo', agent: 'pi' }),
-        'session_info',
-        (msg) => msg.agent === 'pi' && msg.title === 'second pi runtime',
-      );
-      const capacityError = await second.client.waitForType(
-        'error',
-        (msg) => msg.sessionId === blockedSession.sessionId && /达到上限/.test(msg.message || ''),
-        8000,
-      );
-      assert(/1/.test(capacityError.message || ''), 'Pi RPC capacity error should report the configured limit');
-      await second.client.waitForType('done', (msg) => msg.sessionId === blockedSession.sessionId, 8000);
-
-      first.client.send({ type: 'abort' });
-      await first.client.waitForType(
-        'done',
-        (msg) => msg.sessionId === firstSessionId && msg.interrupted === true,
-        8000,
-      );
-      firstSessionId = null;
-    } finally {
-      if (firstSessionId && first.ws.readyState === WebSocket.OPEN) {
-        first.client.send({ type: 'abort' });
-        await sleep(100);
-      }
-      await closeWs(first.ws);
-      await closeWs(second.ws);
-    }
   });
 }
 
@@ -4341,7 +1559,7 @@ async function runReconnectResumeRegressionCase({ port, password }) {
   }
 }
 
-async function runServerRestartRecoveryRegressionCase({ port, password, sessionsDir, serverHandle, serverEnv }) {
+async function runServerRestartRecoveryRegressionCase({ port, password, logsDir, serverHandle, serverEnv }) {
   let initialConnection = null;
   let restartedHandle = null;
   let recoveredConnection = null;
@@ -4353,8 +1571,6 @@ async function runServerRestartRecoveryRegressionCase({ port, password, sessions
       (msg) => msg.agent === 'codex' && msg.title === 'trigger codex slow stream restart',
     );
     await initialConnection.client.waitForType('text_delta', (msg) => /slow-start:restart/.test(msg.text || ''), 5000);
-    const nativeThreadId = getActiveStoredRuntimeId(readStoredSessionFile(sessionsDir, restartSession.sessionId), 'codex');
-    assert(nativeThreadId, 'Codex App Server should persist its native thread before restart');
 
     await stopServer(serverHandle);
     await waitForCondition(
@@ -4371,28 +1587,28 @@ async function runServerRestartRecoveryRegressionCase({ port, password, sessions
     const recoveredList = await recoveredConnection.client.sendAndWaitType(
       { type: 'list_sessions' },
       'session_list',
-      (msg) => msg.sessions.some((session) => session.id === restartSession.sessionId),
+      (msg) => msg.sessions.some((session) => session.id === restartSession.sessionId && session.isRunning),
       5000,
     );
-    assert(recoveredList.sessions.some((session) => session.id === restartSession.sessionId && !session.isRunning), 'Restarted server must not leave an interrupted App Server turn stuck as running');
+    assert(recoveredList.sessions.some((session) => session.id === restartSession.sessionId && session.isRunning), 'Recovered server should mark interrupted session as running');
 
     recoveredConnection.client.send({ type: 'load_session', sessionId: restartSession.sessionId });
     const loadedRestartSession = await recoveredConnection.client.waitForType(
       'session_info',
-      (msg) => msg.sessionId === restartSession.sessionId && msg.isRunning === false,
+      (msg) => msg.sessionId === restartSession.sessionId && msg.isRunning === true,
       5000,
     );
-    assert(loadedRestartSession.isRunning === false, 'Interrupted App Server turn should reopen as idle after server restart');
-    recoveredConnection.client.send(buildAgentMessagePayload({
-      text: 'continue after codex app server restart',
-      sessionId: restartSession.sessionId,
-      mode: 'yolo',
-      agent: 'codex',
-    }));
-    await recoveredConnection.client.waitForType('text_delta', (msg) => /continue after codex app server restart/.test(msg.text || ''), 8000);
+    assert(loadedRestartSession.isRunning === true, 'Recovered session should still be attachable as running');
+    const resumedRestartStream = await recoveredConnection.client.waitForType(
+      'resume_generating',
+      (msg) => msg.sessionId === restartSession.sessionId && /slow-start:restart/.test(msg.text || ''),
+      5000,
+    );
+    assert(/slow-start:restart/.test(resumedRestartStream.text || ''), 'Recovered server should replay streamed text snapshot');
+    const recoveryLine = findProcessLogLine(logsDir, restartSession.sessionId, 'recovery_alive');
+    assert(recoveryLine, 'Recovered server should log recovery_alive for the resumed process');
+    await recoveredConnection.client.waitForType('text_delta', (msg) => /slow-mid:restart|slow-end:restart/.test(msg.text || ''), 6000);
     await recoveredConnection.client.waitForType('done', (msg) => msg.sessionId === restartSession.sessionId, 10000);
-    const resumedThreadId = getActiveStoredRuntimeId(readStoredSessionFile(sessionsDir, restartSession.sessionId), 'codex');
-    assert(resumedThreadId === nativeThreadId, 'Codex should resume the persisted native thread after a Webcoding server restart');
   } finally {
     if (initialConnection) await closeWs(initialConnection.ws);
     if (recoveredConnection) await closeWs(recoveredConnection.ws);
@@ -4434,6 +1650,53 @@ async function runNotificationFailureRegressionCase({ port, password, logsDir })
   });
 }
 
+async function runNotifyFeishuValidationRegressionCase({ port, password, logsDir }) {
+  await withAuthedClient(port, password, async ({ client }) => {
+    client.send({
+      type: 'save_notify_config',
+      config: {
+        provider: 'feishu',
+        pushplus: { token: '' },
+        telegram: { botToken: '', chatId: '' },
+        serverchan: { sendKey: '' },
+        feishu: { webhook: 'http://invalid-feishu.example.test/hook/demo' },
+        qqbot: { qmsgKey: '' },
+      },
+    });
+    const errorMsg = await client.waitForType('error', (msg) => /飞书 Webhook 必须使用 HTTPS/.test(msg.message || ''), 5000);
+    assert(/飞书 Webhook 必须使用 HTTPS/.test(errorMsg.message || ''), 'Invalid Feishu webhook should be rejected before save');
+    const processLog = readProcessLog(logsDir);
+    assert(!processLog.includes('"event":"notify_config_saved","provider":"feishu"'), 'Rejected Feishu config should not emit notify_config_saved log');
+  });
+}
+
+async function runSessionDeleteAttachmentCleanupRegressionCase({ port, password, sessionsDir }) {
+  await withAuthedClient(port, password, async ({ client, token }) => {
+    const attachment = await uploadAttachment(port, token, {
+      filename: 'delete-session-attachment.png',
+      mime: 'image/png',
+      data: Buffer.from('89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c6360000000020001e221bc330000000049454e44ae426082', 'hex'),
+    });
+    const metaPath = path.join(sessionsDir, '_attachments', `${attachment.id}.json`);
+    const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+    const dataPath = meta.path;
+
+    const session = await client.sendAndWaitType(
+      buildAgentMessagePayload({ text: 'delete attachment cleanup', attachments: [attachment], mode: 'yolo', agent: 'codex' }),
+      'session_info',
+      (msg) => msg.agent === 'codex' && msg.title === 'delete attachment cleanup',
+    );
+    await client.waitForType('done', (msg) => msg.sessionId === session.sessionId, 8000);
+    assert(fs.existsSync(metaPath), 'Attachment meta should exist before session deletion');
+    assert(fs.existsSync(dataPath), 'Attachment data should exist before session deletion');
+
+    client.send({ type: 'delete_session', sessionId: session.sessionId });
+    await client.waitForType('session_list', (msg) => !msg.sessions.some((item) => item.id === session.sessionId), 5000);
+    await waitForCondition(() => !fs.existsSync(metaPath), { label: 'session delete attachment meta cleanup' });
+    await waitForCondition(() => !fs.existsSync(dataPath), { label: 'session delete attachment data cleanup' });
+  });
+}
+
 async function runAuthLockRegressionCase({ port, password }) {
   const ip = '203.0.113.25';
   const wsOptions = { headers: { 'x-forwarded-for': ip } };
@@ -4468,90 +1731,31 @@ async function runAuthLockRegressionCase({ port, password }) {
   }
 }
 
-async function runDynamicProviderModelDiscoveryRegressionCase({ port, password, tempRoot, configDir, logsDir, sessionsDir }) {
-  const appSource = fs.readFileSync(path.join(REPO_DIR, 'public', 'app.js'), 'utf8');
-  assert(!/unified-template-(?:opus|sonnet|haiku)/.test(appSource), 'Provider settings UI should only expose one default model field');
-  assert(/id="unified-template-fetch-models"/.test(appSource), 'Provider default model field should expose a fetch-model-list button');
-  assert(/id="unified-template-context-window"/.test(appSource), 'Provider settings should expose a context-window field');
-  assert(/type:\s*['"]fetch_provider_models['"]/.test(appSource), 'Provider settings should request model discovery through the backend');
-  assert(/option value="openai"[^>]*>OpenAI \/ Chat Completions<\/option>/.test(appSource), 'New provider settings should default to OpenAI Chat Completions');
-  assert(/option value="openai-responses"[^>]*>OpenAI \/ Responses<\/option>/.test(appSource), 'Provider settings should retain an explicit OpenAI Responses option');
-  assert(/option value="anthropic"[^>]*>Anthropic \/ Messages<\/option>/.test(appSource), 'Provider settings should expose Anthropic Messages');
-  assert(!/sonnet\[1m\]|opus\[1m\]/.test(appSource), 'Frontend model menus must not contain fixed Claude aliases');
-  const showModelPickerSource = appSource.slice(appSource.indexOf('function showModelPicker'), appSource.indexOf('function showModePicker'));
-  assert(/text:\s*['"]\/model['"]/.test(showModelPickerSource), 'The switch-model action should reuse the same /model backend path');
-
+async function runFetchModelsApiBaseCompatibilityRegressionCase({ port, password, tempRoot }) {
   const upstreamPort = await getFreePort();
-  const upstreamOptions = {};
-  const upstream = await startResponsesFallbackUpstream(upstreamPort, upstreamOptions);
+  const upstream = await startResponsesFallbackUpstream(upstreamPort);
   try {
-    await withAuthedClient(port, password, async ({ client }) => {
+    await withAuthedClient(port, password, async ({ client, messages }) => {
       const variants = [
-        {
-          label: 'openai-without-v1',
-          apiBase: `http://127.0.0.1:${upstreamPort}`,
-          apiKey: 'sk-regression-without-v1',
-          upstreamType: 'openai',
-          selectedModel: 'provider-openai-selected',
-          responseField: 'data',
-        },
-        {
-          label: 'neutral-with-v1',
-          apiBase: `http://127.0.0.1:${upstreamPort}/v1`,
-          apiKey: 'sk-regression-with-v1',
-          upstreamType: 'anthropic',
-          selectedModel: 'provider-anthropic-selected',
-          responseField: 'models',
-        },
+        { label: 'without-v1', apiBase: `http://127.0.0.1:${upstreamPort}` },
+        { label: 'with-v1', apiBase: `http://127.0.0.1:${upstreamPort}/v1` },
       ];
-      let transitionSessions = null;
 
-      for (const [variantIndex, variant] of variants.entries()) {
-        const providerModels = [
+      for (const variant of variants) {
+        const fetchResult = await client.sendAndWaitType(
           {
-            id: 'regression-api-model',
-            display_name: 'Provider Default',
-            description: 'Regression provider default.',
-            visibility: 'list',
-            supported_in_api: true,
+            type: 'fetch_models',
+            apiBase: variant.apiBase,
+            apiKey: 'sk-regression',
+            upstreamType: 'openai',
+            templateName: `Regression ${variant.label}`,
           },
-          {
-            id: variant.selectedModel,
-            display_name: variant.selectedModel,
-            description: 'Regression session selection.',
-            visibility: 'list',
-            supported_in_api: true,
-            context_window: 262144,
-          },
-          { id: variant.selectedModel, display_name: 'Duplicate should be removed' },
-        ];
-        upstreamOptions.modelsStatus = 200;
-        upstreamOptions.modelsResponse = { [variant.responseField]: providerModels };
-
-        const draftRequestId = `provider-settings-draft-${variantIndex}`;
-        const beforeDraftFetch = upstream.counters.models;
-        const draftModels = await client.sendAndWaitType(
-          {
-            type: 'fetch_provider_models',
-            requestId: draftRequestId,
-            provider: {
-              name: `Regression ${variant.label}`,
-              originalName: '',
-              apiKey: variant.apiKey,
-              apiBase: variant.apiBase,
-              upstreamType: variant.upstreamType,
-            },
-          },
-          'provider_model_list',
-          (msg) => msg.requestId === draftRequestId,
-          8000,
+          'fetch_models_result',
         );
-        assert(draftModels.success === true, 'Unsaved provider settings should fetch a model list');
-        assert(upstream.counters.models === beforeDraftFetch + 1, 'Settings model fetch should make one fresh provider request');
-        assert(draftModels.entries?.some((entry) => entry.value === variant.selectedModel), 'Settings model fetch should return provider model IDs');
-        assert(draftModels.entries?.find((entry) => entry.value === variant.selectedModel)?.contextWindow === 262144, 'Settings model fetch should preserve provider context metadata');
+        assert(fetchResult.success === true, `fetch_models ${variant.label} should succeed: ${fetchResult.message || 'unknown error'}`);
+        assert(Array.isArray(fetchResult.models) && fetchResult.models.includes('regression-api-model'), `fetch_models ${variant.label} should return regression-api-model`);
 
-        const modelConfig = await saveConfigAndWait(
+        await saveConfigAndWait(
           client,
           'save_model_config',
           {
@@ -4559,12 +1763,10 @@ async function runDynamicProviderModelDiscoveryRegressionCase({ port, password, 
             activeTemplate: `Regression ${variant.label}`,
             templates: [{
               name: `Regression ${variant.label}`,
-              apiKey: variant.apiKey,
+              apiKey: 'sk-regression',
               apiBase: variant.apiBase,
-              upstreamType: variant.upstreamType,
-              defaultModel: 'regression-api-model[1M]',
-              contextWindow: 200000,
-              // Legacy fields must remain harmless and must not be saved back.
+              upstreamType: 'openai',
+              defaultModel: 'regression-api-model',
               opusModel: 'claude-opus-4-6',
               sonnetModel: 'claude-sonnet-4-6',
               haikuModel: 'claude-haiku-4-5',
@@ -4572,312 +1774,41 @@ async function runDynamicProviderModelDiscoveryRegressionCase({ port, password, 
           },
           'model_config',
         );
-        const savedTemplate = modelConfig.config.templates?.[0] || {};
-        assert(savedTemplate.defaultModel === 'regression-api-model', 'Provider default model should be saved');
-        assert(savedTemplate.contextWindow === 200000, 'Provider context window should be saved');
-        assert(savedTemplate.upstreamType === variant.upstreamType, 'Saving a provider should preserve its explicit wire protocol');
-        const claudeRuntimeSettings = JSON.parse(fs.readFileSync(path.join(configDir, 'claude-runtime-settings.json'), 'utf8'));
-        assert(claudeRuntimeSettings.env?.CLAUDE_CODE_MAX_CONTEXT_TOKENS === '200000', 'Claude managed runtime should receive the provider context window');
-        assert(claudeRuntimeSettings.env?.ANTHROPIC_MODEL === 'regression-api-model[1m]', 'Claude managed runtime should enable 1M context on the custom default model');
-        assert(String(savedTemplate.apiKey || '').includes('****'), 'Saved provider API key should remain masked in the browser');
-        for (const legacyField of ['opusModel', 'sonnetModel', 'haikuModel']) {
-          assert(!Object.prototype.hasOwnProperty.call(savedTemplate, legacyField), `Provider config should ignore legacy ${legacyField}`);
-        }
-
-        const savedRequestId = `provider-settings-saved-${variantIndex}`;
-        const beforeSavedFetch = upstream.counters.models;
-        const savedModels = await client.sendAndWaitType(
-          {
-            type: 'fetch_provider_models',
-            requestId: savedRequestId,
-            provider: {
-              name: savedTemplate.name,
-              originalName: savedTemplate.name,
-              apiKey: savedTemplate.apiKey,
-              apiBase: savedTemplate.apiBase,
-              upstreamType: savedTemplate.upstreamType,
-            },
-          },
-          'provider_model_list',
-          (msg) => msg.requestId === savedRequestId,
-          8000,
-        );
-        assert(savedModels.success === true, 'Saved provider settings should fetch models with the stored API key');
-        assert(upstream.counters.models === beforeSavedFetch + 1, 'Masked-key settings fetch should make one fresh provider request');
-        assert(savedModels.entries?.some((entry) => entry.value === variant.selectedModel), 'Masked-key settings fetch should return provider models');
-        assert(savedModels.entries?.find((entry) => entry.value === variant.selectedModel)?.contextWindow === 262144, 'Masked-key settings fetch should preserve context metadata');
 
         await saveConfigAndWait(
           client,
           'save_codex_config',
           {
             mode: 'unified',
-            sharedTemplate: `Regression ${variant.label}`,
             enableSearch: false,
           },
           'codex_config',
         );
-        const codexRuntimeConfig = fs.readFileSync(path.join(configDir, 'codex-runtime-home', 'config.toml'), 'utf8');
-        assert(codexRuntimeConfig.includes('model_context_window = 200000'), 'Codex managed runtime should receive the provider context window');
-        await saveConfigAndWait(
-          client,
-          'save_pi_config',
-          { mode: 'unified', sharedTemplate: `Regression ${variant.label}` },
-          'pi_config',
+
+        const cwd = path.join(tempRoot, `codex-model-fetch-${variant.label}`);
+        mkdirp(cwd);
+        const session = await client.sendAndWaitType(
+          { type: 'new_session', agent: 'codex', cwd, mode: 'plan' },
+          'session_info',
+          (msg) => msg.agent === 'codex' && msg.cwd === cwd,
         );
-        const piProviderConfig = JSON.parse(fs.readFileSync(path.join(configDir, 'pi-runtime-home', 'models.json'), 'utf8'));
-        assert(piProviderConfig.providers?.webcoding?.models?.every((model) => model.contextWindow === 200000), 'Pi managed runtime should receive the provider context window');
-
-        const requestsBeforeSessions = upstream.counters.models;
-        const sessions = {};
-        for (const agent of ['claude', 'codex', 'pi']) {
-          const cwd = path.join(tempRoot, `${agent}-provider-model-${variant.label}`);
-          mkdirp(cwd);
-          sessions[agent] = await client.sendAndWaitType(
-            { type: 'new_session', agent, cwd, mode: 'yolo' },
-            'session_info',
-            (msg) => msg.agent === agent && msg.cwd === cwd,
-          );
-          assert(sessions[agent].model === null, `${agent} new session should keep provider default as a non-overridden session model`);
-          assert(sessions[agent].activeRuntime?.defaultModel === 'regression-api-model', `${agent} new session should resolve the configured provider default`);
-        }
-        if (variantIndex === 0) transitionSessions = sessions;
-        assert(upstream.counters.models === requestsBeforeSessions, 'Saving settings and creating sessions must not request the model API');
-
-        if (variantIndex === 0) {
-          for (const agent of ['claude', 'codex', 'pi']) {
-            client.send(buildAgentMessagePayload({
-              text: `use ${agent} provider default`,
-              sessionId: sessions[agent].sessionId,
-              mode: 'yolo',
-              agent,
-            }));
-            await client.waitForType('done', (msg) => msg.sessionId === sessions[agent].sessionId, 8000);
-          }
-          assert(upstream.counters.models === requestsBeforeSessions, 'Running a new session with its default model must not request the model list API');
-          const claudeDefaultSpawn = findProcessLogLines(logsDir, sessions.claude.sessionId, 'process_spawn').at(-1) || '';
-          const codexDefaultTurn = findProcessLogLines(logsDir, sessions.codex.sessionId, 'codex_app_turn_start').at(-1) || '';
-          const piDefaultSpawn = findProcessLogLines(logsDir, sessions.pi.sessionId, 'process_spawn').at(-1) || '';
-          const codexDefaultArgs = codexDefaultTurn ? (JSON.parse(codexDefaultTurn).args || '') : '';
-          assert(claudeDefaultSpawn.includes('--model regression-api-model[1m]'), 'Claude new session should launch the provider default model with 1M context enabled');
-          assert(codexDefaultArgs.includes('-c model="regression-api-model"'), 'Codex new session should launch with the provider default model');
-          assert(piDefaultSpawn.includes('--model regression-api-model'), 'Pi new session should launch with the provider default model');
-          assert(!codexDefaultArgs.includes('[1m]') && !piDefaultSpawn.includes('[1m]'), 'Claude 1M suffix must not leak into Codex or Pi');
-        }
-
-        for (const agent of ['claude', 'codex', 'pi']) {
-          const beforeRequest = upstream.counters.models;
-          const modelList = await client.sendAndWaitType(
-            buildAgentMessagePayload({ text: '/model', sessionId: sessions[agent].sessionId, mode: 'yolo', agent }),
-            'model_list',
-            (msg) => msg.sessionId === sessions[agent].sessionId && msg.agent === agent,
-            8000,
-          );
-          assert(modelList.success === true, `${agent} /model ${variant.label} should return a successful provider list`);
-          assert(modelList.source === `provider-api:${variant.upstreamType}`, `${agent} should report the current provider API source`);
-          assert(modelList.sourceKind === 'provider', `${agent} custom /model should identify the provider source kind`);
-          assert(modelList.sourceLabel === `AI 提供商「Regression ${variant.label}」`, `${agent} custom /model should identify the selected provider`);
-          assert(upstream.counters.models === beforeRequest + 1, `${agent} /model should make one fresh provider models request`);
-          const ids = (modelList.entries || []).map((entry) => entry.value);
-          assert(ids.includes(variant.selectedModel), `${agent} /model should include the provider model`);
-          assert(ids.filter((id) => id === variant.selectedModel).length === 1, `${agent} /model should deduplicate model IDs`);
-          const request = upstream.requests.filter((item) => item.path === '/v1/models').at(-1);
-          assert(request && !request.path.includes('/v1/v1/'), 'Provider model URL must not duplicate the version segment');
-          if (variant.upstreamType === 'anthropic') {
-            assert(request.headers['x-api-key'] === variant.apiKey, 'Anthropic model request should use x-api-key authentication');
-            assert(request.headers['anthropic-version'] === '2023-06-01', 'Anthropic model request should send anthropic-version');
-          } else {
-            assert(request.headers.authorization === `Bearer ${variant.apiKey}`, 'OpenAI-compatible model request should use Bearer authentication');
-          }
-        }
-
-        if (variantIndex === 0) {
-          for (const agent of ['claude', 'codex', 'pi']) {
-            const changed = await client.sendAndWaitType(
-              buildAgentMessagePayload({ text: `/model ${variant.selectedModel}`, sessionId: sessions[agent].sessionId, mode: 'yolo', agent }),
-              'model_changed',
-              (msg) => msg.sessionId === sessions[agent].sessionId && msg.model === variant.selectedModel,
-            );
-            assert(changed.model === variant.selectedModel, `${agent} should update only the current session model`);
-          }
-          const configAfterSelection = await client.sendAndWaitType({ type: 'get_model_config' }, 'model_config');
-          const templateAfterSelection = configAfterSelection.config.templates?.[0] || {};
-          assert(templateAfterSelection.defaultModel === 'regression-api-model', 'Session model selection must not overwrite the provider default');
-          assert(!Object.prototype.hasOwnProperty.call(templateAfterSelection, 'models'), 'Provider API results must not be persisted as fixed configuration');
-
-          for (const agent of ['claude', 'codex', 'pi']) {
-            client.send(buildAgentMessagePayload({
-              text: `use ${agent} selected provider model`,
-              sessionId: sessions[agent].sessionId,
-              mode: 'yolo',
-              agent,
-            }));
-            await client.waitForType('done', (msg) => msg.sessionId === sessions[agent].sessionId, 8000);
-          }
-          const claudeSelectedSpawn = findProcessLogLines(logsDir, sessions.claude.sessionId, 'process_spawn').at(-1) || '';
-          const codexSelectedTurn = findProcessLogLines(logsDir, sessions.codex.sessionId, 'codex_app_turn_start').at(-1) || '';
-          const piSelectedSpawn = findProcessLogLines(logsDir, sessions.pi.sessionId, 'process_spawn').at(-1) || '';
-          const codexSelectedArgs = codexSelectedTurn ? (JSON.parse(codexSelectedTurn).args || '') : '';
-          assert(claudeSelectedSpawn.includes(`--model ${variant.selectedModel}[1m]`), 'Claude CLI startup args should enable 1M context on the selected custom model');
-          assert(codexSelectedArgs.includes(`-c model="${variant.selectedModel}"`), 'Codex CLI startup args should use the selected session model');
-          assert(piSelectedSpawn.includes(`--model ${variant.selectedModel}`), 'Pi CLI startup args should use the selected session model');
-          assert(!codexSelectedArgs.includes('[1m]') && !piSelectedSpawn.includes('[1m]'), 'Claude selected-model suffix must remain Claude-only');
-          const piManagedModels = JSON.parse(fs.readFileSync(path.join(configDir, 'pi-runtime-home', 'models.json'), 'utf8'));
-          const managedPiIds = (piManagedModels.providers?.webcoding?.models || []).map((model) => model.id);
-          assert(managedPiIds.includes('regression-api-model') && managedPiIds.includes(variant.selectedModel), 'Pi managed runtime should register both provider default and current session model');
-          const piManagedSettings = JSON.parse(fs.readFileSync(path.join(configDir, 'pi-runtime-home', 'settings.json'), 'utf8'));
-          assert(piManagedSettings.defaultModel === 'regression-api-model', 'Pi session selection must not rewrite the provider default model');
-
-          upstreamOptions.modelsStatus = 503;
-          upstreamOptions.modelsError = { error: { message: `models unavailable for ${variant.apiKey}` } };
-          const beforeFailure = upstream.counters.models;
-          const failedList = await client.sendAndWaitType(
-            buildAgentMessagePayload({ text: '/model', sessionId: sessions.claude.sessionId, mode: 'yolo', agent: 'claude' }),
-            'model_list',
-            (msg) => msg.sessionId === sessions.claude.sessionId && msg.agent === 'claude' && msg.success === false,
-            8000,
-          );
-          assert(upstream.counters.models === beforeFailure + 1, 'Retrying /model should make a fresh request after failure');
-          assert(/获取当前服务商模型失败/.test(failedList.error || ''), 'Provider API failure should return a clear error');
-          assert(!(failedList.error || '').includes(variant.apiKey), 'Provider API failure must not expose the API key to the browser');
-          assert(failedList.entries.some((entry) => entry.value === variant.selectedModel), 'Provider API failure should retain the current session model');
-          assert(failedList.entries.some((entry) => entry.value === 'default'), 'Provider API failure should retain the default option');
-          assert(readStoredSessionFile(sessionsDir, sessions.claude.sessionId).model === variant.selectedModel, 'Provider API failure must not damage the current session model');
-          upstreamOptions.modelsStatus = 200;
-          delete upstreamOptions.modelsError;
-        }
-      }
-
-      const latestModelConfig = await client.sendAndWaitType({ type: 'get_model_config' }, 'model_config');
-      await saveConfigAndWait(
-        client,
-        'save_model_config',
-        { ...latestModelConfig.config, mode: 'local', activeTemplate: '' },
-        'model_config',
-      );
-      await saveConfigAndWait(
-        client,
-        'save_codex_config',
-        { mode: 'local', sharedTemplate: '', enableSearch: false },
-        'codex_config',
-      );
-      await saveConfigAndWait(
-        client,
-        'save_pi_config',
-        { mode: 'local', sharedTemplate: '' },
-        'pi_config',
-      );
-      assert(transitionSessions, 'Provider/local transition sessions should be available');
-      const expectedLocalModels = {
-        claude: 'claude-local-default',
-        codex: 'codex-profile-model',
-        pi: 'local-provider/local-model',
-      };
-      const requestsBeforeLocalMenus = upstream.counters.models;
-      for (const agent of ['claude', 'codex', 'pi']) {
-        const localList = await client.sendAndWaitType(
-          buildAgentMessagePayload({
-            text: '/model',
-            sessionId: transitionSessions[agent].sessionId,
-            mode: 'yolo',
-            agent,
-          }),
+        const modelList = await client.sendAndWaitType(
+          buildAgentMessagePayload({ text: '/model', command: true, sessionId: session.sessionId, mode: 'plan', agent: 'codex' }),
           'model_list',
-          (msg) => msg.sessionId === transitionSessions[agent].sessionId && msg.agent === agent,
-          8000,
+          (msg) => msg.agent === 'codex'
+            && Array.isArray(msg.entries)
+            && msg.entries.some((entry) => entry.value === 'regression-api-model'),
         );
-        assert(localList.sourceKind === 'local', `${agent} local /model should identify the local source kind after switching configurations`);
-        assert(localList.sourceLabel === `${agent === 'claude' ? 'Claude' : agent === 'codex' ? 'Codex' : 'Pi'} 本地配置`, `${agent} local /model should identify the local configuration`);
-        assert(localList.entries?.some((entry) => entry.value === expectedLocalModels[agent]), `${agent} local /model should return real local models after switching from a provider`);
+        assert(modelList.entries.some((entry) => entry.value === 'regression-api-model'), `Codex /model ${variant.label} should use upstream model list`);
       }
-      assert(upstream.counters.models === requestsBeforeLocalMenus, 'Local /model menus must not call the custom provider model API');
     });
 
     const modelRequests = upstream.requests.filter((req) => req.path === '/v1/models');
-    assert(modelRequests.length >= 11, `Dynamic model discovery should query /v1/models for every explicit settings or menu request, got ${modelRequests.length}`);
-    assert(!upstream.requests.some((req) => req.path.includes('/v1/v1/')), 'Dynamic model discovery must not duplicate /v1 in upstream paths');
+    assert(modelRequests.length >= 4, `Version compatibility regression should hit /v1/models at least 4 times, got ${modelRequests.length}`);
+    assert(!upstream.requests.some((req) => req.path.includes('/v1/v1/')), 'No fetch_models or Codex model request should duplicate /v1 in upstream path');
   } finally {
     await upstream.close();
   }
-}
-
-async function runDeploymentScriptsRegressionCase() {
-  const installSh = fs.readFileSync(path.join(REPO_DIR, 'install.sh'), 'utf8');
-  const installPs1Path = path.join(REPO_DIR, 'install.ps1');
-  const installPs1Bytes = fs.readFileSync(installPs1Path);
-  const installPs1 = installPs1Bytes.toString('utf8');
-  const startBat = fs.readFileSync(path.join(REPO_DIR, 'start.bat'), 'utf8');
-  const windowsServicePath = path.join(REPO_DIR, 'deploy', 'windows', 'service.ps1');
-  const windowsServiceBytes = fs.readFileSync(windowsServicePath);
-  const windowsService = windowsServiceBytes.toString('utf8');
-  const macPlist = fs.readFileSync(path.join(REPO_DIR, 'deploy', 'macos', 'com.webcoding.server.plist'), 'utf8');
-  const linuxService = fs.readFileSync(path.join(REPO_DIR, 'deploy', 'linux', 'webcoding.service'), 'utf8');
-  const gitignore = fs.readFileSync(path.join(REPO_DIR, '.gitignore'), 'utf8');
-  const readmeZh = fs.readFileSync(path.join(REPO_DIR, 'README.md'), 'utf8');
-  const readmeEn = fs.readFileSync(path.join(REPO_DIR, 'README.en.md'), 'utf8');
-
-  assert(/systemctl --user enable webcoding\.service/.test(installSh), 'Linux installer should enable a persistent user systemd service');
-  assert(/launchctl bootstrap/.test(installSh) && /LaunchAgents/.test(installSh), 'macOS installer should manage a persistent LaunchAgent');
-  assert(/SERVICE_KIND="nohup"/.test(installSh), 'Unix installer should retain a nohup fallback when no native service manager is available');
-  assert(/webcoding \{start\|restart\|stop\|status\|logs\|foreground\}/.test(installSh), 'Unix launcher should expose service lifecycle commands');
-
-  assert(/安装\/运行目录/.test(installPs1) && /WEBCODING_DIR/.test(installPs1), 'Windows installer should let the user choose an install/runtime directory');
-  assert(installPs1Bytes.subarray(0, 3).equals(Buffer.from([0xef, 0xbb, 0xbf])), 'Windows installer should include a UTF-8 BOM for Windows PowerShell 5.1');
-  assert(/Invoke-Expression \(\$s\.TrimStart\(\[char\]0xFEFF\)\)/.test(installPs1), 'Windows installer examples should strip a downloaded UTF-8 BOM before Invoke-Expression');
-  assert([readmeZh, readmeEn].every((readme) => /Invoke-Expression \(\$s\.TrimStart\(\[char\]0xFEFF\)\)/.test(readme)), 'Bilingual README install commands should strip a downloaded UTF-8 BOM');
-  assert(![installPs1, readmeZh, readmeEn].some((text) => /Invoke-Expression \$s/.test(text)), 'Windows install documentation must not retain the BOM-sensitive Invoke-Expression form');
-  assert(/& node --version/.test(installPs1) && !/node -e/.test(installPs1), 'Windows installer should detect Node.js without PowerShell 5.1-sensitive inline JavaScript quoting');
-  assert(/Test-DirectoryHasEntries/.test(installPs1) && /Join-Path \$resolved 'webcoding'/.test(installPs1), 'Windows installer should redirect a non-empty parent directory to a webcoding subdirectory');
-  assert(/安装目录不是空目录，已停止以避免覆盖现有文件/.test(installPs1), 'Windows installer should recheck the clone target before writing files');
-  assert(/Register-ScheduledTask/.test(windowsService), 'Windows service helper should register a scheduled task');
-  assert(windowsServiceBytes.subarray(0, 3).equals(Buffer.from([0xef, 0xbb, 0xbf])), 'Windows service helper should include a UTF-8 BOM for Windows PowerShell 5.1');
-  assert(/New-ScheduledTaskTrigger -AtLogOn/.test(windowsService), 'Windows scheduled task should start automatically at user logon');
-  assert(/ExecutionTimeLimit \(\[TimeSpan\]::Zero\)/.test(windowsService), 'Windows scheduled task should not receive a finite execution timeout');
-  assert(/-StartWhenAvailable/.test(windowsService), 'Windows scheduled task should run after logon even when its original trigger was briefly unavailable');
-  assert(/System32\\wscript\.exe/.test(windowsService), 'Windows scheduled task should use the GUI-based Windows Script Host instead of opening a console host');
-  assert(/CreateObject\("WScript\.Shell"\)/.test(windowsService) && /shell\.Run\(commandLine, 0, True\)/.test(windowsService), 'Windows scheduled task launcher should run PowerShell hidden and wait so task supervision remains active');
-  assert(/\[Text\.Encoding\]::Unicode/.test(windowsService), 'Windows task launcher should preserve non-ASCII install paths when written for Windows Script Host');
-  assert(/-WindowStyle Hidden/.test(windowsService), 'Windows scheduled task should retain hidden PowerShell startup as a second layer of protection');
-  assert(/New-ScheduledTaskAction -Execute \$wscript/.test(windowsService) && !/New-ScheduledTaskAction -Execute \$engine/.test(windowsService), 'Windows scheduled task must not directly execute a console-based PowerShell host');
-  assert(installPs1.includes('-InstallDir "%~dp0."') && startBat.includes('-InstallDir "%~dp0."'), 'Windows launchers should keep a trailing backslash away from the closing InstallDir quote');
-  assert(!installPs1.includes('-InstallDir "%~dp0"') && !startBat.includes('-InstallDir "%~dp0"'), 'Windows launchers must not pass a quoted InstallDir ending in a backslash');
-  assert([installPs1, windowsService].every((text) => text.includes("$expanded = $expanded.Trim('\"')") && text.includes('$resolved = $resolved.TrimEnd($separators)')), 'Windows PowerShell scripts should normalize stray quotes and trailing separators before re-launching services');
-  assert(/deploy\\windows\\service\.ps1/.test(startBat), 'start.bat should delegate to the persistent Windows service helper');
-  assert(!/^\s*node\s+server\.js\s*$/mi.test(startBat), 'start.bat must not keep Webcoding attached to the terminal');
-
-  assert(!/\/absolute\/path\/to/.test(macPlist), 'macOS template should use explicit replacement placeholders instead of misleading absolute examples');
-  assert(/__WEBCODING_DIR__/.test(macPlist) && /__NODE_PATH__/.test(macPlist), 'macOS template should document required path substitutions');
-  assert(/KillMode=control-group/.test(linuxService) && /WantedBy=default\.target/.test(linuxService), 'Linux template should clean child processes and target the user service manager');
-  assert(/\.webcoding-service\.sh/.test(gitignore) && /webcoding\.cmd/.test(gitignore), 'Generated service launchers should not dirty installed Git checkouts');
-}
-
-function runApiEndpointNormalizationRegressionCase() {
-  const cases = [
-    { base: 'https://provider.example.test', endpoint: 'responses', path: '/v1/responses' },
-    { base: 'https://provider.example.test/v1', endpoint: 'chat/completions', path: '/v1/chat/completions' },
-    { base: 'https://provider.example.test/v1/responses', endpoint: 'chat/completions', path: '/v1/chat/completions' },
-    { base: 'https://provider.example.test/v1/chat/completions', endpoint: 'models', path: '/v1/models' },
-    { base: 'https://provider.example.test/proxy/v1/chat/completions', endpoint: 'responses', path: '/proxy/v1/responses' },
-    { base: 'https://provider.example.test/proxy/chat/completions', endpoint: 'responses', path: '/proxy/responses' },
-    { base: 'https://provider.example.test/responses?api-version=2026-01-01', endpoint: 'chat/completions', path: '/chat/completions', search: '?api-version=2026-01-01' },
-  ];
-  for (const item of cases) {
-    const resolved = new URL(buildVersionedEndpointUrl(item.base, item.endpoint));
-    assert(resolved.pathname === item.path, `API endpoint normalization should map ${item.base} to ${item.path}, got ${resolved.pathname}`);
-    assert(resolved.search === (item.search || ''), `API endpoint normalization should preserve query parameters for ${item.base}`);
-  }
-  assert(detectConfiguredEndpoint('https://provider.example.test/v1/responses') === 'responses', 'Endpoint detection should recognize explicit Responses URLs');
-  assert(detectConfiguredEndpoint('https://provider.example.test/v1/chat/completions') === 'chat/completions', 'Endpoint detection should recognize explicit Chat Completions URLs');
-  assert(detectConfiguredEndpoint('https://provider.example.test/v1/messages') === 'messages', 'Endpoint detection should recognize explicit Anthropic Messages URLs');
-  assert(detectConfiguredEndpoint('https://provider.example.test/v1') === '', 'Endpoint detection should leave version-only API bases in automatic mode');
-}
-
-function runFrontendErrorRetentionRegressionCase() {
-  const appSource = fs.readFileSync(path.join(REPO_DIR, 'public', 'app.js'), 'utf8');
-  assert(/let pendingTurnErrorSessionId = null;/.test(appSource), 'Frontend should track the session whose current turn failed');
-  assert(/pendingTurnErrorSessionId = msg\.sessionId \|\| sessionState\.currentSessionId \|\| null;/.test(appSource), 'Frontend error handling should remember the failed turn before done arrives');
-  assert(/skipResync:\s*preserveError/.test(appSource), 'Frontend done handling should not resync away a visible runtime error');
-  assert(/if \(preserveError\) pendingTurnErrorSessionId = null;/.test(appSource), 'Frontend should clear retained error state after the matching done event');
 }
 
 async function runBridgeResponsesFallbackRegressionCase({ tempRoot }) {
@@ -4934,200 +1865,6 @@ async function runBridgeResponsesFallbackRegressionCase({ tempRoot }) {
 
     assert(upstream.counters.responses === 2, `Bridge should probe /responses twice, got ${upstream.counters.responses}`);
     assert(upstream.counters.chatCompletions === 2, `Bridge should fall back to /chat/completions twice, got ${upstream.counters.chatCompletions}`);
-  } finally {
-    await stopBridgeProcess(bridgeHandle);
-    await upstream.close();
-  }
-}
-
-async function runBridgeEmptyMessagesFallbackRegressionCase({ tempRoot }) {
-  const bridgeTempDir = path.join(tempRoot, 'bridge-empty-messages-fallback');
-  mkdirp(bridgeTempDir);
-  const upstreamPort = await getFreePort();
-  const upstream = await startResponsesFallbackUpstream(upstreamPort, {
-    responsesStatus: 400,
-    responsesError: {
-      error: {
-        message: 'Empty input messages',
-        type: 'invalid_request_error',
-        code: 'invalid_request_error',
-      },
-    },
-  });
-  let bridgeHandle = null;
-  try {
-    bridgeHandle = await startBridgeProcess(bridgeTempDir, upstreamPort, {
-      upstreamApiBase: `http://127.0.0.1:${upstreamPort}/v1/responses`,
-    });
-    const response = await requestHttpJson({
-      port: bridgeHandle.state.port,
-      path: '/openai/responses',
-      method: 'POST',
-      headers: {
-        authorization: 'Bearer bridge-regression-token',
-        'content-type': 'application/json',
-        accept: 'application/json',
-      },
-      body: JSON.stringify({
-        model: 'fallback-model',
-        input: [
-          {
-            role: 'developer',
-            content: 'Pi-style system prompt without an explicit message type',
-          },
-          {
-            role: 'user',
-            content: [{ type: 'input_text', text: 'ping from responses' }],
-          },
-        ],
-        stream: false,
-      }),
-    });
-    assert(response.statusCode === 200, `Bridge empty-messages fallback should return 200, got ${response.statusCode}`);
-    assert(response.json?.output_text === 'pong', 'Bridge should translate the Chat Completions fallback response');
-    assert(upstream.counters.responses === 1, 'Bridge should try the explicit Responses endpoint once');
-    assert(upstream.counters.chatCompletions === 1, 'Bridge should retry with Chat Completions after Empty input messages');
-    const chatRequest = upstream.requests.find((request) => request.path === '/v1/chat/completions');
-    assert(chatRequest?.bodyJson?.messages?.some((message) => message.role === 'system' && /Pi-style system prompt/.test(String(message.content || ''))), 'Bridge should preserve type-less Pi system messages');
-    assert(chatRequest?.bodyJson?.messages?.some((message) => /ping from responses/.test(String(message.content || ''))), 'Bridge should convert Responses input into non-empty Chat Completions messages');
-
-    const stringInputResponse = await requestHttpJson({
-      port: bridgeHandle.state.port,
-      path: '/openai/responses',
-      method: 'POST',
-      headers: {
-        authorization: 'Bearer bridge-regression-token',
-        'content-type': 'application/json',
-        accept: 'application/json',
-      },
-      body: JSON.stringify({
-        model: 'fallback-model',
-        input: 'ping from string input',
-        stream: false,
-      }),
-    });
-    assert(stringInputResponse.statusCode === 200, `Bridge string-input fallback should return 200, got ${stringInputResponse.statusCode}`);
-    const stringChatRequest = upstream.requests.find((request) => request.path === '/v1/chat/completions'
-      && request.bodyJson?.messages?.some((message) => /ping from string input/.test(String(message.content || ''))));
-    assert(stringChatRequest, 'Responses string input should become a Chat Completions user message');
-    assert(upstream.counters.responses === 2, 'Bridge should try Responses once per fallback request');
-    assert(upstream.counters.chatCompletions === 2, 'Bridge should retry Chat Completions once per fallback request');
-    assert(!upstream.requests.some((request) => request.path.includes('/responses/v1/')), 'Explicit Responses API bases must be replaced instead of appended to');
-  } finally {
-    await stopBridgeProcess(bridgeHandle);
-    await upstream.close();
-  }
-}
-
-async function runBridgeTypelessResponsesToAnthropicRegressionCase({ tempRoot }) {
-  const bridgeTempDir = path.join(tempRoot, 'bridge-typeless-responses-anthropic');
-  mkdirp(bridgeTempDir);
-  const upstreamPort = await getFreePort();
-  const upstream = await startResponsesFallbackUpstream(upstreamPort);
-  let bridgeHandle = null;
-  try {
-    bridgeHandle = await startBridgeProcess(bridgeTempDir, upstreamPort, {
-      upstreamKind: 'anthropic',
-    });
-    const response = await requestHttpJson({
-      port: bridgeHandle.state.port,
-      path: '/openai/responses',
-      method: 'POST',
-      headers: {
-        authorization: 'Bearer bridge-regression-token',
-        'content-type': 'application/json',
-        accept: 'text/event-stream',
-      },
-      body: JSON.stringify({
-        model: 'fallback-model',
-        input: [
-          { role: 'developer', content: 'Pi-style Anthropic system prompt' },
-          { role: 'user', content: [{ type: 'input_text', text: 'ping anthropic' }] },
-        ],
-        stream: true,
-      }),
-    });
-    assert(response.statusCode === 200, `Bridge type-less Anthropic conversion should return 200, got ${response.statusCode}`);
-    assert(/anthropic pong/.test(response.text), 'Bridge should convert the Anthropic response back into OpenAI Responses SSE');
-    assert(upstream.counters.messages === 1, 'Bridge should send one Anthropic Messages request');
-    const anthropicRequest = upstream.requests.find((request) => request.path === '/v1/messages');
-    assert(anthropicRequest?.bodyJson?.system?.some((block) => /Pi-style Anthropic system prompt/.test(String(block.text || ''))), 'Bridge should preserve type-less system content for Anthropic');
-    assert(anthropicRequest?.bodyJson?.messages?.some((message) => message.role === 'user' && message.content?.some((block) => /ping anthropic/.test(String(block.text || '')))), 'Bridge should preserve type-less user content for Anthropic');
-
-    const stringInputResponse = await requestHttpJson({
-      port: bridgeHandle.state.port,
-      path: '/openai/responses',
-      method: 'POST',
-      headers: {
-        authorization: 'Bearer bridge-regression-token',
-        'content-type': 'application/json',
-        accept: 'text/event-stream',
-      },
-      body: JSON.stringify({
-        model: 'fallback-model',
-        input: 'ping anthropic string input',
-        stream: true,
-      }),
-    });
-    assert(stringInputResponse.statusCode === 200, `Bridge Anthropic string-input conversion should return 200, got ${stringInputResponse.statusCode}`);
-    const stringAnthropicRequest = upstream.requests.find((request) => request.path === '/v1/messages'
-      && request.bodyJson?.messages?.some((message) => message.content?.some((block) => /ping anthropic string input/.test(String(block.text || '')))));
-    assert(stringAnthropicRequest, 'Responses string input should become an Anthropic user message');
-    assert(upstream.counters.messages === 2, 'Bridge should send one Anthropic request per string/array input case');
-  } finally {
-    await stopBridgeProcess(bridgeHandle);
-    await upstream.close();
-  }
-}
-
-async function runBridgeChatEndpointReverseFallbackRegressionCase({ tempRoot }) {
-  const bridgeTempDir = path.join(tempRoot, 'bridge-chat-endpoint-reverse-fallback');
-  mkdirp(bridgeTempDir);
-  const upstreamPort = await getFreePort();
-  const upstream = await startResponsesFallbackUpstream(upstreamPort, {
-    responsesStatus: 200,
-    chatCompletionsStatus: 400,
-    chatCompletionsError: {
-      error: {
-        message: 'input is required; messages are unsupported',
-        type: 'invalid_request_error',
-        code: 'invalid_request_error',
-      },
-    },
-  });
-  let bridgeHandle = null;
-  try {
-    bridgeHandle = await startBridgeProcess(bridgeTempDir, upstreamPort, {
-      upstreamApiBase: `http://127.0.0.1:${upstreamPort}/v1/chat/completions`,
-    });
-    const response = await requestHttpJson({
-      port: bridgeHandle.state.port,
-      path: '/openai/responses',
-      method: 'POST',
-      headers: {
-        authorization: 'Bearer bridge-regression-token',
-        'content-type': 'application/json',
-        accept: 'application/json',
-      },
-      body: JSON.stringify({
-        model: 'fallback-model',
-        input: [{
-          type: 'message',
-          role: 'user',
-          content: [{ type: 'input_text', text: 'ping from chat endpoint' }],
-        }],
-        stream: false,
-      }),
-    });
-    assert(response.statusCode === 200, `Bridge reverse fallback should return 200, got ${response.statusCode}`);
-    assert(response.json?.output_text === 'responses pong', 'Bridge should preserve the successful Responses result after reverse fallback');
-    assert(upstream.counters.chatCompletions === 1, 'Explicit Chat Completions API bases should receive messages first');
-    assert(upstream.counters.responses === 1, 'Bridge should reverse-fallback to Responses when the chat endpoint requests input');
-    const chatRequest = upstream.requests.find((request) => request.path === '/v1/chat/completions');
-    const responsesRequest = upstream.requests.find((request) => request.path === '/v1/responses');
-    assert(Array.isArray(chatRequest?.bodyJson?.messages) && chatRequest.bodyJson.messages.length > 0, 'Explicit Chat Completions requests should use messages');
-    assert(Array.isArray(responsesRequest?.bodyJson?.input) && responsesRequest.bodyJson.input.length > 0, 'Reverse fallback should retain non-empty Responses input');
-    assert(!upstream.requests.some((request) => request.path.includes('/chat/completions/v1/')), 'Explicit Chat Completions API bases must be replaced instead of appended to');
   } finally {
     await stopBridgeProcess(bridgeHandle);
     await upstream.close();
@@ -5217,157 +1954,6 @@ async function runBridgeStreamingPassthroughRegressionCase({ tempRoot }) {
 
     const responseRequest = upstream.requests.find((req) => req.path === '/v1/responses');
     assert(responseRequest?.bodyJson?.stream === true, 'Bridge should preserve stream=true when proxying OpenAI responses');
-  } finally {
-    await stopBridgeProcess(bridgeHandle);
-    await upstream.close();
-  }
-}
-
-async function runBridgeChatStreamingConversionRegressionCase({ tempRoot }) {
-  const bridgeTempDir = path.join(tempRoot, 'bridge-chat-streaming-conversion');
-  mkdirp(bridgeTempDir);
-  const upstreamPort = await getFreePort();
-  const upstream = await startStreamingChatCompletionsUpstream(upstreamPort);
-  let bridgeHandle = null;
-  try {
-    bridgeHandle = await startBridgeProcess(bridgeTempDir, upstreamPort, {
-      upstreamApiBase: `http://127.0.0.1:${upstreamPort}/v1/chat/completions`,
-      upstreamProtocol: 'chat-completions',
-    });
-
-    const openAiResponse = await requestHttpJson({
-      port: bridgeHandle.state.port,
-      path: '/openai/responses',
-      method: 'POST',
-      headers: {
-        authorization: 'Bearer bridge-regression-token',
-        'content-type': 'application/json',
-        accept: 'text/event-stream',
-      },
-      body: JSON.stringify({
-        model: 'fallback-model',
-        input: [
-          { role: 'developer', content: 'Pi-style streaming system prompt' },
-          { role: 'user', content: [{ type: 'input_text', text: 'stream from Pi or Codex' }] },
-        ],
-        tools: [{
-          type: 'function',
-          name: 'read_file',
-          description: 'Read one file',
-          parameters: {
-            type: 'object',
-            properties: { path: { type: 'string' } },
-            required: ['path'],
-          },
-        }],
-        stream: true,
-      }),
-    });
-    assert(openAiResponse.statusCode === 200, `Chat-to-Responses streaming should return 200, got ${openAiResponse.statusCode}`);
-    assert(/response\.reasoning_summary_text\.delta/.test(openAiResponse.text), 'Chat reasoning_content should become Responses reasoning deltas');
-    assert(/response\.output_text\.delta/.test(openAiResponse.text), 'Chat text should become Responses text deltas');
-    assert(/response\.function_call_arguments\.delta/.test(openAiResponse.text), 'Chat tool arguments should become Responses tool deltas');
-    assert(/"status":"completed"/.test(openAiResponse.text), 'Converted Responses stream should include a completed terminal response');
-    assert(/stream pong/.test(openAiResponse.text), 'Converted Responses stream should preserve text content');
-    assert(/demo\.txt/.test(openAiResponse.text), 'Converted Responses stream should preserve tool arguments');
-
-    const anthropicResponse = await requestHttpJson({
-      port: bridgeHandle.state.port,
-      path: '/anthropic/v1/messages',
-      method: 'POST',
-      headers: {
-        'x-api-key': 'bridge-regression-token',
-        'anthropic-version': '2023-06-01',
-        'content-type': 'application/json',
-        accept: 'text/event-stream',
-      },
-      body: JSON.stringify({
-        model: 'fallback-model',
-        system: 'Claude string-form system prompt',
-        messages: [{ role: 'user', content: 'stream from Claude Code' }],
-        tools: [{
-          name: 'read_file',
-          description: 'Read one file',
-          input_schema: {
-            type: 'object',
-            properties: { path: { type: 'string' } },
-            required: ['path'],
-          },
-        }],
-        max_tokens: 128,
-        stream: true,
-      }),
-    });
-    assert(anthropicResponse.statusCode === 200, `Chat-to-Anthropic streaming should return 200, got ${anthropicResponse.statusCode}`);
-    assert(/event: message_start/.test(anthropicResponse.text), 'Converted Anthropic stream should emit message_start');
-    assert(/thinking_delta/.test(anthropicResponse.text), 'Chat reasoning_content should become Anthropic thinking deltas');
-    assert(/text_delta/.test(anthropicResponse.text), 'Chat text should become Anthropic text deltas');
-    assert(/input_json_delta/.test(anthropicResponse.text), 'Chat tool arguments should become Anthropic input_json_delta events');
-    assert(/event: message_stop/.test(anthropicResponse.text), 'Converted Anthropic stream should end with message_stop');
-
-    const reasoningRoundTripResponse = await requestHttpJson({
-      port: bridgeHandle.state.port,
-      path: '/openai/responses',
-      method: 'POST',
-      headers: {
-        authorization: 'Bearer bridge-regression-token',
-        'content-type': 'application/json',
-        accept: 'text/event-stream',
-      },
-      body: JSON.stringify({
-        model: 'fallback-model',
-        input: [
-          {
-            id: 'rs_previous',
-            type: 'reasoning',
-            summary: [{ type: 'summary_text', text: 'previous reasoning content' }],
-          },
-          {
-            id: 'fc_previous_1',
-            type: 'function_call',
-            call_id: 'call_previous_1',
-            name: 'read_file',
-            arguments: '{"path":"one.txt"}',
-          },
-          {
-            id: 'fc_previous_2',
-            type: 'function_call',
-            call_id: 'call_previous_2',
-            name: 'read_file',
-            arguments: '{"path":"two.txt"}',
-          },
-          {
-            type: 'function_call_output',
-            call_id: 'call_previous_1',
-            output: 'one',
-          },
-          {
-            type: 'function_call_output',
-            call_id: 'call_previous_2',
-            output: 'two',
-          },
-          {
-            role: 'user',
-            content: [{ type: 'input_text', text: 'continue after reasoning tools' }],
-          },
-        ],
-        stream: true,
-      }),
-    });
-    assert(reasoningRoundTripResponse.statusCode === 200, `Reasoning round-trip should return 200, got ${reasoningRoundTripResponse.statusCode}`);
-
-    assert(upstream.counters.chatCompletions === 3, `Streaming conversion should call Chat Completions three times, got ${upstream.counters.chatCompletions}`);
-    assert(upstream.counters.responses === 0, 'Explicit Chat Completions suppliers should not probe Responses during successful streams');
-    const openAiRequest = upstream.requests.find((request) => request.bodyJson?.messages?.some((message) => /Pi-style streaming system prompt/.test(String(message.content || ''))))?.bodyJson;
-    const anthropicRequest = upstream.requests.find((request) => request.bodyJson?.messages?.some((message) => /Claude string-form system prompt/.test(String(message.content || ''))))?.bodyJson;
-    const reasoningRequest = upstream.requests.find((request) => request.bodyJson?.messages?.some((message) => /continue after reasoning tools/.test(String(message.content || ''))))?.bodyJson;
-    assert(openAiRequest?.stream === true, 'Pi/Codex bridge requests should keep stream=true for Chat Completions');
-    assert(anthropicRequest?.stream === true, 'Claude bridge requests should keep stream=true for Chat Completions');
-    assert(openAiRequest?.messages?.some((message) => message.role === 'system' && /Pi-style streaming system prompt/.test(String(message.content || ''))), 'Pi/Codex system content should survive Chat streaming conversion');
-    assert(anthropicRequest?.messages?.some((message) => message.role === 'system' && /Claude string-form system prompt/.test(String(message.content || ''))), 'String-form Anthropic system prompts should survive Chat streaming conversion');
-    const reasoningAssistant = reasoningRequest?.messages?.find((message) => message.role === 'assistant' && /previous reasoning content/.test(String(message.reasoning_content || '')));
-    assert(reasoningAssistant, 'Responses reasoning items should become Chat reasoning_content');
-    assert(reasoningAssistant.tool_calls?.length === 2, 'Consecutive Responses function calls should stay grouped with their reasoning assistant message');
   } finally {
     await stopBridgeProcess(bridgeHandle);
     await upstream.close();
@@ -5554,7 +2140,6 @@ async function runBridgeScriptRefreshRegressionCase({ tempRoot }) {
       HOME: homeDir,
       CLAUDE_PATH: MOCK_CLAUDE,
       CODEX_PATH: MOCK_CODEX,
-      PI_PATH: MOCK_PI,
     }, async () => {
       await waitForCondition(() => {
         try {
@@ -5629,7 +2214,6 @@ async function runClaudeLocalModelMapRegressionCase({ tempRoot }) {
     HOME: homeDir,
     CLAUDE_PATH: MOCK_CLAUDE,
     CODEX_PATH: MOCK_CODEX,
-    PI_PATH: MOCK_PI,
   };
 
   await withServer(serverEnv, async () => {
@@ -5640,16 +2224,13 @@ async function runClaudeLocalModelMapRegressionCase({ tempRoot }) {
         (msg) => msg.agent === 'claude' && msg.cwd === caseRoot,
       );
       const modelList = await client.sendAndWaitType(
-        buildAgentMessagePayload({ text: '/model', sessionId: session.sessionId, mode: 'yolo', agent: 'claude' }),
+        buildAgentMessagePayload({ text: '/model', command: true, sessionId: session.sessionId, mode: 'yolo', agent: 'claude' }),
         'model_list',
         (msg) => msg.agent === 'claude',
       );
-      const modelIds = new Set((modelList.entries || []).map((entry) => entry.value));
-      assert(modelIds.has('local-opus-model'), 'Claude local model list should read opus mapping from settings.json env');
-      assert(modelIds.has('local-sonnet-model'), 'Claude local model list should read sonnet mapping from settings.json env');
-      assert(modelIds.has('local-haiku-model'), 'Claude local model list should read haiku mapping from settings.json env');
-      assert(modelList.defaultModel === 'local-opus-model', 'Claude local model list should use ANTHROPIC_MODEL as the real default');
-      assert(!modelIds.has('sonnet[1m]') && !modelIds.has('opus[1m]'), 'Claude local model list must not inject fixed aliases');
+      assert(modelList.models?.opus === 'local-opus-model', 'Claude local model map should read opus model from settings.json env');
+      assert(modelList.models?.sonnet === 'local-sonnet-model', 'Claude local model map should read sonnet model from settings.json env');
+      assert(modelList.models?.haiku === 'local-haiku-model', 'Claude local model map should read haiku model from settings.json env');
     });
   });
 }
@@ -5667,7 +2248,6 @@ async function runClaudeSettingsRestoreRegressionCase({ tempRoot }) {
 
   const claudeSettingsPath = path.join(homeDir, '.claude', 'settings.json');
   const backupPath = path.join(configDir, 'claude-settings-backup.json');
-  const runtimeSettingsPath = path.join(configDir, 'claude-runtime-settings.json');
   mkdirp(path.dirname(claudeSettingsPath));
   const originalSettings = {
     env: {
@@ -5693,7 +2273,6 @@ async function runClaudeSettingsRestoreRegressionCase({ tempRoot }) {
     HOME: homeDir,
     CLAUDE_PATH: MOCK_CLAUDE,
     CODEX_PATH: MOCK_CODEX,
-    PI_PATH: MOCK_PI,
   };
 
   await withServer(serverEnv, async (serverHandle) => {
@@ -5729,28 +2308,26 @@ async function runClaudeSettingsRestoreRegressionCase({ tempRoot }) {
       await client.waitForType('done', (msg) => msg.sessionId === claudeRuntimeSession.sessionId);
     });
 
-    const unchangedUserSettings = JSON.parse(fs.readFileSync(claudeSettingsPath, 'utf8'));
-    assert(JSON.stringify(unchangedUserSettings) === JSON.stringify(originalSettings), 'Claude unified mode must not modify the user settings file');
-    const unifiedSettings = JSON.parse(fs.readFileSync(runtimeSettingsPath, 'utf8'));
-    assert(unifiedSettings.env?.PRESERVE_ME === 'still-here', 'Claude isolated runtime settings should preserve unrelated env keys');
-    assert(unifiedSettings.permissions?.allow?.[0] === 'Read(/tmp)', 'Claude isolated runtime settings should preserve unrelated top-level settings');
-    assert(unifiedSettings.env?.ANTHROPIC_API_KEY, 'Claude isolated runtime settings should inject the managed API key');
-    assert(unifiedSettings.env?.ANTHROPIC_AUTH_TOKEN === unifiedSettings.env?.ANTHROPIC_API_KEY, 'Claude isolated runtime settings should pin the auth token to the local bridge');
-    assert(/http:\/\/127\.0\.0\.1:\d+\/anthropic/.test(unifiedSettings.env?.ANTHROPIC_BASE_URL || ''), 'Claude isolated runtime settings should point at the local bridge');
-    assert(unifiedSettings.env?.ANTHROPIC_MODEL === 'claude-sonnet-4-6[1m]', 'Claude isolated runtime settings should enable 1M context on the provider default model');
-    for (const key of ['ANTHROPIC_DEFAULT_OPUS_MODEL', 'ANTHROPIC_DEFAULT_SONNET_MODEL', 'ANTHROPIC_DEFAULT_HAIKU_MODEL']) {
-      assert(!Object.prototype.hasOwnProperty.call(unifiedSettings.env || {}, key), `Claude isolated runtime settings should not inject ${key}`);
-    }
-    assert(!fs.existsSync(backupPath), 'Fresh Claude unified mode should not need a user-settings backup');
+    const unifiedSettings = JSON.parse(fs.readFileSync(claudeSettingsPath, 'utf8'));
+    assert(unifiedSettings.env?.PRESERVE_ME === 'still-here', 'Claude unified apply should preserve unrelated env keys');
+    assert(unifiedSettings.permissions?.allow?.[0] === 'Read(/tmp)', 'Claude unified apply should preserve unrelated top-level settings');
+    assert(unifiedSettings.env?.ANTHROPIC_API_KEY, 'Claude unified apply should inject managed API key');
+    assert(!unifiedSettings.env?.ANTHROPIC_AUTH_TOKEN, 'Claude unified apply should replace local auth token with managed key');
+    assert(/http:\/\/127\.0\.0\.1:\d+\/anthropic/.test(unifiedSettings.env?.ANTHROPIC_BASE_URL || ''), 'Claude unified apply should point at local bridge base URL');
+    assert(fs.existsSync(backupPath), 'Claude unified apply should persist a local settings backup');
+    const backupJson = JSON.parse(fs.readFileSync(backupPath, 'utf8'));
+    assert(backupJson.version === 2, 'Claude settings backup should use the full-file backup format');
+    assert(backupJson.exists === true, 'Claude settings backup should record that the original settings file existed');
+    assert(isDeepStrictEqual(backupJson.settings, originalSettings), 'Claude settings backup should store the full original settings object');
     const storedCustomRuntimeSession = JSON.parse(fs.readFileSync(path.join(sessionsDir, `${claudeRuntimeSession.sessionId}.json`), 'utf8'));
     firstRuntimeSessionId = storedCustomRuntimeSession.claudeSessionId;
     assert(firstRuntimeSessionId, 'Claude runtime baseline should persist a native Claude session id');
     assert(storedCustomRuntimeSession.claudeRuntimeFingerprint, 'Claude runtime baseline should persist a runtime fingerprint');
 
-    unchangedUserSettings.model = 'custom-temp-model';
-    unchangedUserSettings.permissions.allow.push('Write(/tmp/generated)');
-    unchangedUserSettings.someUnifiedOnlyField = true;
-    fs.writeFileSync(claudeSettingsPath, JSON.stringify(unchangedUserSettings, null, 2));
+    unifiedSettings.model = 'custom-temp-model';
+    unifiedSettings.permissions.allow.push('Write(/tmp/generated)');
+    unifiedSettings.someUnifiedOnlyField = true;
+    fs.writeFileSync(claudeSettingsPath, JSON.stringify(unifiedSettings, null, 2));
 
     await stopServer(serverHandle);
     const restartedHandle = await startServer(serverEnv);
@@ -5806,8 +2383,7 @@ async function runClaudeSettingsRestoreRegressionCase({ tempRoot }) {
     assert(restoredSettings.env?.PRESERVE_ME === 'still-here', 'Claude local restore should keep unrelated env keys');
     assert(Array.isArray(restoredSettings.permissions?.allow) && restoredSettings.permissions.allow.includes('Write(/tmp/generated)'), 'Claude local restore should preserve concurrent top-level edits');
     assert(restoredSettings.someUnifiedOnlyField === true, 'Claude local restore should preserve concurrent fields outside managed env keys');
-    assert(!fs.existsSync(backupPath), 'Claude isolated settings should not leave a backup file');
-    assert(!fs.existsSync(runtimeSettingsPath), 'Switching back to local Claude should remove isolated runtime settings');
+    assert(!fs.existsSync(backupPath), 'Claude local restore should clear consumed backup file');
     const claudeSpawnLines = findProcessLogLines(logsDir, claudeRuntimeSession.sessionId, 'process_spawn');
     const latestClaudeSpawn = claudeSpawnLines[claudeSpawnLines.length - 1] || '';
     assert(claudeSpawnLines.length >= 2, 'Claude runtime switch regression should create at least two spawn records');
@@ -5851,7 +2427,6 @@ async function runClaudeConfigCarryoverRegressionCase({ tempRoot }) {
     HOME: homeDir,
     CLAUDE_PATH: MOCK_CLAUDE,
     CODEX_PATH: MOCK_CODEX,
-    PI_PATH: MOCK_PI,
   };
 
   await withServer(serverEnv, async () => {
@@ -6042,7 +2617,6 @@ async function runClaudeStickyResumeRegressionCase({ tempRoot }) {
     HOME: homeDir,
     CLAUDE_PATH: MOCK_CLAUDE,
     CODEX_PATH: MOCK_CODEX,
-    PI_PATH: MOCK_PI,
   };
 
   await withServer(serverEnv, async () => {
@@ -6148,7 +2722,6 @@ async function runCodexLocalConfigFingerprintRegressionCase({ tempRoot }) {
     HOME: homeDir,
     CLAUDE_PATH: MOCK_CLAUDE,
     CODEX_PATH: MOCK_CODEX,
-    PI_PATH: MOCK_PI,
   };
 
   await withServer(serverEnv, async () => {
@@ -6185,15 +2758,40 @@ async function runCodexLocalConfigFingerprintRegressionCase({ tempRoot }) {
         'Codex local fingerprint change should continue the original thread by default',
       );
 
-      const spawnLines = findProcessLogLines(logsDir, session.sessionId, 'codex_app_turn_start');
+      const spawnLines = findProcessLogLines(logsDir, session.sessionId, 'process_spawn');
       const latestSpawnLine = spawnLines[spawnLines.length - 1] || '';
-      assert(spawnLines.length >= 2, 'Codex local fingerprint regression should produce at least two App Server turn records');
+      assert(spawnLines.length >= 2, 'Codex local fingerprint regression should produce at least two spawn records');
       assert(latestSpawnLine && latestSpawnLine.includes('"resume":true'), 'Codex local fingerprint change should keep resume on the next run by default');
-      assert(latestSpawnLine.includes('"operation":"thread/resume"'), 'Codex local fingerprint change should use thread/resume on the next run');
+      assert(latestSpawnLine.includes('exec resume'), 'Codex local fingerprint change should keep exec resume on the next run by default');
       const secondStoredSession = readStoredSessionFile(sessionsDir, session.sessionId);
       const secondThreadId = getActiveStoredRuntimeId(secondStoredSession, 'codex');
       assert(secondThreadId && secondThreadId === firstThreadId, 'Codex local fingerprint change should keep the original thread id by default');
       assert(secondStoredSession.codexRuntimeFingerprint && secondStoredSession.codexRuntimeFingerprint !== firstStoredSession.codexRuntimeFingerprint, 'Codex local fingerprint change should update the stored fingerprint');
+
+      const rebuildStartIndex = messages.length;
+      client.send(buildAgentMessagePayload({ text: '/rebuild', command: true, sessionId: session.sessionId, mode: 'yolo', agent: 'codex' }));
+      await client.waitForType('system_message', (msg) => /重建新线程/.test(msg.message || ''));
+      await client.waitForType('done', (msg) => msg.sessionId === session.sessionId);
+      assertNoSystemMessageSince(
+        messages,
+        rebuildStartIndex,
+        THREAD_REBUILD_NOTICE_RE,
+        'Codex /rebuild should not reuse the carryover notice wording',
+      );
+      const rebuildStoredSession = readStoredSessionFile(sessionsDir, session.sessionId);
+      const rebuildThreadId = getActiveStoredRuntimeId(rebuildStoredSession, 'codex');
+      assert(rebuildThreadId && rebuildThreadId !== secondThreadId, 'Codex /rebuild should create a new thread id');
+      const rebuildMessages = Array.isArray(rebuildStoredSession.messages) ? rebuildStoredSession.messages : [];
+      assert(rebuildMessages.length >= 3, 'Codex /rebuild should persist recent visible history and the rebuilt reply');
+      assert(rebuildMessages.some((message) => message?.role === 'user' && /first local codex run/.test(message?.content || '')), 'Codex /rebuild should keep recent user history');
+      assert(rebuildMessages.some((message) => message?.role === 'user' && /second local codex run/.test(message?.content || '')), 'Codex /rebuild should keep the latest user request in visible history');
+      assert(rebuildMessages.some((message) => message?.role === 'system' && /当前保留最近 .* 条非工具历史消息/.test(message?.content || '')), 'Codex /rebuild should insert a non-counted rebuild system notice');
+      const rebuildAssistantText = getLastStoredAssistantText(sessionsDir, session.sessionId);
+      assert(!/first local codex run|second local codex run/.test(rebuildAssistantText), 'Codex /rebuild should not keep old history text in stored assistant output');
+      const rebuildSpawnLines = findProcessLogLines(logsDir, session.sessionId, 'process_spawn');
+      const rebuildSpawn = rebuildSpawnLines[rebuildSpawnLines.length - 1] || '';
+      assert(rebuildSpawn.includes('"resume":false'), 'Codex /rebuild should not resume the old thread');
+      assert(!rebuildSpawn.includes('exec resume'), 'Codex /rebuild should not use exec resume');
     });
   });
 }
@@ -6235,7 +2833,6 @@ async function runCodexConfigCarryoverRegressionCase({ tempRoot }) {
     HOME: homeDir,
     CLAUDE_PATH: MOCK_CLAUDE,
     CODEX_PATH: MOCK_CODEX,
-    PI_PATH: MOCK_PI,
   };
 
   await withServer(serverEnv, async () => {
@@ -6307,10 +2904,10 @@ async function runCodexConfigCarryoverRegressionCase({ tempRoot }) {
         'model_provider',
         '切到统一 API 后继续处理 /tmp/codex-carryover/src/index.js',
       ]);
-      const unifiedSpawnLines = findProcessLogLines(logsDir, session.sessionId, 'codex_app_turn_start');
+      const unifiedSpawnLines = findProcessLogLines(logsDir, session.sessionId, 'process_spawn');
       const unifiedSpawn = unifiedSpawnLines[unifiedSpawnLines.length - 1] || '';
       assert(unifiedSpawn.includes('"resume":false'), 'Codex carryover switch to unified should not resume the old thread');
-      assert(unifiedSpawn.includes('"operation":"thread/start"'), 'Codex carryover switch to unified should use thread/start after config change');
+      assert(!unifiedSpawn.includes('exec resume'), 'Codex carryover switch to unified should drop exec resume after config change');
 
       await saveConfigAndWait(
         client,
@@ -6363,10 +2960,10 @@ async function runCodexConfigCarryoverRegressionCase({ tempRoot }) {
         resumedCodexThreadId && resumedCodexThreadId === unifiedThreadId,
         'Codex carryover unified model change should keep the same thread id',
       );
-      const resumedCodexSpawnLines = findProcessLogLines(logsDir, session.sessionId, 'codex_app_turn_start');
+      const resumedCodexSpawnLines = findProcessLogLines(logsDir, session.sessionId, 'process_spawn');
       const resumedCodexSpawn = resumedCodexSpawnLines[resumedCodexSpawnLines.length - 1] || '';
       assert(resumedCodexSpawn.includes('"resume":true'), 'Codex carryover unified model change should resume the existing thread');
-      assert(resumedCodexSpawn.includes('"operation":"thread/resume"'), 'Codex carryover unified model change should use thread/resume');
+      assert(resumedCodexSpawn.includes('exec resume'), 'Codex carryover unified model change should include exec resume');
 
       await saveConfigAndWait(
         client,
@@ -6404,10 +3001,10 @@ async function runCodexConfigCarryoverRegressionCase({ tempRoot }) {
         !/\[webcoding 自动上下文续接\]/.test(restoredAssistantText),
         'Codex carryover switch back to local should not inject carryover envelope when resuming old local channel',
       );
-      const restoredSpawnLines = findProcessLogLines(logsDir, session.sessionId, 'codex_app_turn_start');
+      const restoredSpawnLines = findProcessLogLines(logsDir, session.sessionId, 'process_spawn');
       const restoredSpawn = restoredSpawnLines[restoredSpawnLines.length - 1] || '';
       assert(restoredSpawn.includes('"resume":true'), 'Codex carryover switch back to local should resume the original local thread');
-      assert(restoredSpawn.includes('"operation":"thread/resume"'), 'Codex carryover switch back to local should use thread/resume');
+      assert(restoredSpawn.includes('exec resume'), 'Codex carryover switch back to local should include exec resume');
     });
   });
 }
@@ -6434,7 +3031,6 @@ async function runCodexStickyUnifiedResumeRegressionCase({ tempRoot }) {
     HOME: homeDir,
     CLAUDE_PATH: MOCK_CLAUDE,
     CODEX_PATH: MOCK_CODEX,
-    PI_PATH: MOCK_PI,
   };
 
   await withServer(serverEnv, async () => {
@@ -6542,10 +3138,10 @@ async function runCodexStickyUnifiedResumeRegressionCase({ tempRoot }) {
         !/\[webcoding 自动上下文续接\]/.test(stickyAssistantText),
         'Codex sticky unified resume should not inject the carryover envelope when reusing the original thread',
       );
-      const spawnLines = findProcessLogLines(logsDir, session.sessionId, 'codex_app_turn_start');
+      const spawnLines = findProcessLogLines(logsDir, session.sessionId, 'process_spawn');
       const latestSpawnLine = spawnLines[spawnLines.length - 1] || '';
       assert(latestSpawnLine.includes('"resume":true'), 'Codex sticky unified resume should keep resume enabled after channel switch');
-      assert(latestSpawnLine.includes('"operation":"thread/resume"'), 'Codex sticky unified resume should use thread/resume after channel switch');
+      assert(latestSpawnLine.includes('exec resume'), 'Codex sticky unified resume should include exec resume after channel switch');
     });
   });
 }
@@ -6607,9 +3203,9 @@ async function runCodexConfigMigrationRegressionCase({ port, password, sessionsD
     await client.waitForType('system_message', (msg) => THREAD_RESET_WARNING_RE.test(msg.message || ''));
     await client.waitForType('done', (msg) => msg.sessionId === legacySession.sessionId);
 
-    const spawnLine = findProcessLogLine(logsDir, legacySession.sessionId, 'codex_app_turn_start');
+    const spawnLine = findProcessLogLine(logsDir, legacySession.sessionId, 'process_spawn');
     assert(spawnLine && spawnLine.includes('"resume":false'), 'Legacy Codex session should not resume after config migration');
-    assert(spawnLine.includes('"operation":"thread/start"'), 'Legacy Codex session should start a new App Server thread after config migration');
+    assert(!spawnLine.includes('exec resume'), 'Legacy Codex session should start a new thread after config migration');
 
     const migratedJson = JSON.parse(fs.readFileSync(legacySessionPath, 'utf8'));
     assert(migratedJson.codexThreadId && migratedJson.codexThreadId !== 'legacy-thread-id', 'Codex session should persist a new thread id after migration');
@@ -6667,7 +3263,7 @@ async function runCodexReasoningEffortRegressionCase({ port, password, tempRoot,
     }));
     await client.waitForType('done', (msg) => msg.sessionId === session.sessionId);
 
-    const spawnLine = findProcessLogLine(logsDir, session.sessionId, 'codex_app_turn_start');
+    const spawnLine = findProcessLogLine(logsDir, session.sessionId, 'process_spawn');
     const spawnArgs = spawnLine ? (JSON.parse(spawnLine).args || '') : '';
     assert(!spawnArgs.includes('model_reasoning_effort='), 'Codex spawn should ignore legacy model_reasoning_effort config');
   });
@@ -6715,7 +3311,7 @@ async function runCodexBridgeProtocolNormalizationRegressionCase({ port, passwor
     );
     await client.waitForType('done', (msg) => msg.sessionId === session.sessionId, 8000);
 
-    const spawnLine = findProcessLogLine(logsDir, session.sessionId, 'codex_app_turn_start');
+    const spawnLine = findProcessLogLine(logsDir, session.sessionId, 'process_spawn');
     const spawnArgs = spawnLine ? (JSON.parse(spawnLine).args || '') : '';
     assert(/-c model_providers\.openai_compat\.base_url="http:\/\/127\.0\.0\.1:\d+\/openai"/.test(spawnArgs), 'Codex mislabel normalization should still route through the bridge openai endpoint');
 
@@ -6754,6 +3350,87 @@ async function runCodexMetadataWarningRegressionCase({ port, password }) {
   });
 }
 
+async function runOpenCodeModelResumeIsolationRegressionCase({ port, password, logsDir }) {
+  await withAuthedClient(port, password, async ({ client }) => {
+    const cwd = path.join(os.tmpdir(), 'webcoding-opencode-model-isolation');
+    mkdirp(cwd);
+
+    const session = await client.sendAndWaitType(
+      { type: 'new_session', agent: 'opencode', cwd, mode: 'yolo' },
+      'session_info',
+      (msg) => msg.agent === 'opencode' && msg.cwd === cwd,
+    );
+
+    const claudeModel = 'aicodewith-anthropic/claude-sonnet-4-6';
+    await client.sendAndWaitType(
+      buildAgentMessagePayload({ text: `/model ${claudeModel}`, command: true, sessionId: session.sessionId, mode: 'yolo', agent: 'opencode' }),
+      'model_changed',
+      (msg) => msg.model === claudeModel,
+    );
+
+    client.send(buildAgentMessagePayload({
+      text: 'first opencode run with explicit claude model',
+      sessionId: session.sessionId,
+      mode: 'yolo',
+      agent: 'opencode',
+    }));
+    await client.waitForType('done', (msg) => msg.sessionId === session.sessionId);
+
+    await client.sendAndWaitType(
+      buildAgentMessagePayload({ text: '/model default', command: true, sessionId: session.sessionId, mode: 'yolo', agent: 'opencode' }),
+      'model_changed',
+      (msg) => msg.model === '',
+    );
+
+    client.send(buildAgentMessagePayload({
+      text: 'second opencode run after resetting to default',
+      sessionId: session.sessionId,
+      mode: 'yolo',
+      agent: 'opencode',
+    }));
+    await client.waitForType('done', (msg) => msg.sessionId === session.sessionId);
+
+    const spawnLines = findProcessLogLines(logsDir, session.sessionId, 'process_spawn');
+    assert(spawnLines.length >= 2, 'OpenCode resume isolation regression should emit two spawn events');
+
+    const firstSpawn = JSON.parse(spawnLines[0]);
+    const secondSpawn = JSON.parse(spawnLines[1]);
+    assert(firstSpawn.model === claudeModel, 'First OpenCode run should keep the explicit model');
+    assert(!firstSpawn.resume, 'First OpenCode run should create a fresh native session');
+    assert(secondSpawn.model === 'default', 'OpenCode reset should use the native default model');
+    assert(!secondSpawn.resume, 'Reset must not resume a runtime from another explicit model');
+    assert(firstSpawn.nativeArgs[0] === 'serve', 'Spawn log must describe the actual native command');
+  });
+}
+
+// 通过真实网页 WebSocket 入口覆盖 OpenCode 启动期间与运行中连续追加。
+async function runOpenCodeSteeringRegressionCase({ port, password, sessionsDir }) {
+  await withAuthedClient(port, password, async ({ client }) => {
+    const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'webcoding-opencode-steering-'));
+    try {
+      const session = await client.sendAndWaitType(
+        { type: 'new_session', agent: 'opencode', cwd, mode: 'yolo' },
+        'session_info', (msg) => msg.agent === 'opencode' && msg.cwd === cwd,
+      );
+      client.send(buildAgentMessagePayload({ text: '[steer-probe] initial', sessionId: session.sessionId, mode: 'yolo', agent: 'opencode' }));
+      await client.waitForType('assistant_started', (msg) => msg.sessionId === session.sessionId);
+      for (const index of [1, 2, 3]) {
+        client.send({ type: 'steer', text: `[steer-probe] followup${index}`, clientMessageId: `opencode-steer-${index}`, sessionId: session.sessionId });
+        const result = await client.waitForType('steer_result', (msg) => msg.clientMessageId === `opencode-steer-${index}`);
+        assert(result.accepted, `OpenCode followup ${index} must be accepted: ${result.message || ''}`);
+      }
+      await client.waitForType('done', (msg) => msg.sessionId === session.sessionId);
+      const stored = JSON.parse(fs.readFileSync(path.join(sessionsDir, `${session.sessionId}.json`), 'utf8'));
+      const users = stored.messages.filter(message => message.role === 'user');
+      const assistants = stored.messages.filter(message => message.role === 'assistant');
+      assert(users.length === 4, 'OpenCode must persist initial and three followup user messages');
+      assert(assistants.length === 1, 'OpenCode run must keep one assistant bubble');
+      assert(/initial/.test(assistants[0].content) && /followup3/.test(assistants[0].content), 'OpenCode assistant must retain prefix and followup output');
+      assert(new Set(users.map(message => message.clientMessageId).filter(Boolean)).size === 3, 'Followup client identities must remain unique');
+    } finally { fs.rmSync(cwd, { recursive: true, force: true }); }
+  });
+}
+
 async function runHappyPathRegressionCase({ port, password, tempRoot, configDir, sessionsDir, logsDir, homeDir, codexFixture, tinyPng }) {
   await withAuthedClient(port, password, async ({ client, token }) => {
     const modelConfigMsg = await saveConfigAndWait(
@@ -6765,9 +3442,7 @@ async function runHappyPathRegressionCase({ port, password, tempRoot, configDir,
         templates: [{
           name: 'Regression Unified API',
           apiKey: 'sk-regression',
-          // Keep /model fallback deterministic; an external example domain can
-          // take longer than the WebSocket assertion timeout on slow networks.
-          apiBase: 'http://127.0.0.1:1/v1',
+          apiBase: 'https://example.com/v1',
           upstreamType: 'openai',
           defaultModel: 'custom-regression-model',
           opusModel: 'claude-opus-4-6',
@@ -6780,9 +3455,6 @@ async function runHappyPathRegressionCase({ port, password, tempRoot, configDir,
     assert(modelConfigMsg.config.mode === 'custom', 'Unified API config mode save/load failed');
     assert(modelConfigMsg.config.activeTemplate === 'Regression Unified API', 'Unified API active template save/load failed');
     assert(Array.isArray(modelConfigMsg.config.templates) && modelConfigMsg.config.templates[0]?.apiKey.includes('****'), 'Unified API key should be masked');
-    for (const legacyField of ['opusModel', 'sonnetModel', 'haikuModel']) {
-      assert(!Object.prototype.hasOwnProperty.call(modelConfigMsg.config.templates[0], legacyField), `Legacy ${legacyField} should be ignored and omitted from effective config`);
-    }
 
     const codexConfigMsg = await saveConfigAndWait(
       client,
@@ -6804,16 +3476,22 @@ async function runHappyPathRegressionCase({ port, password, tempRoot, configDir,
     );
     assert(codexSession.mode === 'plan', 'Codex new_session should follow requested mode');
     assert(codexSession.model === null, 'Codex new_session should not inject a default model');
-    assert(codexSession.activeRuntime?.defaultModel === 'custom-regression-model', 'Codex new_session should resolve the provider default model without querying the model API');
+
+    const manualSlashStartIndex = messages.length;
+    client.send(buildAgentMessagePayload({ text: '/clear', sessionId: codexSession.sessionId, mode: 'plan', agent: 'codex' }));
+    await client.waitForType('done', (msg) => msg.sessionId === codexSession.sessionId);
+    const manualSlashSession = readStoredSessionFile(sessionsDir, codexSession.sessionId);
+    assert(manualSlashSession.messages.some((message) => message.role === 'user' && message.content === '/clear'), 'Manually typed /clear should remain ordinary user message content');
+    assert(!messages.slice(manualSlashStartIndex).some((msg) => msg.type === 'session_info' && Array.isArray(msg.messages) && msg.messages.length === 0), 'Manually typed /clear should not clear the session');
 
     const codexModelList = await client.sendAndWaitType(
-      buildAgentMessagePayload({ text: '/model', sessionId: codexSession.sessionId, mode: 'plan', agent: 'codex' }),
+      buildAgentMessagePayload({ text: '/model', command: true, sessionId: codexSession.sessionId, mode: 'plan', agent: 'codex' }),
       'model_list',
       (msg) => msg.agent === 'codex',
     );
     assert(Array.isArray(codexModelList.entries) && codexModelList.entries.some((entry) => entry.value === 'custom-regression-model'), 'Codex /model should return real model entries from Codex cache');
     const codexModelChanged = await client.sendAndWaitType(
-      buildAgentMessagePayload({ text: '/model custom-regression-model', sessionId: codexSession.sessionId, mode: 'plan', agent: 'codex' }),
+      buildAgentMessagePayload({ text: '/model custom-regression-model', command: true, sessionId: codexSession.sessionId, mode: 'plan', agent: 'codex' }),
       'model_changed',
       (msg) => msg.model === 'custom-regression-model',
     );
@@ -6836,10 +3514,9 @@ async function runHappyPathRegressionCase({ port, password, tempRoot, configDir,
     );
     assert(runningSessionList.sessions.some((s) => s.id === firstMessageSession.sessionId && s.isRunning), 'Running Codex session should be marked as isRunning');
     await client.waitForType('done', (msg) => msg.sessionId === firstMessageSession.sessionId);
-    const spawnLine = findProcessLogLine(logsDir, firstMessageSession.sessionId, 'codex_app_turn_start');
+    const spawnLine = findProcessLogLine(logsDir, firstMessageSession.sessionId, 'process_spawn');
     const spawnArgs = spawnLine ? (JSON.parse(spawnLine).args || '') : '';
-    const appTurnLog = spawnLine ? JSON.parse(spawnLine) : null;
-    assert(appTurnLog?.attachmentCount === 1 && !spawnLine.includes('--search'), 'Codex App Server should receive one local image without unsupported --search flags');
+    assert(spawnLine && !spawnLine.includes('--search') && spawnLine.includes('--image'), 'Codex exec should attach images and not append unsupported --search flag');
     const runtimeToml = fs.readFileSync(path.join(configDir, 'codex-runtime-home', 'config.toml'), 'utf8');
     assert(runtimeToml.includes('preferred_auth_method = "apikey"'), 'Codex unified runtime should write isolated runtime auth mode');
     assert(runtimeToml.includes('name = "Regression Unified API"'), 'Codex unified runtime should point at the active unified API template');
@@ -6848,7 +3525,7 @@ async function runHappyPathRegressionCase({ port, password, tempRoot, configDir,
     assert(spawnArgs.includes('-c model_provider="openai_compat"'), 'Codex spawn should force openai_compat provider via CLI overrides');
     assert(/-c model_providers\.openai_compat\.base_url="http:\/\/127\.0\.0\.1:\d+\/openai"/.test(spawnArgs), 'Codex spawn should force bridge base_url via CLI overrides');
 
-    client.send(buildAgentMessagePayload({ text: '/compact', sessionId: firstMessageSession.sessionId, mode: 'yolo', agent: 'codex' }));
+    client.send(buildAgentMessagePayload({ text: '/compact', command: true, sessionId: firstMessageSession.sessionId, mode: 'yolo', agent: 'codex' }));
     await client.waitForType('system_message', (msg) => /正在执行 Codex \/compact/.test(msg.message || ''));
     await client.waitForType('done', (msg) => msg.sessionId === firstMessageSession.sessionId);
     const compactDoneMsg = await client.waitForType('system_message', (msg) => /已执行 Codex \/compact/.test(msg.message || ''));
@@ -6872,37 +3549,34 @@ async function runHappyPathRegressionCase({ port, password, tempRoot, configDir,
     assert(/继续执行/.test(autoCompactResume.message || ''), 'Codex auto /compact should announce retry');
     const autoCompactRetryText = await client.waitForType('text_delta', (msg) => /trigger codex context limit/.test(msg.text || ''), 8000);
     assert(/trigger codex context limit/.test(autoCompactRetryText.text || ''), 'Codex auto /compact should replay the failed prompt after compact');
+    await client.waitForType('done', (msg) => msg.sessionId === autoCompactSession.sessionId, 8000);
 
-    const claudeModelCwd = path.join(tempRoot, 'claude-model-space');
-    mkdirp(claudeModelCwd);
+    const claudeOneMCwd = path.join(tempRoot, 'claude-1m-space');
+    mkdirp(claudeOneMCwd);
     const claudeModelSession = await client.sendAndWaitType(
-      { type: 'new_session', agent: 'claude', cwd: claudeModelCwd, mode: 'yolo' },
+      { type: 'new_session', agent: 'claude', cwd: claudeOneMCwd, mode: 'yolo' },
       'session_info',
-      (msg) => msg.agent === 'claude' && msg.cwd === claudeModelCwd,
+      (msg) => msg.agent === 'claude' && msg.cwd === claudeOneMCwd,
     );
+    const claudeModelList = await client.sendAndWaitType(
+      buildAgentMessagePayload({ text: '/model', command: true, sessionId: claudeModelSession.sessionId, mode: 'yolo', agent: 'claude' }),
+      'model_list',
+      (msg) => msg.agent === 'claude' && msg.current === 'default',
+    );
+    assert(Array.isArray(claudeModelList.entries) && claudeModelList.entries.some((entry) => entry.alias === 'sonnet[1m]'), 'Claude /model should expose Sonnet 1M option');
+    assert(claudeModelList.entries.some((entry) => entry.alias === 'opus[1m]'), 'Claude /model should expose Opus 1M option');
     const claudeModelChanged = await client.sendAndWaitType(
-      buildAgentMessagePayload({ text: '/model claude-session-override', sessionId: claudeModelSession.sessionId, mode: 'yolo', agent: 'claude' }),
+      buildAgentMessagePayload({ text: '/model sonnet[1m]', command: true, sessionId: claudeModelSession.sessionId, mode: 'yolo', agent: 'claude' }),
       'model_changed',
-      (msg) => msg.model === 'claude-session-override',
+      (msg) => msg.model === 'sonnet[1m]',
     );
-    assert(claudeModelChanged.model === 'claude-session-override', 'Claude /model should persist a literal session model override');
-    client.send(buildAgentMessagePayload({ text: 'use selected claude model', sessionId: claudeModelSession.sessionId, mode: 'yolo', agent: 'claude' }));
+    assert(claudeModelChanged.model === 'sonnet[1m]', 'Claude /model should accept Sonnet 1M alias');
+    client.send(buildAgentMessagePayload({ text: 'use sonnet 1m', sessionId: claudeModelSession.sessionId, mode: 'yolo', agent: 'claude' }));
     await client.waitForType('done', (msg) => msg.sessionId === claudeModelSession.sessionId);
-    const claudeModelSpawnLine = findProcessLogLine(logsDir, claudeModelSession.sessionId, 'process_spawn');
-    assert(claudeModelSpawnLine && claudeModelSpawnLine.includes('--model claude-session-override'), 'Claude CLI startup args should use the current session model override');
-    const storedClaudeModelSession = JSON.parse(fs.readFileSync(path.join(sessionsDir, `${claudeModelSession.sessionId}.json`), 'utf8'));
-    assert(storedClaudeModelSession.model === 'claude-session-override', 'Claude session model override should be stored without changing provider defaults');
-
-    for (const inheritedName of ['constructor', '__proto__']) {
-      const changed = await client.sendAndWaitType(
-        buildAgentMessagePayload({ text: `/model ${inheritedName}`, sessionId: claudeModelSession.sessionId, mode: 'yolo', agent: 'claude' }),
-        'model_changed',
-        (msg) => msg.model === inheritedName,
-      );
-      assert(changed.model === inheritedName, `Claude /model should treat ${inheritedName} as a literal custom model name`);
-    }
-    const storedCustomModelSession = readStoredSessionFile(sessionsDir, claudeModelSession.sessionId);
-    assert(storedCustomModelSession.model === '__proto__', 'Claude /model must not resolve inherited object properties as model mappings');
+    const claudeOneMSpawnLine = findProcessLogLine(logsDir, claudeModelSession.sessionId, 'process_spawn');
+    assert(claudeOneMSpawnLine && claudeOneMSpawnLine.includes('claude-sonnet-4-6[1m]'), 'Claude /model Sonnet 1M should pass the real 1M model value to CLI');
+    const storedClaudeOneMSession = JSON.parse(fs.readFileSync(path.join(sessionsDir, `${claudeModelSession.sessionId}.json`), 'utf8'));
+    assert(storedClaudeOneMSession.model === 'claude-sonnet-4-6[1m]', 'Claude /model should persist the real 1M model value');
 
     const claudeAttachment = await uploadAttachment(port, token, {
       filename: 'claude-test.png',
@@ -6916,13 +3590,13 @@ async function runHappyPathRegressionCase({ port, password, tempRoot, configDir,
     );
     await client.waitForType('done', (msg) => msg.sessionId === claudeImageSession.sessionId);
     const claudeSpawnLine = findProcessLogLine(logsDir, claudeImageSession.sessionId, 'process_spawn');
-    assert(claudeSpawnLine && claudeSpawnLine.includes('--input-format stream-json'), 'Claude image message should use stream-json input');
+    assert(claudeSpawnLine && claudeSpawnLine.includes('--input-format stream-json'), 'Claude image message should switch stdin to stream-json');
     const storedClaudeSession = JSON.parse(fs.readFileSync(path.join(sessionsDir, `${claudeImageSession.sessionId}.json`), 'utf8'));
     assert(Array.isArray(storedClaudeSession.messages?.[0]?.attachments) && storedClaudeSession.messages[0].attachments.length === 1, 'Claude message should persist attachment metadata');
-    const claudeSettingsPath = path.join(configDir, 'claude-runtime-settings.json');
+    const claudeSettingsPath = path.join(homeDir, '.claude', 'settings.json');
     const claudeSettings = JSON.parse(fs.readFileSync(claudeSettingsPath, 'utf8'));
-    assert(claudeSettings.env?.ANTHROPIC_API_KEY, 'Claude unified runtime should inject ANTHROPIC_API_KEY into isolated settings');
-    assert(claudeSettings.env?.ANTHROPIC_AUTH_TOKEN === claudeSettings.env?.ANTHROPIC_API_KEY, 'Claude unified runtime should prevent host OAuth credentials from bypassing the local bridge');
+    assert(claudeSettings.env?.ANTHROPIC_API_KEY, 'Claude unified runtime should write ANTHROPIC_API_KEY');
+    assert(!claudeSettings.env?.ANTHROPIC_AUTH_TOKEN, 'Claude unified runtime should not write ANTHROPIC_AUTH_TOKEN');
 
     const nativeSessions = await client.sendAndWaitType(
       { type: 'list_native_sessions' },
@@ -6941,7 +3615,7 @@ async function runHappyPathRegressionCase({ port, password, tempRoot, configDir,
       { type: 'list_codex_sessions' },
       'codex_sessions',
     );
-    const importedCodexItem = codexSessions.groups.flatMap((g) => g.sessions).find((item) => item.threadId === codexFixture.threadId);
+    const importedCodexItem = codexSessions.sessions.find((item) => item.threadId === codexFixture.threadId);
     assert(importedCodexItem, 'Codex session listing failed');
 
     const importedCodex = await client.sendAndWaitType(
@@ -6970,6 +3644,21 @@ async function runHappyPathRegressionCase({ port, password, tempRoot, configDir,
 }
 
 async function main() {
+  const agentRuntimeRegression = spawnSync(process.execPath, [AGENT_RUNTIME_REGRESSION_PATH], {
+    cwd: REPO_DIR,
+    encoding: 'utf8',
+  });
+  if (agentRuntimeRegression.status !== 0) {
+    throw new Error(`agent runtime regression failed\n${agentRuntimeRegression.stdout || ''}${agentRuntimeRegression.stderr || ''}`);
+  }
+  const cacheStreamingRegression = spawnSync(process.execPath, [CACHE_STREAMING_REGRESSION_PATH], {
+    cwd: REPO_DIR,
+    encoding: 'utf8',
+  });
+  if (cacheStreamingRegression.status !== 0) {
+    throw new Error(`cache streaming regression failed\n${cacheStreamingRegression.stdout || ''}${cacheStreamingRegression.stderr || ''}`);
+  }
+
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'webcoding-regression-'));
   try {
     const configDir = path.join(tempRoot, 'config');
@@ -6992,7 +3681,6 @@ async function main() {
 
     createFakeClaudeHistory(homeDir);
     const codexFixture = createFakeCodexHistory(homeDir);
-    const piFixture = createFakePiHistory(homeDir);
     const expiredAttachmentFixture = createExpiredAttachmentFixture(sessionsDir);
 
     const port = await getFreePort();
@@ -7001,7 +3689,6 @@ async function main() {
       '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c6360000000020001e221bc330000000049454e44ae426082',
       'hex',
     );
-    const claudeEnvCapturePath = path.join(tempRoot, 'claude-env-captures.jsonl');
 
     const serverEnv = {
       PORT: String(port),
@@ -7010,13 +3697,9 @@ async function main() {
       CC_WEB_SESSIONS_DIR: sessionsDir,
       CC_WEB_LOGS_DIR: logsDir,
       HOME: homeDir,
-      CLAUDE_PATH: './scripts/mock-claude.js',
+      CLAUDE_PATH: MOCK_CLAUDE,
       CODEX_PATH: MOCK_CODEX,
-      PI_PATH: MOCK_PI,
-      PI_CODING_AGENT_SESSION_DIR: '~/pi-native-sessions',
-      CC_WEB_PI_TRANSPORT: 'rpc',
-      MOCK_CLAUDE_ENV_CAPTURE: claudeEnvCapturePath,
-      CC_WEB_CLI_ENV_PASSTHROUGH: 'MOCK_CLAUDE_ENV_CAPTURE',
+      OPENCODE_PATH: MOCK_OPENCODE,
     };
 
     await withServer(serverEnv, async (serverHandle) => {
@@ -7029,35 +3712,18 @@ async function main() {
         logsDir,
         homeDir,
         codexFixture,
-        piFixture,
         expiredAttachmentFixture,
         tinyPng,
-        claudeEnvCapturePath,
+        serverTarget: 'server.ts',
         serverEnv,
         serverHandle,
       };
       const runner = createTestRunner();
-      await runner.run('agent runtime environment passthrough', () => runAgentRuntimeEnvironmentRegressionCase(ctx));
-      await runner.run('claude run cost ledger idempotency', () => runClaudeCostLedgerRegressionCase(ctx));
-      await runner.run('claude slash probe environment isolation', () => runClaudeSlashProbeEnvironmentRegressionCase(ctx));
-      await runner.run('claude persistent stream client lifecycle', () => runClaudeStreamClientLifecycleRegressionCase(ctx));
-      await runner.run('codex app server client lifecycle', () => runCodexAppServerClientLifecycleRegressionCase(ctx));
-      await runner.run('pi rpc client lifecycle cleanup', () => runPiRpcClientLifecycleRegressionCase(ctx));
-      await runner.run('custom CLI directories and server limits', () => runCustomCliDirectoriesRegressionCase(ctx));
-      await runner.run('directory browser open and create folder', () => runDirectoryBrowserRegressionCase(ctx));
-      await runner.run('cross-platform persistent deployment scripts', () => runDeploymentScriptsRegressionCase(ctx));
-      await runner.run('provider API endpoint normalization', () => runApiEndpointNormalizationRegressionCase(ctx));
-      await runner.run('frontend runtime error retention', () => runFrontendErrorRetentionRegressionCase(ctx));
-      await runner.run('local agent model sources and startup args', () => runLocalAgentModelSourcesRegressionCase(ctx));
-      await runner.run('dynamic provider model discovery', () => runDynamicProviderModelDiscoveryRegressionCase(ctx));
+      await runner.run('fetch_models apiBase version compatibility', () => runFetchModelsApiBaseCompatibilityRegressionCase(ctx));
       await runner.run('bridge ignores legacy reasoning effort config', () => runBridgeReasoningEffortRegressionCase(ctx));
       await runner.run('bridge responses fallback', () => runBridgeResponsesFallbackRegressionCase(ctx));
-      await runner.run('bridge empty messages schema fallback', () => runBridgeEmptyMessagesFallbackRegressionCase(ctx));
-      await runner.run('bridge type-less Responses messages to Anthropic', () => runBridgeTypelessResponsesToAnthropicRegressionCase(ctx));
-      await runner.run('bridge explicit chat endpoint reverse fallback', () => runBridgeChatEndpointReverseFallbackRegressionCase(ctx));
       await runner.run('bridge responses 404 fallback', () => runBridgeResponses404FallbackRegressionCase(ctx));
       await runner.run('bridge streaming passthrough', () => runBridgeStreamingPassthroughRegressionCase(ctx));
-      await runner.run('bridge Chat Completions streaming conversion', () => runBridgeChatStreamingConversionRegressionCase(ctx));
       await runner.run('bridge upstream apiBase version compatibility', () => runBridgeUpstreamApiBaseCompatibilityRegressionCase(ctx));
       await runner.run('bridge stale process refresh', () => runBridgeScriptRefreshRegressionCase(ctx));
       await runner.run('claude local model map from settings', () => runClaudeLocalModelMapRegressionCase(ctx));
@@ -7071,20 +3737,15 @@ async function main() {
       await runner.run('codex ignores legacy reasoning effort config', () => runCodexReasoningEffortRegressionCase(ctx));
       await runner.run('codex bridge protocol normalization', () => runCodexBridgeProtocolNormalizationRegressionCase(ctx));
       await runner.run('codex metadata warning rendering', () => runCodexMetadataWarningRegressionCase(ctx));
+      await runner.run('opencode model resume isolation', () => runOpenCodeModelResumeIsolationRegressionCase(ctx));
+      await runner.run('opencode running message steering', () => runOpenCodeSteeringRegressionCase(ctx));
+      await runner.run('session model picker flow', () => runModelPickerRegressionCase(ctx, { assert, buildAgentMessagePayload, findProcessLogLines, withAuthedClient }));
       await runner.run('auth failures and repeated auth', () => runAuthRegressionCase(ctx));
-      await runner.run('http asset and markdown security', () => runHttpSecurityRegressionCase(ctx));
       await runner.run('runtime error mapping', () => runRuntimeErrorRegressionCase(ctx));
-      await runner.run('pi agent adapter', () => runPiAgentRegressionCase(ctx));
-      await runner.run('pi managed responses runtime', () => runPiManagedRuntimeRegressionCase(ctx));
-      await runner.run('pi unified bridge runtime', () => runPiUnifiedBridgeRegressionCase(ctx));
-      await runner.run('pi native import and fork', () => runPiNativeImportAndForkRegressionCase(ctx));
-      await runner.run('pi rpc interaction reconnect', () => runPiRpcReconnectRegressionCase(ctx));
-      await runner.run('claude and codex interaction reconnect', () => runClaudeCodexInteractionReconnectRegressionCase(ctx));
-      await runner.run('pi headless transport fallback', () => runPiHeadlessFallbackRegressionCase(ctx));
-      await runner.run('pi rpc configurable capacity', () => runPiRpcCapacityRegressionCase(ctx));
-      await runner.run('headless parity interactive and slash', () => runHeadlessParityRegressionCase(ctx));
       await runner.run('attachment boundary handling', () => runAttachmentBoundaryRegressionCase(ctx));
       await runner.run('expired attachment cleanup', () => runExpiredAttachmentCleanupRegressionCase(ctx));
+      await runner.run('notify feishu validation', () => runNotifyFeishuValidationRegressionCase(ctx));
+      await runner.run('session delete attachment cleanup', () => runSessionDeleteAttachmentCleanupRegressionCase(ctx));
       await runner.run('websocket guard rails', () => runWebSocketGuardRegressionCase(ctx));
       await runner.run('concurrent sessions and multi-client attachment', () => runConcurrentSessionsRegressionCase(ctx));
       await runner.run('websocket reconnect resume', () => runReconnectResumeRegressionCase(ctx));
@@ -7095,7 +3756,6 @@ async function main() {
       runner.finish();
     });
   } finally {
-    await cleanupRegressionBridgeProcesses(tempRoot);
     fs.rmSync(tempRoot, { recursive: true, force: true });
   }
 }

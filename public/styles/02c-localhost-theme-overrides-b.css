@@ -1,0 +1,372 @@
+/* Localhost theme component overrides, second cascade segment. */
+html[data-theme="localhost"] .msg {
+  gap: 12px;
+}
+html[data-theme="localhost"] .msg-avatar {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: #f8fafc;
+}
+html[data-theme="localhost"] .msg.user .msg-avatar,
+html[data-theme="localhost"] .msg.assistant .msg-avatar {
+  background: #f8fafc;
+}
+html[data-theme="localhost"] .msg-bubble {
+  padding: 12px 14px;
+  border-radius: 14px;
+}
+html[data-theme="localhost"] .msg.user .msg-bubble,
+html[data-theme="localhost"] .msg.assistant .msg-bubble {
+  background: #ffffff;
+}
+html[data-theme="localhost"] .msg.user .msg-bubble {
+  border-color: rgba(15, 138, 167, 0.16);
+}
+html[data-theme="localhost"] .msg-segment-text,
+html[data-theme="localhost"] .msg-bubble,
+html[data-theme="localhost"] .welcome-list,
+html[data-theme="localhost"] .project-picker-summary,
+html[data-theme="localhost"] .project-picker-item-path,
+html[data-theme="localhost"] .import-item-title,
+html[data-theme="localhost"] .import-item-meta,
+html[data-theme="localhost"] .settings-inline-note,
+html[data-theme="localhost"] .agent-context-copy,
+html[data-theme="localhost"] .insights-detail-item,
+html[data-theme="localhost"] .git-panel-body,
+html[data-theme="localhost"] .git-panel-scroll,
+html[data-theme="localhost"] .git-panel-status-branch,
+html[data-theme="localhost"] .git-panel-status-track,
+html[data-theme="localhost"] .new-chat-dropdown button,
+html[data-theme="localhost"] .session-item-title {
+  color: var(--text-secondary);
+}
+html[data-theme="localhost"] .input-area {
+  background: #ffffff;
+  padding: 6px 12px;
+}
+html[data-theme="localhost"] .quick-message-panel {
+  max-width: min(860px, 100%);
+  margin: 0 auto 6px;
+  border: 1px solid var(--border-color);
+  box-shadow: none;
+}
+html[data-theme="localhost"] .input-toolbar {
+  gap: 6px;
+  max-width: min(860px, 100%);
+  margin: 0 auto 6px;
+}
+html[data-theme="localhost"] .input-toolbar-btn {
+  height: 30px;
+  padding: 0 3px;
+  gap: 3px;
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  background: #ffffff;
+  color: var(--text-secondary);
+  box-shadow: none;
+  transform: none;
+}
+html[data-theme="localhost"] .input-toolbar-btn svg {
+  flex-shrink: 0;
+}
+html[data-theme="localhost"] .quick-message-toggle[aria-expanded="true"],
+html[data-theme="localhost"] .voice-input-btn[aria-pressed="true"],
+html[data-theme="localhost"] .input-toolbar-btn:hover {
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+  border-color: var(--border-color);
+}
+html[data-theme="localhost"] .voice-input-btn.recording {
+  background: rgba(220, 38, 38, 0.08);
+  color: var(--danger);
+}
+html[data-theme="localhost"] .input-wrapper {
+  padding: 6px 10px;
+  max-width: min(860px, 100%);
+  border-radius: 10px;
+  border: 1px solid var(--border-color);
+  background: #ffffff;
+  box-shadow: none;
+}
+html[data-theme="localhost"] .input-wrapper:focus-within {
+  box-shadow: 0 0 0 2px rgba(15, 138, 167, 0.12);
+}
+html[data-theme="localhost"] .send-btn,
+html[data-theme="localhost"] .abort-btn {
+  width: 34px;
+  height: 34px;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  box-shadow: none;
+  transform: none;
+}
+html[data-theme="localhost"] .send-btn {
+  background: var(--btn-primary-bg);
+  color: #ffffff;
+  border-color: rgba(15, 138, 167, 0.2);
+}
+html[data-theme="localhost"] .abort-btn {
+  background: #ffffff;
+  color: var(--danger);
+}
+html[data-theme="localhost"] .new-chat-dropdown {
+  top: 58px;
+  padding: 6px;
+  background: rgba(255, 255, 255, 0.98);
+}
+html[data-theme="localhost"] .new-chat-dropdown button {
+  min-height: 42px;
+  border: 1px solid transparent;
+  border-radius: var(--button-radius);
+  margin-bottom: 2px;
+}
+html[data-theme="localhost"] .new-chat-dropdown button:last-child {
+  margin-bottom: 0;
+}
+html[data-theme="localhost"] .new-chat-dropdown button:hover {
+  background: rgba(15, 138, 167, 0.08);
+  border-color: rgba(15, 138, 167, 0.18);
+  transform: translateY(-1px);
+}
+html[data-theme="localhost"] .dropdown-divider {
+  border-top: 1px solid var(--border-color);
+  margin: 4px 0;
+}
+html[data-theme="localhost"] #import-session-btn {
+  border-top: none !important;
+}
+html[data-theme="localhost"] #import-session-btn:hover {
+  color: var(--accent);
+  background: rgba(15, 138, 167, 0.08);
+  border-color: rgba(15, 138, 167, 0.18);
+  transform: translateY(-1px);
+}
+html[data-theme="localhost"] #import-session-btn:hover::before {
+  opacity: 0.8;
+  color: currentColor;
+}
+html[data-theme="localhost"] .project-group {
+  border-radius: 14px;
+  overflow: hidden;
+  border-color: rgba(148, 163, 184, 0.18);
+}
+html[data-theme="localhost"] .project-group-header {
+  border: none;
+  border-bottom: 1px solid #eef2f7;
+  border-radius: 0;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.98) 0%, rgba(248, 250, 252, 0.92) 100%);
+}
+html[data-theme="localhost"] .project-group.active-project > .project-group-header {
+  border-bottom-color: rgba(15, 138, 167, 0.16);
+}
+html[data-theme="localhost"] .project-group-body {
+  background: transparent;
+  border-left-color: rgba(148, 163, 184, 0.22);
+}
+html[data-theme="localhost"] .project-group-count {
+  background: #f8fafc;
+  color: var(--text-secondary);
+  border-color: rgba(148, 163, 184, 0.24);
+}
+html[data-theme="localhost"] .project-picker-item-tag {
+  background: rgba(15, 138, 167, 0.08);
+  color: var(--accent);
+}
+html[data-theme="localhost"] .project-picker-item-count,
+html[data-theme="localhost"] .project-picker-total,
+html[data-theme="localhost"] .session-item-updated,
+html[data-theme="localhost"] .git-insights-clean,
+html[data-theme="localhost"] .git-insights-badge,
+html[data-theme="localhost"] .git-tree-badge,
+html[data-theme="localhost"] .git-tree-folder-count,
+html[data-theme="localhost"] .git-tree-file-meta {
+  background: #f8fafc;
+  color: var(--text-secondary);
+}
+html[data-theme="localhost"] .git-tree-badge,
+html[data-theme="localhost"] .git-tree-folder-count,
+html[data-theme="localhost"] .git-tree-file-meta {
+  border-color: rgba(148, 163, 184, 0.22);
+}
+html[data-theme="localhost"] .settings-overlay,
+html[data-theme="localhost"] .modal-overlay {
+  backdrop-filter: blur(8px);
+}
+html[data-theme="localhost"] .settings-panel,
+html[data-theme="localhost"] .modal-panel,
+html[data-theme="localhost"] .option-picker,
+html[data-theme="localhost"] .chat-agent-menu {
+  background: rgba(255, 255, 255, 0.98);
+}
+html[data-theme="localhost"] .agent-context-card {
+  background: rgba(15, 138, 167, 0.05);
+}
+html[data-theme="localhost"] .agent-context-kicker {
+  color: var(--accent);
+}
+html[data-theme="localhost"] .settings-field input,
+html[data-theme="localhost"] .settings-select,
+html[data-theme="localhost"] .modal-select,
+html[data-theme="localhost"] .modal-text-input,
+html[data-theme="localhost"] .force-change-form input,
+html[data-theme="localhost"] .login-box input,
+html[data-theme="localhost"] .themed-textarea {
+  background: #ffffff;
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  color: var(--text-primary);
+}
+html[data-theme="localhost"] .settings-field input:focus,
+html[data-theme="localhost"] .settings-select:focus,
+html[data-theme="localhost"] .modal-select:focus,
+html[data-theme="localhost"] .modal-text-input:focus,
+html[data-theme="localhost"] .force-change-form input:focus,
+html[data-theme="localhost"] .login-box input:focus,
+html[data-theme="localhost"] .themed-textarea:focus {
+  border-color: rgba(15, 138, 167, 0.3);
+  box-shadow: 0 0 0 1px rgba(15, 138, 167, 0.35), 0 0 0 4px rgba(15, 138, 167, 0.06);
+}
+html[data-theme="localhost"] .attachment-chip,
+html[data-theme="localhost"] .attachment-tray-note,
+html[data-theme="localhost"] .msg-attachment-label,
+html[data-theme="localhost"] .welcome-panel,
+html[data-theme="localhost"] .project-picker-item,
+html[data-theme="localhost"] .insights-hero,
+html[data-theme="localhost"] .insights-card,
+html[data-theme="localhost"] .git-panel-status-summary,
+html[data-theme="localhost"] .git-tree-folder-header,
+html[data-theme="localhost"] .git-tree-file-row,
+html[data-theme="localhost"] .welcome-stats {
+  background: #ffffff;
+}
+html[data-theme="localhost"] .git-tree-folder-header,
+html[data-theme="localhost"] .git-tree-file-row {
+  padding: 8px 10px;
+}
+html[data-theme="localhost"] .git-tree-folder-header {
+  margin-bottom: 4px;
+}
+html[data-theme="localhost"] .git-tree-file-row {
+  padding-top: 7px;
+  padding-bottom: 7px;
+}
+html[data-theme="localhost"] .git-tree-folder-leading,
+html[data-theme="localhost"] .git-tree-file-leading {
+  width: 18px;
+}
+html[data-theme="localhost"] .git-tree-folder-main,
+html[data-theme="localhost"] .git-tree-file-main {
+  gap: 3px;
+}
+html[data-theme="localhost"] .git-tree-folder-trailing,
+html[data-theme="localhost"] .git-tree-file-trailing {
+  gap: 6px;
+}
+html[data-theme="localhost"] .git-tree-folder-count,
+html[data-theme="localhost"] .git-tree-badge,
+html[data-theme="localhost"] .git-tree-action-btn,
+html[data-theme="localhost"] .git-tree-stage-btn {
+  min-height: 26px;
+  padding: 0 8px;
+}
+html[data-theme="localhost"] .git-tree-action-btn,
+html[data-theme="localhost"] .git-tree-stage-btn {
+  min-width: 0;
+}
+html[data-theme="localhost"] .git-tree-action-btn svg,
+html[data-theme="localhost"] .git-tree-stage-btn svg {
+  width: 12px;
+  height: 12px;
+}
+html[data-theme="localhost"] .git-tree-file-actions {
+  gap: 4px;
+}
+html[data-theme="localhost"] .git-tree-folder-header:hover,
+html[data-theme="localhost"] .git-tree-file-row:hover {
+  transform: translateY(-1px);
+}
+html[data-theme="localhost"] .git-tree-children {
+  gap: 5px;
+  margin-left: 6px;
+  padding-left: 10px;
+  border-left: 1px solid rgba(148, 163, 184, 0.28);
+}
+html[data-theme="localhost"] .git-tree-folder:not(.collapsed) > .git-tree-children {
+  border-left-color: rgba(15, 138, 167, 0.32);
+}
+html[data-theme="localhost"] .git-tree-folder-rail::before,
+html[data-theme="localhost"] .git-tree-file-leading::before {
+  width: 1px;
+  background: linear-gradient(180deg, rgba(15, 138, 167, 0.22) 0%, rgba(148, 163, 184, 0.28) 100%);
+}
+html[data-theme="localhost"] .git-tree-folder-rail::after,
+html[data-theme="localhost"] .git-tree-file-leading::after {
+  width: 6px;
+  height: 6px;
+  background: rgba(15, 138, 167, 0.28);
+}
+html[data-theme="localhost"] .git-tree-file-marker {
+  border-color: rgba(15, 138, 167, 0.2);
+  background: #ffffff;
+}
+html[data-theme="localhost"] .git-tree-folder-header:hover,
+html[data-theme="localhost"] .git-tree-file-row:hover {
+  box-shadow: 0 10px 20px rgba(15, 23, 42, 0.06);
+  border-color: rgba(15, 138, 167, 0.26);
+}
+html[data-theme="localhost"] .git-tree-action-btn:hover,
+html[data-theme="localhost"] .git-tree-stage-btn:hover {
+  color: var(--text-primary) !important;
+}
+html[data-theme="localhost"] .welcome-stats {
+  border: 1px solid var(--border-color);
+  border-radius: 12px;
+}
+html[data-theme="localhost"] .welcome-stat {
+  border-right: 1px solid var(--border-color);
+}
+html[data-theme="localhost"] .welcome-list code,
+html[data-theme="localhost"] .chat-cwd {
+  background: #f8fafc;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+}
+html[data-theme="localhost"] .workspace-insights-scroll,
+html[data-theme="localhost"] .git-panel-scroll {
+  padding-top: 14px;
+}
+html[data-theme="localhost"] .git-panel-header,
+html[data-theme="localhost"] .git-panel-toolbar,
+html[data-theme="localhost"] .chat-header,
+html[data-theme="localhost"] .app-topbar,
+html[data-theme="localhost"] .input-area {
+  box-shadow: inset 0 -1px 0 rgba(255, 255, 255, 0.6);
+}
+@media (max-width: 480px) {
+  html[data-theme="localhost"] .input-toolbar {
+    gap: 4px;
+    margin-bottom: 5px;
+  }
+  html[data-theme="localhost"] .input-toolbar-btn {
+    gap: 2px;
+    border-radius: 3px;
+  }
+  html[data-theme="localhost"] .input-toolbar-btn svg {
+    width: 14px;
+    height: 14px;
+  }
+}
+html[data-theme="localhost"] .session-loading-card {
+  backdrop-filter: blur(12px);
+}
+html[data-theme="localhost"] .session-loading-badge {
+  border: 1px solid var(--border-color);
+  border-radius: 999px;
+}
+html[data-theme="localhost"] .session-loading-title {
+  font-size: 20px;
+}
+html[data-theme="localhost"] .localfile-pre {
+  border-radius: 12px;
+}

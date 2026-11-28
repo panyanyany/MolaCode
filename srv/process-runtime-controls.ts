@@ -1,0 +1,299 @@
+// Runtime controls：处理停止任务、失败重试和运行中 steer 的控制面操作。
+
+import { stopRelayDevelopment } from './relay-session-actions';
+import { markPendingThreadCarryover } from './session-thread-carryover';
+import type { SessionContextReset } from './session-context-reset';
+import { buildManualRetryPrompt } from './codex-carryover';
+import { classifyCodexTurnError } from './codex-turn-error';
+import { createMessageId } from './message-identity';
+import { requestProcessStop } from './process-stop';
+import type { PlogFn, RuntimeEntryLike, SessionLike, ViewerLike, WsSendFn } from './process-runner-types';
+
+type RuntimeControlsDeps = {
+  stopRelaySession?: (session: SessionLike, id?:string) => Promise<unknown>;
+  contextReset: SessionContextReset;
+  activeProcesses: Map<string, RuntimeEntryLike>;
+  codexAppServer: Record<string, any>;
+  wsSessionMap: Map<ViewerLike, string>;
+  wsSend: WsSendFn;
+  plog?: PlogFn;
+  loadSession: (sessionId: string) => SessionLike | null;
+  saveSession: (session: SessionLike) => void;
+  getSessionAgent: (session: SessionLike) => string;
+  isProcessRunning: (pid: number) => boolean;
+  addViewer: (entry: RuntimeEntryLike, viewer: ViewerLike) => void;
+  logCodexSteeringDebug: (entry: RuntimeEntryLike, event: string, payload?: Record<string, any>) => void;
+  logCodexSteeringDebugForSocket: (viewer: ViewerLike, sessionId: string | null, event: string, payload?: Record<string, any>) => void;
+  sendSessionList: (viewer: ViewerLike, options?: Record<string, any>) => void;
+  broadcastSessionSnapshot: (session: SessionLike, entry: RuntimeEntryLike | null, overrides?: Record<string, any>) => boolean | void;
+  broadcastSessionListForSession: (sessionId: string, entry?: RuntimeEntryLike | null, options?: Record<string, any>) => void;
+  handleMessage: (viewer: ViewerLike, message: Record<string, any>, options?: Record<string, any>) => void;
+};
+
+export function createRuntimeControls(deps: RuntimeControlsDeps) {
+  const {
+    activeProcesses,
+    codexAppServer,
+    wsSessionMap,
+    wsSend,
+    plog,
+    loadSession,
+    saveSession,
+    getSessionAgent,
+    isProcessRunning,
+    addViewer,
+    logCodexSteeringDebug,
+    logCodexSteeringDebugForSocket,
+    sendSessionList,
+    broadcastSessionSnapshot,
+    broadcastSessionListForSession,
+    handleMessage,
+  } = deps;
+
+  function handleAbort(ws: ViewerLike, msg: Record<string, any>) {
+    const sessionId = String(msg?.sessionId || wsSessionMap.get(ws) || '').trim();
+    if (!sessionId) return wsSend(ws, { type: 'error', message: 'Session not selected' });
+    const entry = activeProcesses.get(sessionId);
+    plog?.('INFO', 'process_abort_request', {
+      sessionId,
+      hasEntry: !!entry,
+      pid: entry?.pid || null,
+      hasProc: !!entry?.proc,
+      wsAttached: !!entry?.ws,
+      agent: entry?.agent || null,
+    });
+    const session=loadSession(sessionId);
+    if (entry?.agent === 'relay' || session?.agent === 'relay') {
+      if(!session)return wsSend(ws,{type:'error',sessionId,message:'Session not found'});
+      return (deps.stopRelaySession??stopRelayDevelopment)(session,entry?.relaySessionId).then(
+        ()=>wsSend(ws,{type:'done',sessionId}),
+        (error:unknown)=>wsSend(ws,{type:'error',sessionId,message:error instanceof Error?error.message:String(error)}),
+      );
+    }
+    // 等待进程退出或初始化期间也必须允许取消，不能报告 done 后继续执行。
+    if (entry?.stopAgy) {
+      addViewer(entry, ws);
+      void entry.stopAgy().catch((error: unknown) => {
+        plog?.('ERROR', 'agy_interrupt_failed', { sessionId, message: error instanceof Error ? error.message : String(error) });
+        wsSend(ws, { type: 'error', sessionId, message: '停止 Antigravity 任务失败，请检查服务日志。' });
+      });
+      return;
+    }
+    if (entry?.stopOpenCode) {
+      void entry.stopOpenCode().catch((error: unknown) => {
+        plog?.('ERROR', 'opencode_interrupt_failed', { sessionId, message: error instanceof Error ? error.message : String(error), stack: error instanceof Error ? error.stack : null });
+        wsSend(ws, { type: 'error', sessionId, message: '停止 OpenCode 任务失败，请检查服务日志。' });
+      });
+      return;
+    }
+    if (entry?.codexStarting) {
+      entry.cancelCodexStart?.();
+      return;
+    }
+    if (!entry?.pid && !entry?.proc) {
+      plog?.('INFO', 'process_abort_no_active_process', { sessionId });
+      return wsSend(ws, { type: 'done', sessionId });
+    }
+    addViewer(entry, ws);
+    if (entry.codexAppServer) {
+      codexAppServer.interrupt(sessionId).catch((error: unknown) => {
+        plog?.('ERROR', 'codex_app_server_interrupt_failed', {
+          sessionId,
+          message: error instanceof Error ? error.message : String(error),
+        });
+        wsSend(ws, { type: 'error', message: (error instanceof Error ? error.message : undefined) || '停止 Codex 任务失败', sessionId });
+      });
+      return;
+    }
+    try {
+      // SIGTERM/升级 SIGKILL 的策略与运行时看门狗共用 srv/process-stop.ts，避免两份实现漂移。
+      requestProcessStop(entry, {
+        sessionId,
+        reason: 'user_abort',
+        graceMs: 1200,
+        isProcessRunning,
+        plog,
+        logEventPrefix: 'process_abort',
+        // 升级 SIGKILL 前确认这一轮仍是进程表里的当前实例，避免 pid 被复用后误杀无关进程。
+        isStillCurrent: () => activeProcesses.get(sessionId) === entry,
+      });
+    } catch (error: unknown) {
+      plog?.('ERROR', 'process_abort_failed', {
+        sessionId,
+        pid: entry.pid || null,
+        hasProc: !!entry.proc,
+        message: error instanceof Error ? error.message : String(error || 'unknown error'),
+      });
+      wsSend(ws, { type: 'error', message: (error instanceof Error ? error.message : undefined) || '停止任务失败', sessionId });
+    }
+  }
+
+  function handleRetryFailedSession(ws: ViewerLike, msg: Record<string, any>) {
+    const sessionId = String(msg?.sessionId || '').trim();
+    const retryActionId = String(msg?.retryActionId || '').trim();
+    if (!sessionId || !retryActionId) return wsSend(ws, { type: 'error', message: '缺少重试参数', sessionId });
+    if (activeProcesses.has(sessionId)) return wsSend(ws, { type: 'error', message: '当前会话正在处理中，请先等待完成或停止。', sessionId });
+    const session = loadSession(sessionId);
+    if (!session) return wsSend(ws, { type: 'error', message: 'Session not found', sessionId });
+    if (getSessionAgent(session) !== 'codex') return wsSend(ws, { type: 'error', message: '当前重试仅支持 Codex 会话。', sessionId });
+    const messages = Array.isArray(session.messages) ? session.messages : [];
+    const actionMessage = messages.find((message: any) => message?.retryAction?.id === retryActionId);
+    const action = actionMessage?.retryAction || null;
+    if (action?.type !== 'codex_compact_retry') return wsSend(ws, { type: 'error', message: '重试入口已失效。', sessionId });
+    if (action.used) return wsSend(ws, { type: 'error', message: '这次失败已经重试过一次。', sessionId });
+
+    return deps.contextReset.run(sessionId, {
+      prepare(current) {
+        const target = current.messages.find((message: any) => message?.retryAction?.id === retryActionId)?.retryAction;
+        if (target?.type !== 'codex_compact_retry' || target.used) throw new Error('重试入口已失效或已使用。');
+      },
+      apply(current) {
+        const target = current.messages.find((message: any) => message?.retryAction?.id === retryActionId)!.retryAction;
+        markPendingThreadCarryover(current, 'manual_retry');
+        target.used = true;
+        target.usedAt = new Date().toISOString();
+        current.messages.push({ role: 'system', content: '已清空 Codex 原生线程，正在携带去工具化历史消息重试 1 次。', timestamp: target.usedAt });
+      },
+      publish(current) {
+        wsSessionMap.set(ws, sessionId);
+        const synchronized = broadcastSessionSnapshot(current, null, { authoritative: true, replaceMessages: true });
+        sendSessionList(ws, { forceRefresh: true });
+        wsSend(ws, { type: 'system_message', message: current.messages[current.messages.length - 1]?.content, sessionId });
+        return synchronized;
+      },
+      resume(current) {
+        handleMessage(ws, { type: 'message', sessionId,
+          text: buildManualRetryPrompt(current),
+          mode: current.permissionMode || 'yolo',
+        }, { hideInHistory: true });
+      },
+    }).then(result => {
+      if (!result.synchronized) wsSend(ws, { type: 'error', sessionId, message: '重试已提交，但实时同步失败，请重新载入会话。' });
+    }).catch(error => wsSend(ws, { type: 'error', sessionId, message: error instanceof Error ? error.message : String(error) }));
+  }
+
+  // 校验会话能力后，把运行中消息交给当前 Agent 的原生回合。
+  function handleSteer(ws: ViewerLike, msg: Record<string, any>) {
+    const sessionId = String(msg?.sessionId || wsSessionMap.get(ws) || '').trim();
+    const text = typeof msg?.text === 'string' ? msg.text.trim() : '';
+    const clientMessageId = typeof msg?.clientMessageId === 'string' ? msg.clientMessageId.trim() : '';
+    if (!sessionId || !text) {
+      logCodexSteeringDebugForSocket(ws, sessionId || null, 'rejected-invalid-input', {
+        clientMessageId: clientMessageId || null,
+        hasText: !!text,
+      });
+      return wsSend(ws, { type: 'steer_result', sessionId, accepted: false, message: '运行中追加消息不能为空。', clientMessageId, text });
+    }
+    const session = loadSession(sessionId);
+    const entry = activeProcesses.get(sessionId);
+    const agent = session && getSessionAgent(session);
+    const steerAgy = agent === 'agy' ? entry?.steerAgy : undefined;
+    const steerOpenCode = agent === 'opencode' ? entry?.steerOpenCode : undefined;
+    if (!session || !entry || entry.finalized || (!steerAgy && !steerOpenCode && (agent !== 'codex' || !entry.codexAppServer))) {
+      logCodexSteeringDebugForSocket(ws, sessionId, 'rejected-not-running', {
+        clientMessageId: clientMessageId || null,
+        sessionFound: !!session,
+        agent: session ? getSessionAgent(session) : null,
+        activeProcessPresent: !!entry,
+        codexAppServerPresent: !!entry?.codexAppServer,
+        activeTurnId: entry?.codexTurnState?.snapshot?.activeTurnId || null,
+      });
+      return wsSend(ws, { type: 'steer_result', sessionId, accepted: false, message: '当前会话不支持运行中追加消息。', clientMessageId, text });
+    }
+    if (steerAgy && !clientMessageId) {
+      return wsSend(ws, { type: 'steer_result', sessionId, accepted: false, message: 'Antigravity 追加缺少消息身份。', clientMessageId, text });
+    }
+    logCodexSteeringDebug(entry, 'accepted-for-dispatch', {
+      clientMessageId: clientMessageId || null,
+      activeProcessPresent: true,
+      activeTurnId: entry.codexTurnState?.snapshot?.activeTurnId || null,
+    });
+    plog?.('INFO', `debug-${agent}-turn:steer-received`, {
+      sessionId,
+      clientMessageId: clientMessageId || null,
+      textLength: text.length,
+      entryTurnCount: entry.codexTurnCount || 0,
+    });
+    logCodexSteeringDebug(entry, 'received', {
+      clientMessageId: clientMessageId || null,
+      textLength: text.length,
+      activeTurnId: entry.codexTurnState?.snapshot?.activeTurnId || null,
+      threadId: entry.codexTurnState?.snapshot?.threadId || null,
+    });
+    addViewer(entry, ws);
+    const pendingSession = loadSession(sessionId) || session;
+    pendingSession.messages = Array.isArray(pendingSession.messages) ? pendingSession.messages : [];
+    const alreadyPersisted = pendingSession.messages.some((message: any) => message?.clientMessageId === clientMessageId);
+    if (!alreadyPersisted) {
+      const now = new Date().toISOString();
+      pendingSession.messages.push({
+        role: 'user',
+        ...(steerAgy ? { messageId: createMessageId() } : {}),
+        content: text,
+        attachments: [],
+        timestamp: now,
+        clientMessageId: clientMessageId || undefined,
+      });
+      pendingSession.updated = now;
+      saveSession(pendingSession);
+      broadcastSessionSnapshot(pendingSession, entry);
+      broadcastSessionListForSession(sessionId, entry);
+    }
+    const delivery = steerAgy ? steerAgy(text, clientMessageId, alreadyPersisted)
+      : steerOpenCode ? steerOpenCode(text, clientMessageId) : codexAppServer.steer(sessionId, text, clientMessageId);
+    return delivery.then((result: any) => {
+      plog?.('INFO', `debug-${agent}-turn:steer-accepted`, {
+        sessionId,
+        clientMessageId: clientMessageId || null,
+        textLength: text.length,
+        fallback: !!result?.fallback,
+        turnId: result?.turnId || null,
+      });
+      logCodexSteeringDebug(entry, 'accepted', {
+        clientMessageId: clientMessageId || null,
+        textLength: text.length,
+        fallback: !!result?.fallback,
+        turnId: result?.turnId || null,
+      });
+      wsSend(ws, {
+        type: 'steer_result',
+        accepted: true,
+        sessionId,
+        clientMessageId,
+        text,
+        fallback: !!result?.fallback,
+        turnId: result?.turnId || null,
+      });
+    }).catch((error: unknown) => {
+      // steer 失败也保留用户消息，避免网络或协议错误造成静默丢消息；用户可从输入框重试。
+      plog?.('WARN', steerAgy ? 'agy_acp_steer_rejected' : steerOpenCode ? 'opencode_service_steer_rejected' : 'codex_app_server_steer_rejected', {
+        sessionId,
+        clientMessageId: clientMessageId || null,
+        message: error instanceof Error ? error.message : String(error),
+        code: (error as any)?.code || null,
+        stack: error instanceof Error ? error.stack : null,
+      });
+      logCodexSteeringDebug(entry, 'rejected', {
+        clientMessageId: clientMessageId || null,
+        message: error instanceof Error ? error.message : String(error),
+        code: (error as any)?.code || null,
+        stack: error instanceof Error ? error.stack : null,
+      });
+      wsSend(ws, {
+        type: 'steer_result',
+        accepted: false,
+        sessionId,
+        message: (error instanceof Error ? error.message : undefined) || '运行中追加消息失败',
+        clientMessageId,
+        text,
+        ...(steerAgy ? {} : { errorKind: classifyCodexTurnError(error) }),
+      });
+    });
+  }
+
+  return {
+    handleAbort,
+    handleRetryFailedSession,
+    handleSteer,
+  };
+}

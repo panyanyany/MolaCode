@@ -1,0 +1,177 @@
+/* Project group rows, actions, and grouped session containers. */
+/* === Project Groups === */
+.project-group {
+  margin-bottom: 6px;
+  border: 2px solid var(--line);
+  border-radius: 0;
+  overflow: hidden;
+  background: var(--surface);
+  box-shadow: 4px 4px 0 var(--line);
+}
+.project-group-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  cursor: pointer;
+  position: relative;
+  transition: background 140ms, border-color 140ms, box-shadow 140ms, transform 140ms;
+  border-bottom: 2px solid var(--line);
+  background: var(--surface);
+  user-select: none;
+}
+.project-group-header:hover {
+  background: var(--bg-secondary);
+  transform: translate(1px, 1px);
+}
+.project-group.active-project > .project-group-header {
+  border-left: none;
+  border-bottom-color: var(--line);
+  background: var(--yellow);
+}
+.project-group-chevron {
+  font-size: 10px;
+  color: var(--text-muted);
+  transition: transform 150ms, color 120ms;
+  flex-shrink: 0;
+  width: 10px;
+  text-align: center;
+}
+.project-group-header:hover .project-group-chevron {
+  color: var(--text-primary);
+}
+.project-group-header:not(.collapsed) .project-group-chevron {
+  transform: rotate(90deg);
+}
+.project-group-main {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+}
+.project-group-copy {
+  flex: 1;
+  min-width: 0;
+}
+.project-group-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  min-width: 20px;
+  padding: 2px 5px;
+  border: 2px solid var(--line);
+  border-radius: var(--button-radius);
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.2;
+}
+.project-group-name {
+  display: block;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  line-height: 1.35;
+}
+.project-group-path {
+  font-size: 11px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  line-height: 1.35;
+  margin-top: 2px;
+}
+.project-group-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  opacity: 0;
+  transition: opacity 140ms;
+}
+.project-group:hover .project-group-actions,
+.project-group-header:focus-within .project-group-actions {
+  opacity: 1;
+}
+.project-group-create-btn {
+  appearance: none;
+  background: var(--blue);
+  color: var(--text-primary);
+  border: 2px solid var(--button-border);
+  border-radius: var(--button-radius);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 700;
+  width: 22px;
+  height: 22px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+  line-height: 1;
+  box-shadow: var(--button-shadow-soft);
+  transition: background 140ms, border-color 140ms, box-shadow 140ms, transform 140ms;
+}
+.project-group-create-btn:hover {
+  background: var(--yellow);
+  transform: translate(1px, 1px);
+  box-shadow: none;
+}
+.project-group-btn {
+  appearance: none;
+  background: var(--surface);
+  border: 2px solid var(--line);
+  color: var(--text-primary);
+  cursor: pointer;
+  width: 22px;
+  height: 22px;
+  font-size: 11px;
+  padding: 0;
+  border-radius: var(--button-radius);
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: var(--button-shadow-soft);
+  transition: color 140ms, background 140ms, border-color 140ms, box-shadow 140ms, transform 140ms;
+}
+.project-group-btn:hover {
+  color: var(--text-primary);
+  background: var(--yellow);
+  border-color: var(--line);
+  transform: translate(1px, 1px);
+  box-shadow: none;
+}
+.project-group-body {
+  padding: 6px 6px 6px 12px;
+  margin-left: 10px;
+  border-left: 2px solid var(--line);
+  background: var(--bg-secondary);
+}
+.project-group-body.collapsed {
+  display: none;
+}
+.project-group-empty {
+  padding: 10px 12px;
+  border: 2px dashed var(--line);
+  border-radius: 0;
+  background: var(--surface);
+  color: var(--text-muted);
+  font-size: 12px;
+}
+

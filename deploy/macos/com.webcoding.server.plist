@@ -6,27 +6,25 @@
     <string>com.webcoding.server</string>
     <key>ProgramArguments</key>
     <array>
-        <string>__NODE_PATH__</string>
-        <string>__WEBCODING_DIR__/server.js</string>
+        <string>/absolute/path/to/pnpm</string>
+        <string>start</string>
     </array>
     <key>WorkingDirectory</key>
-    <string>__WEBCODING_DIR__</string>
+    <string>/absolute/path/to/webcoding</string>
     <key>StandardOutPath</key>
-    <string>__WEBCODING_DIR__/logs/server.log</string>
+    <string>/absolute/path/to/webcoding/logs/launch-agent.log</string>
     <key>StandardErrorPath</key>
-    <string>__WEBCODING_DIR__/logs/server.err.log</string>
+    <string>/absolute/path/to/webcoding/logs/launch-agent.log</string>
     <key>RunAtLoad</key>
     <true/>
     <key>KeepAlive</key>
     <true/>
-    <key>ProcessType</key>
-    <string>Background</string>
     <key>ThrottleInterval</key>
     <integer>5</integer>
     <key>EnvironmentVariables</key>
     <dict>
         <key>PATH</key>
-        <string>__NODE_BIN_DIR__:__HOME_DIR__/.local/bin:__HOME_DIR__/.volta/bin:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+        <string>/absolute/path/to/node/bin:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
     </dict>
 </dict>
 </plist>

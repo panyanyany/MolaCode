@@ -1,0 +1,186 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import { createSessionContextReset } from '../../srv/session-context-reset';
+import { createRuntimeControls } from '../../srv/process-runtime-controls';
+
+function createHarness(options: { active?: boolean } = {}) {
+  const viewer: any = {};
+  const entry: any = { sessionId: 'session-1', codexAppServer: true, codexTurnCount: 1, codexTurnState: { snapshot: {} } };
+  const activeProcesses = new Map(options.active === false ? [] : [['session-1', entry]]);
+  const session: any = { id: 'session-1', permissionMode: 'yolo', messages: [] };
+  const sent: any[] = [];
+  const logs: any[] = [];
+  const deps = {
+    activeProcesses,
+    codexAppServer: {
+    steer: async () => ({ fallback: false, turnId: 'turn-1' }),
+      interrupt: async () => {},
+    },
+    wsSessionMap: new Map([[viewer, 'session-1']]),
+    wsSend: (target: any, message: any) => { target.sent?.push(message); },
+    plog: (level: string, event: string, payload: any) => logs.push({ level, event, payload }),
+    loadSession: () => session,
+    saveSession: (target: any) => { Object.assign(session, target, { saved: true }); },
+    getSessionAgent: () => 'codex',
+    isProcessRunning: () => false,
+    addViewer: () => {},
+    logCodexSteeringDebug: () => {},
+    logCodexSteeringDebugForSocket: () => {},
+    clearRuntimeSessionId: (s: any) => { s.codexThreadId = null; },
+    stopRuntime: async () => {},
+    sendSessionList: () => {},
+    broadcastSessionSnapshot: () => {},
+    broadcastSessionListForSession: () => {},
+    handleMessage: () => {},
+  };
+  Object.assign(deps, { contextReset: createSessionContextReset(deps) });
+  return { deps, controls: createRuntimeControls(deps as any), viewer, session, sent, logs, activeProcesses, entry };
+}
+
+test('abort without active process returns done', () => {
+  const { controls, viewer } = createHarness();
+  viewer.sent = [];
+
+  controls.handleAbort(viewer, { sessionId: 'session-1' });
+
+  assert.equal(viewer.sent.at(-1).type, 'done');
+});
+
+test('retry requires a valid action id', () => {
+  const { controls, viewer } = createHarness({ active: false });
+  viewer.sent = [];
+
+  controls.handleRetryFailedSession(viewer, { sessionId: 'session-1', retryActionId: 'missing' });
+
+  assert.match(viewer.sent.at(-1).message, /重试入口已失效/);
+});
+
+test('steer rejects empty input and records diagnostics', () => {
+  const { controls, logs, viewer } = createHarness();
+  viewer.sent = [];
+
+  controls.handleSteer(viewer, { sessionId: 'session-1', text: '' });
+
+  assert.equal(viewer.sent.at(-1).accepted, false);
+  assert.equal(viewer.sent.at(-1).type, 'steer_result');
+});
+
+test('steer persists a new user message before adapter dispatch', async () => {
+  const { controls, session, viewer } = createHarness();
+  viewer.sent = [];
+  await controls.handleSteer(viewer, {
+    sessionId: 'session-1',
+    text: '继续执行',
+    clientMessageId: 'steer-1',
+  });
+
+  assert.equal(session.saved, true);
+  assert.equal(session.messages.at(-1).content, '继续执行');
+  assert.equal(viewer.sent.at(-1).type, 'steer_result');
+  assert.equal(viewer.sent.at(-1).accepted, true);
+});
+
+// 有效重试也必须等退出，退出失败不能消耗一次性按钮或追加历史。
+test('失败重试使用统一重置服务，关闭失败保留重试动作，成功后交接发送', async () => {
+  const f = createHarness({ active: false });
+  f.viewer.sent = [];
+  f.session.agent = 'codex';
+  f.session.codexThreadId = 'old-thread';
+  f.session.messages = [{ role: 'user', content: '原始请求' }, { role: 'system', content: '失败', retryAction: { id: 'retry', type: 'codex_compact_retry' } }];
+  f.deps.stopRuntime = async () => { throw new Error('close timeout'); };
+  await f.controls.handleRetryFailedSession(f.viewer, { sessionId: f.session.id, retryActionId: 'retry' });
+  assert.match(f.viewer.sent.at(-1).message, /close timeout/);
+  assert.equal(f.session.messages[1].retryAction.used, undefined);
+  assert.equal(f.session.messages.length, 2);
+  assert.equal(f.session.codexThreadId, 'old-thread');
+  let sent = false;
+  f.deps.stopRuntime = async () => {};
+  f.deps.handleMessage = () => { sent = true; };
+  // 控制器的发送依赖在装配时绑定，重新装配以检查实际交接。
+  await createRuntimeControls(f.deps as any).handleRetryFailedSession(f.viewer, { sessionId: f.session.id, retryActionId: 'retry' });
+  assert.equal(sent, true);
+  assert.equal(f.session.codexThreadId, null);
+  assert.equal(f.session.messages[1].retryAction.used, true);
+  assert.equal(f.session.pendingThreadCarryover.reason, 'manual_retry');
+});
+
+test('旧页面提交重启中断的重试动作时，返回失效并保留原线程', () => {
+  const { controls, session, viewer } = createHarness({ active: false });
+  viewer.sent = [];
+  session.agent = 'codex';
+  session.codexThreadId = 'old-thread';
+  session.messages = [{ role: 'system', retryAction: { id: 'legacy', type: 'codex_interrupted_retry' } }];
+
+  controls.handleRetryFailedSession(viewer, { sessionId: session.id, retryActionId: 'legacy' });
+
+  assert.equal(viewer.sent.at(-1).message, '重试入口已失效。');
+  assert.equal(session.messages.length, 1);
+  assert.equal(session.codexThreadId, 'old-thread');
+});
+
+// 错误示范：只杀JSON观察CLI，开发worker仍会继续运行。
+test('中转沙箱传统停止按钮调用后台停止，不杀观察进程', async () => {
+  const h=createHarness();h.viewer.sent=[];const signals:string[]=[];let stopped=0;
+  h.entry.agent='relay';h.entry.relaySessionId='external';h.entry.codexAppServer=false;
+  h.entry.proc={exitCode:null,kill:(signal:string)=>signals.push(signal)};
+  h.deps.stopRelaySession=async(_session:any,id:string)=>{assert.equal(id,'external');stopped++;};
+  const controls=createRuntimeControls(h.deps as any);await controls.handleAbort(h.viewer,{sessionId:'session-1'});
+  assert.equal(stopped,1);assert.deepEqual(signals,[]);assert.equal(h.viewer.sent.at(-1).type,'done');
+});
+test('没有网页CLI连接时仍可显式停止沙箱，停止失败如实上报',async()=>{const h=createHarness({active:false});h.viewer.sent=[];h.session.agent='relay';let called=0;h.deps.stopRelaySession=async()=>{called++;throw new Error('backend stop failed')};await createRuntimeControls(h.deps as any).handleAbort(h.viewer,{sessionId:'session-1'});assert.equal(called,1);assert.equal(h.viewer.sent.at(-1).type,'error');assert.match(h.viewer.sent.at(-1).message,/backend stop failed/)});
+
+// OpenCode 与 Codex 复用同一个 steer 协议、持久化及失败回执。
+test('OpenCode steer 写入历史后交给原生服务，失败保留消息并返回会话归属', async () => {
+  const h = createHarness();
+  h.viewer.sent = [];
+  h.deps.getSessionAgent = () => 'opencode';
+  h.entry.codexAppServer = false;
+  let observed: string[] = [];
+  h.entry.steerOpenCode = async (text: string, clientId: string) => {
+    assert.equal(h.session.messages.at(-1).content, text);
+    observed.push(clientId);
+    if (text === 'bad') throw new Error('native rejected');
+    return { fallback: false };
+  };
+  const controls = createRuntimeControls(h.deps as any);
+  await controls.handleSteer(h.viewer, { sessionId: h.session.id, text: 'good', clientMessageId: 'a' });
+  assert.equal(h.viewer.sent.at(-1).accepted, true);
+  await controls.handleSteer(h.viewer, { sessionId: h.session.id, text: 'bad', clientMessageId: 'b' });
+  assert.equal(h.viewer.sent.at(-1).accepted, false);
+  assert.equal(h.viewer.sent.at(-1).sessionId, h.session.id);
+  assert.equal(h.session.messages.at(-1).content, 'bad');
+  assert.deepEqual(observed, ['a', 'b']);
+});
+
+test('OpenCode 初始化期间也可以停止，无 pid 时不能提前报告完成', async () => {
+  const h = createHarness();
+  h.viewer.sent = [];
+  let stopped = false;
+  h.entry.stopOpenCode = async () => { stopped = true; };
+  h.controls.handleAbort(h.viewer, { sessionId: h.session.id });
+  await Promise.resolve();
+  assert.equal(stopped, true);
+  assert.deepEqual(h.viewer.sent, []);
+});
+
+test('Antigravity 追加经统一入口保存并发送回执，重试用原消息身份', async () => {
+  const h = createHarness();
+  h.viewer.sent = [];
+  h.deps.getSessionAgent = () => 'agy';
+  h.entry.codexAppServer = false;
+  const observed: unknown[][] = [];
+  h.entry.steerAgy = async (text: string, id: string, alreadyPersisted: boolean) => {
+    assert.equal(h.session.messages.at(-1).content, text);
+    observed.push([id, alreadyPersisted]);
+    return { fallback: false };
+  };
+  const controls = createRuntimeControls(h.deps as any);
+  const input = { sessionId: h.session.id, text: '继续这一轮', clientMessageId: 'msg-agy' };
+  await controls.handleSteer(h.viewer, input);
+  await controls.handleSteer(h.viewer, input);
+  assert.equal(h.session.messages.length, 1);
+  assert.deepEqual(observed, [['msg-agy', false], ['msg-agy', true]]);
+  assert.equal(h.viewer.sent.at(-1).type, 'steer_result');
+  assert.equal(h.viewer.sent.at(-1).accepted, true);
+});

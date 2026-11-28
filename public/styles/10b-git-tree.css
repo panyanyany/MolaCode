@@ -1,0 +1,327 @@
+/* Git tree details, file actions, logs, commit area, and mobile git panel rules. */
+.git-tree-chevron {
+  position: relative;
+  z-index: 1;
+  width: 14px;
+  flex-shrink: 0;
+  text-align: center;
+  color: var(--text-muted);
+  transition: transform 150ms ease, color 120ms ease;
+}
+
+.git-tree-folder:hover > .git-tree-folder-header .git-tree-chevron,
+.git-tree-folder > .git-tree-folder-header:focus-visible .git-tree-chevron {
+  color: var(--text-primary);
+}
+
+.git-tree-folder:not(.collapsed) > .git-tree-folder-header .git-tree-chevron {
+  transform: rotate(90deg);
+}
+
+.git-tree-folder-name {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-primary);
+  text-align: left;
+  line-height: 1.35;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.git-tree-folder-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  min-width: 26px;
+  padding: 3px 8px;
+  border: 1px solid var(--pill-border);
+  border-radius: 999px;
+  background: var(--git-tree-count-bg);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  line-height: 1.2;
+  color: var(--text-primary);
+  text-align: center;
+}
+
+.git-tree-children {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 6px;
+  margin-left: 8px;
+  padding-left: 14px;
+  border-left: 1px solid var(--git-tree-guide);
+}
+
+.git-tree-folder:not(.collapsed) > .git-tree-children {
+  border-left-color: var(--git-tree-guide-active);
+}
+
+.git-tree-children.collapsed {
+  display: none;
+}
+
+.git-tree-file-leading {
+  align-items: center;
+}
+
+.git-tree-file-marker {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--git-tree-meta-bg);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--git-tree-file-bg) 82%, transparent);
+}
+
+.git-tree-file-main {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.git-tree-file-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.git-tree-file-name {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+  line-height: 1.35;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.git-tree-file-status {
+  flex: 0 0 auto;
+}
+
+.git-tree-file-meta {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.02em;
+  color: var(--text-secondary);
+  line-height: 1.35;
+  display: inline-flex;
+  align-items: center;
+  width: fit-content;
+  max-width: 100%;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: var(--git-tree-meta-bg);
+  overflow-wrap: anywhere;
+}
+
+.git-tree-file-trailing {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex: 0 0 auto;
+}
+
+.git-tree-file-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+
+.git-tree-action-btn {
+  flex: 0 0 auto !important;
+  min-width: auto !important;
+  min-height: 26px;
+  padding: 3px 8px !important;
+  font-size: 10px !important;
+  line-height: 1.1;
+  white-space: nowrap;
+  box-shadow: none !important;
+  border-radius: 999px !important;
+  border-color: var(--pill-border) !important;
+  background: var(--git-tree-action-bg) !important;
+}
+
+.git-tree-action-btn:hover {
+  background: var(--git-tree-action-hover-bg) !important;
+  color: var(--git-tree-action-hover-text) !important;
+}
+
+.git-tree-stage-btn {
+  min-height: 26px;
+  padding: 3px 8px !important;
+  font-size: 10px !important;
+  border-color: var(--blue-strong) !important;
+  background: var(--git-tree-stage-bg) !important;
+}
+
+.git-tree-stage-btn:hover {
+  background: var(--git-tree-stage-hover-bg) !important;
+}
+
+.git-panel-code {
+  margin: 0;
+  max-height: calc(100dvh - 200px);
+  overflow: auto;
+  padding: 14px;
+  border: 2px solid var(--line);
+  background: var(--git-panel-code-bg);
+  color: var(--git-panel-code-text);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.6;
+  box-shadow: 3px 3px 0 var(--line);
+}
+
+.git-panel-log-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+
+.git-panel-log-item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line);
+}
+.git-panel-log-item:first-child {
+  padding-top: 0;
+}
+
+.git-panel-log-hash {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--blue);
+  font-weight: 700;
+}
+
+.git-panel-log-subject {
+  font-size: 13px;
+  color: var(--text-primary);
+  line-height: 1.4;
+}
+
+.git-panel-commit-area {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.git-panel-commit-area .settings-status {
+  font-size: 12px;
+  margin: 0;
+}
+
+@media (max-width: 768px), (pointer: coarse) {
+  .git-panel-resizer {
+    display: none !important;
+  }
+
+  .git-panel {
+    position: fixed;
+    right: 0;
+    top: 56px;
+    bottom: 0;
+    width: 100%;
+    min-width: 0;
+    z-index: 200;
+    border-left: none;
+    border-top: 2px solid var(--line);
+  }
+
+  .git-panel-scroll {
+    padding: 10px 10px calc(14px + var(--safe-bottom));
+  }
+
+  .git-tree-list {
+    gap: 6px;
+  }
+
+  .git-tree-folder-header,
+  .git-tree-file-row {
+    gap: 7px;
+    padding: 8px 8px 8px calc(8px + var(--git-tree-depth, 0) * var(--git-tree-indent-step-mobile));
+  }
+
+  .git-tree-folder-leading,
+  .git-tree-file-main,
+  .git-tree-file-trailing {
+    width: 100%;
+  }
+
+  .git-tree-folder-trailing,
+  .git-tree-folder-badges,
+  .git-tree-file-trailing,
+  .git-tree-file-actions {
+    justify-content: flex-start;
+  }
+
+  .git-panel-status-summary {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .git-panel-status-badges,
+  .git-tree-folder-trailing,
+  .git-tree-badges {
+    justify-content: flex-start;
+  }
+
+  .git-tree-children {
+    gap: 5px;
+    margin-left: 6px;
+    padding-left: 8px;
+  }
+
+  .git-tree-folder-rail,
+  .git-tree-file-leading {
+    flex-basis: 16px;
+    width: 16px;
+  }
+
+  .git-tree-file-row {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .git-tree-file-head {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .git-tree-file-name {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .git-tree-file-actions {
+    width: 100%;
+    justify-content: flex-start;
+  }
+
+  .git-tree-action-btn,
+  .git-tree-stage-btn {
+    min-height: 28px;
+  }
+}
+

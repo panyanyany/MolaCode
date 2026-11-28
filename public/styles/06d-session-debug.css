@@ -1,0 +1,211 @@
+/* Session debug toolbar button and grouped debug panel. */
+.session-debug-toolbar-btn {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.session-debug-toolbar-btn.active {
+  background: var(--accent-light);
+  color: var(--text-primary);
+  border-color: var(--accent);
+}
+.session-debug-panel {
+  position: relative;
+  max-width: min(860px, 100%);
+  margin: 0 auto 8px;
+  padding: 10px;
+  border: 1px solid rgba(125, 211, 252, 0.45);
+  border-radius: 8px;
+  background: rgba(2, 6, 23, 0.96);
+  color: #dbeafe;
+  font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace;
+  box-shadow: 0 12px 34px rgba(2, 6, 23, 0.32);
+}
+.session-debug-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+.session-debug-title {
+  flex: 1;
+  font-weight: 700;
+}
+.session-debug-action,
+.session-debug-tab {
+  appearance: none;
+  border: 1px solid rgba(125, 211, 252, 0.45);
+  border-radius: 6px;
+  background: rgba(15, 23, 42, 0.95);
+  color: inherit;
+  padding: 3px 7px;
+  font: inherit;
+  cursor: pointer;
+}
+.session-debug-action:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+.session-debug-settings-menu {
+  position: absolute;
+  z-index: 20;
+  top: 42px;
+  right: 10px;
+  width: min(280px, calc(100% - 20px));
+  padding: 10px;
+  border: 1px solid rgba(125, 211, 252, 0.45);
+  border-radius: 8px;
+  background: #0f172a;
+  box-shadow: 0 12px 30px rgba(2, 6, 23, 0.45);
+}
+.session-debug-settings-close {
+  display: none;
+}
+.session-debug-settings-backdrop {
+  display: none;
+}
+.session-debug-settings-title {
+  margin-bottom: 8px;
+  color: #7dd3fc;
+  font-weight: 700;
+}
+.session-debug-setting-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 4px;
+  cursor: pointer;
+}
+.session-debug-setting-row input {
+  accent-color: #38bdf8;
+}
+.session-debug-tabs-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  margin-bottom: 8px;
+  border-bottom: 1px solid rgba(125, 211, 252, 0.24);
+}
+.session-debug-tabs-label {
+  flex: 0 0 auto;
+  color: rgba(219, 234, 254, 0.72);
+  white-space: nowrap;
+}
+.session-debug-tabs {
+  flex: 1 1 auto;
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  padding-bottom: 6px;
+}
+.session-debug-tab {
+  white-space: nowrap;
+}
+.session-debug-tab.active,
+.session-debug-tab[aria-selected="true"] {
+  background: rgba(56, 189, 248, 0.22);
+  border-color: rgba(125, 211, 252, 0.78);
+}
+.session-debug-body {
+  max-height: min(38vh, 360px);
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.session-debug-log-row {
+  padding: 7px 0;
+  border-bottom: 1px solid rgba(125, 211, 252, 0.14);
+}
+.session-debug-log-row:last-child {
+  border-bottom: 0;
+}
+.session-debug-log-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  margin-bottom: 4px;
+}
+.session-debug-log-time {
+  color: rgba(219, 234, 254, 0.58);
+  white-space: nowrap;
+}
+.session-debug-log-event {
+  color: #7dd3fc;
+  font-weight: 700;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.session-debug-log-payload {
+  color: rgba(219, 234, 254, 0.78);
+  overflow-wrap: anywhere;
+}
+.session-debug-empty {
+  color: rgba(219, 234, 254, 0.62);
+  padding: 8px 0;
+}
+@media (max-width: 640px) {
+  .input-toolbar {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+  }
+  .input-toolbar::-webkit-scrollbar {
+    display: none;
+  }
+  .session-debug-toolbar-btn {
+    margin-left: 0;
+  }
+  .session-debug-header {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+  }
+  .session-debug-header::-webkit-scrollbar {
+    display: none;
+  }
+  .session-debug-title,
+  .session-debug-action {
+    flex: 0 0 auto;
+  }
+  .session-debug-tabs {
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+  }
+  .session-debug-tabs::-webkit-scrollbar {
+    display: none;
+  }
+  .session-debug-settings-menu {
+    position: fixed;
+    inset: auto 0 0;
+    width: auto;
+    padding: 18px 16px calc(18px + env(safe-area-inset-bottom));
+    border-radius: 16px 16px 0 0;
+    background: #0b1220;
+    box-shadow: 0 -16px 36px rgba(2, 6, 23, 0.5);
+  }
+  .session-debug-settings-close {
+    display: block;
+    margin: 0 0 10px auto;
+    appearance: none;
+    border: 1px solid rgba(125, 211, 252, 0.45);
+    border-radius: 6px;
+    background: rgba(15, 23, 42, 0.95);
+    color: inherit;
+    padding: 4px 9px;
+    font: inherit;
+    cursor: pointer;
+  }
+  .session-debug-settings-backdrop {
+    display: block;
+    position: fixed;
+    z-index: 19;
+    inset: 0;
+    background: rgba(2, 6, 23, 0.42);
+  }
+}

@@ -1,23 +1,21 @@
+cloudflared
+public/*.map
 node_modules/
+.playwright-mcp/
 sessions/
 logs/
 server.log
-.webcoding-service.sh
-.webcoding-service-kind
-webcoding.cmd
 test-results/
 attachments/
-.playwright-mcp/
-/*-current-ui.png
-/*-fixed*.png
-/remote-*.png
 .DS_Store
+.runtime/
+# OpenCode oh-my-openagent 插件的运行态目录
+.omo/
 .env
 config/notify.json
 config/auth.json
 config/model.json
 config/codex.json
-config/pi.json
 config/bridge-runtime.json
 config/bridge-state.json
 config/claude-settings-backup.json
@@ -25,40 +23,18 @@ config/projects.json
 config/cloudflared*
 config/tunnel-state.json
 config/codex-runtime-home/
-config/pi-runtime-home/
+config-ts/
+sessions-ts/
+logs-ts/
 CODE_REVIEW_REPORT.md
 public/test-components.html
+public/app.next.js
+public/tw.css
 *.jpg
 CLAUDE.md
-AGENTS.md
 MotherDuck_Design_System.md
 
-# ── GSD baseline (auto-generated) ──
-.gsd
-.gsd-id
-Thumbs.db
-*.swp
-*.swo
-*~
-.idea/
-.vscode/
-*.code-workspace
-.env.*
-!.env.example
-.next/
-dist/
-build/
-__pycache__/
-*.pyc
-.venv/
-venv/
-target/
-vendor/
-# public/vendor holds the pinned marked + highlight.js bundles the frontend loads
-# instead of a CDN. They are required for the app to boot, so they ship with the repo.
-!public/vendor/
-*.log
-coverage/
-.cache/
-tmp/
-.codegraph/
+# 官方 Mermaid bundle 由 build/dev 从锁定依赖生成
+public/vendor/mermaid-*.min.js
+# CodeMirror 本地按需资源由 build/dev 生成。
+public/vendor/file-editor.js*

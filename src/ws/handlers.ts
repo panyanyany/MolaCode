@@ -89,6 +89,18 @@ export interface MessageHandlerDeps {
   renderWorkspaceInsights: () => void;
   renderGitPanel: () => void;
   updateGitPanelBadge: () => void;
+  updateTopbarProjectDisplay?: () => void;
+  setProjectGitStatuses?: (statuses: Record<string, any>) => void;
+  updateProjectGitStatusByPath?: (input: {
+    cwd?: string | null;
+    requestedCwd?: string | null;
+    repoRoot?: string | null;
+    success: boolean;
+    data?: any;
+    error?: string | null;
+  }) => void;
+  requestProjectsGitStatus?: (opts?: { force?: boolean }) => void;
+  onProjectsGitStatusUnsupported?: () => void;
   appendError: (msg: string, opts?: any) => void;
   appendSystemMessage: (msg: string | any) => void;
   clearSessionLoading: (sessionId?: string, loadRequestId?: string) => void;
@@ -529,6 +541,7 @@ function handleSessionListMessage(msg: any): void {
     if (!shouldPreserveRunningFromSessionList) {
       _d!.setCurrentSessionRunningState(currentMetaRunning);
     }
+    _d!.updateTopbarProjectDisplay?.();
   }
   if (_d!.connectionState.pendingInitialSessionLoad) {
     logSessionFlow('ws:session-list:resolve-initial-load', {
@@ -1675,6 +1688,11 @@ function handleErrorMessage(msg: any): void {
     if (!recovering || msg.sessionId !== _d!.sessionState.currentSessionId) _d!.appendError(msg.message || '会话加载失败');
     return;
   }
+  // 仅精确拦截旧版服务端不支持批量 Git 状态的无会话级提示，避免误吞其他真实错误。
+  if (!msg?.sessionId && msg?.message === 'server.ts skeleton does not support: get_projects_git_status') {
+    _d!.onProjectsGitStatusUnsupported?.();
+    return;
+  }
   if (!isActiveSessionScopedMessage(msg)) return;
   const errorMsg = msg.message || '发生未知错误';
   _d!.appendError(errorMsg);
@@ -1748,6 +1766,7 @@ function handleBackgroundDoneMessage(msg: any): void {
       log: (event, payload) => logSessionFlow(event, payload),
     });
   }
+  _d!.requestProjectsGitStatus?.({ force: true });
 }
 
 function handleModelConfigMessage(msg: any): void {
@@ -1776,6 +1795,8 @@ function handleProjectsConfigMessage(msg: any): void {
   // 项目列表更新后重渲染；虚拟项目概念已移除，无需再清理 dismiss 状态。
   _d!.setProjects(updated);
   _d!.renderSessionList();
+  _d!.updateTopbarProjectDisplay?.();
+  _d!.requestProjectsGitStatus?.();
   const cb = _d!.getPendingProjectSaveCallback();
   if (cb) {
     _d!.setPendingProjectSaveCallback(null);
@@ -1783,9 +1804,27 @@ function handleProjectsConfigMessage(msg: any): void {
   }
 }
 
+function handleProjectsGitStatusMessage(msg: any): void {
+  _d!.setProjectGitStatuses?.(msg?.statuses || {});
+}
+
 function handleGitResultMessage(msg: any): void {
   const responseCwd = msg?.data?.cwd || msg?.cwd || null;
-  const staleForCurrentView = !!(responseCwd && _d!.sessionState.currentCwd && responseCwd !== _d!.sessionState.currentCwd);
+  const requestedCwd = msg?.data?.requestedCwd || msg?.requestedCwd || null;
+  const staleForCurrentView = !!(responseCwd && _d!.sessionState.currentCwd && responseCwd !== _d!.sessionState.currentCwd && requestedCwd !== _d!.sessionState.currentCwd);
+
+  if (msg.action === 'status') {
+    _d!.updateProjectGitStatusByPath?.({
+      cwd: responseCwd,
+      requestedCwd,
+      repoRoot: msg?.data?.repoRoot || null,
+      success: !!msg.success,
+      data: msg.data,
+      error: msg.error || null,
+    });
+  } else if (msg.success && (msg.action === 'add' || msg.action === 'commit' || msg.action === 'checkout' || (msg.action === 'branch' && msg.data?.created))) {
+    _d!.requestProjectsGitStatus?.({ force: true });
+  }
 
   if (!staleForCurrentView) {
     gitState.loading = false;
@@ -1921,6 +1960,7 @@ const SERVER_MESSAGE_HANDLERS: Record<string, (msg: any) => void | SnapshotAppli
         });
       }
     }
+    _d!.requestProjectsGitStatus?.({ force: true });
   },
   system_message: (msg) => {
     if (!isActiveSessionScopedMessage(msg)) return;
@@ -1961,6 +2001,7 @@ const SERVER_MESSAGE_HANDLERS: Record<string, (msg: any) => void | SnapshotAppli
   asset_version_changed: handleAssetVersionChangedMessage,
   update_info: (msg) => { if (typeof (window as any)._ccOnUpdateInfo === 'function') (window as any)._ccOnUpdateInfo(msg); },
   git_result: handleGitResultMessage,
+  projects_git_status: handleProjectsGitStatusMessage,
   projects_config: handleProjectsConfigMessage,
 });
 

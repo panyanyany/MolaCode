@@ -71,12 +71,6 @@ export const VISIBILITY_RESYNC_THROTTLE_MS = 2500;
 export const INPUT_MAX_HEIGHT_FALLBACK = 200;
 export const RECONNECT_MAX_ATTEMPTS = 8;
 export const REMEMBERED_PASSWORD_STORAGE_KEY = 'webcoding-remembered-password';
-export const THEME_STORAGE_KEY = 'webcoding-theme';
-export const DEFAULT_THEME = 'default';
-export const THEME_LABELS: Record<string, string> = {
-  default: '默认主题',
-  localhost: '极简主题',
-};
 
 export const MODE_PICKER_OPTIONS = [
   { value: 'yolo', label: 'YOLO', desc: '跳过所有权限检查' },

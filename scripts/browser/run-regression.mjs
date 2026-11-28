@@ -13,6 +13,7 @@ const suites = {
   'files-maintenance-regression.js': ['files-maintenance-fixture.ts', 8135],
   'files-review-regression.js': ['files-maintenance-fixture.ts', 8135],
   'session-question-mount-regression.js': ['session-traffic-fixture.ts', 8127],
+  'theme-preferences-regression.js': ['session-traffic-fixture.ts', 8127],
   'session-completion-scroll-regression.js': ['session-traffic-fixture.ts', 8127],
   'session-ready-window-regression.js': ['session-traffic-fixture.ts', 8127],
   'session-loading-regression.js': ['session-loading-fixture.ts', 8126],

@@ -54,6 +54,49 @@
   flex: 1;
   min-width: 0;
 }
+.project-group-git {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  flex: 0 0 auto;
+  padding: 1px 6px;
+  border: 1.5px solid var(--line);
+  border-radius: 999px;
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+.project-group-git-icon {
+  width: 10px;
+  height: 10px;
+  flex-shrink: 0;
+}
+.project-group-git[hidden] {
+  display: none !important;
+}
+.project-group-git[data-git-state="dirty"] {
+  background: rgba(217, 140, 14, 0.16);
+  border-color: rgba(180, 114, 16, 0.45);
+  color: #8c5200;
+}
+.project-group-git[data-git-state="conflicted"] {
+  background: rgba(198, 63, 42, 0.14);
+  border-color: rgba(198, 63, 42, 0.45);
+  color: #b5301c;
+}
+.project-group-git[data-git-state="ahead"] {
+  background: rgba(14, 108, 101, 0.12);
+  border-color: rgba(14, 108, 101, 0.35);
+  color: #0e6c65;
+}
+.project-group.active-project .project-group-git {
+  cursor: pointer;
+}
 .project-group-count {
   display: inline-flex;
   align-items: center;

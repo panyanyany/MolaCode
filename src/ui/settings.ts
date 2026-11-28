@@ -8,12 +8,10 @@ import { onWsEvent, waitForWsEvent, clearSettingsPanelSubscriptions, registerSet
 import { showToast } from './toast';
 import { send } from '../ws/connection';
 import { normalizeAgent } from '../session/cache';
-import { normalizeComparablePath, getPathLeaf, formatClaudeImportGroupPath } from './sidebar';
+import { normalizeComparablePath, getPathLeaf, formatClaudeImportGroupPath, syncSidebarWidthForViewport } from './sidebar';
+import { applyTheme, getStoredTheme, THEME_LABELS } from './theme';
 import {
   AGENT_LABELS,
-  THEME_LABELS,
-  THEME_STORAGE_KEY,
-  DEFAULT_THEME,
   REMEMBERED_PASSWORD_STORAGE_KEY,
 } from '../constants';
 
@@ -132,22 +130,6 @@ export function restoreRememberedPasswordInput() {
   loginPassword.value = rememberedPassword;
 }
 
-export function getStoredTheme() {
-  const raw = localStorage.getItem(THEME_STORAGE_KEY);
-  return THEME_LABELS[raw] ? raw : DEFAULT_THEME;
-}
-
-export function applyTheme(theme, options = {}) {
-  const nextTheme = THEME_LABELS[theme] ? theme : DEFAULT_THEME;
-  document.documentElement.dataset.theme = nextTheme;
-  if (document.body) {
-    document.body.dataset.theme = nextTheme;
-  }
-  if (!options.skipPersist) {
-    localStorage.setItem(THEME_STORAGE_KEY, nextTheme);
-  }
-  return nextTheme;
-}
 let _onCodexSessions = null;
 let _onNativeSessions = null;
 const _onCwdSuggestions = null;
@@ -176,87 +158,107 @@ const PROVIDER_OPTIONS = [
 
 function buildUnifiedSettingsPanelHtml(providerOptions) {
   return `
-    <h3>
-      ⚙ 系统设置
-      <button class="settings-close" title="关闭">&times;</button>
-    </h3>
-
-    <div class="settings-section-title">代理渠道</div>
-    <div class="settings-field">
-      <label>Claude 渠道</label>
-      <select class="settings-select" id="unified-claude-mode"></select>
+    <div class="settings-modal-sticky-head">
+      <h3>
+        ⚙ 系统设置
+        <button class="settings-close" title="关闭">&times;</button>
+      </h3>
+      <nav class="settings-jump-nav" aria-label="设置分区导航">
+        <a class="settings-jump-pill active" href="#settings-sec-provider">渠道</a>
+        <a class="settings-jump-pill" href="#settings-sec-notify">通知</a>
+        <a class="settings-jump-pill" href="#settings-sec-theme">外观</a>
+        <a class="settings-jump-pill" href="#settings-sec-system">系统</a>
+        <a class="settings-jump-pill" href="#settings-sec-tunnel">远程访问</a>
+      </nav>
     </div>
 
-    <div class="settings-divider"></div>
+    <div class="settings-modal-body">
+      <section class="settings-section-card" id="settings-sec-provider">
+        <div class="settings-section-title">代理渠道</div>
+        <div class="settings-field">
+          <label>Claude 渠道</label>
+          <select class="settings-select" id="unified-claude-mode"></select>
+        </div>
 
-    <div class="settings-section-title">AI 提供商</div>
-    <div id="unified-template-area"></div>
-    <div class="settings-actions">
-      <button class="btn-save" id="unified-save-btn">保存渠道配置</button>
-    </div>
-    <div class="settings-status" id="unified-status"></div>
+        <div class="settings-divider"></div>
 
-    <div class="settings-divider"></div>
+        <div class="settings-section-title">AI 提供商</div>
+        <div id="unified-template-area"></div>
+        <div class="settings-actions">
+          <button class="btn-save" id="unified-save-btn">保存渠道配置</button>
+        </div>
+        <div class="settings-status" id="unified-status"></div>
+      </section>
 
-    <div class="settings-section-title">通知设置</div>
-    <div class="settings-field">
-      <label>通知方式</label>
-      <select class="settings-select" id="notify-provider">
-        ${providerOptions.map((o) => `<option value="${o.value}">${escapeHtml(o.label)}</option>`).join('')}
-      </select>
-    </div>
-    <div class="settings-field">
-      <label>通知时机</label>
-      <select class="settings-select" id="notify-completion-mode">
-        <option value="background">仅后台任务完成时</option>
-        <option value="always">任务完成时始终通知</option>
-      </select>
-    </div>
-    <div class="settings-inline-note">测试按钮会立即发送一条测试消息；这里控制的是实际会话任务完成后的通知时机。</div>
-    <div id="notify-fields"></div>
-    <div class="settings-actions">
-      <button class="btn-test" id="notify-test-btn">测试</button>
-      <button class="btn-save" id="notify-save-btn">保存</button>
-    </div>
-    <div class="settings-status" id="notify-status"></div>
+      <div class="settings-divider settings-card-sep"></div>
 
-    <div class="settings-divider"></div>
+      <section class="settings-section-card" id="settings-sec-notify">
+        <div class="settings-section-title">通知设置</div>
+        <div class="settings-field">
+          <label>通知方式</label>
+          <select class="settings-select" id="notify-provider">
+            ${providerOptions.map((o) => `<option value="${o.value}">${escapeHtml(o.label)}</option>`).join('')}
+          </select>
+        </div>
+        <div class="settings-field">
+          <label>通知时机</label>
+          <select class="settings-select" id="notify-completion-mode">
+            <option value="background">仅后台任务完成时</option>
+            <option value="always">任务完成时始终通知</option>
+          </select>
+        </div>
+        <div class="settings-inline-note">测试按钮会立即发送一条测试消息；这里控制的是实际会话任务完成后的通知时机。</div>
+        <div id="notify-fields"></div>
+        <div class="settings-actions">
+          <button class="btn-test" id="notify-test-btn">测试</button>
+          <button class="btn-save" id="notify-save-btn">保存</button>
+        </div>
+        <div class="settings-status" id="notify-status"></div>
+      </section>
 
-    <div class="settings-section-title">界面主题</div>
-    <div class="settings-field">
-      <label>配色方案</label>
-      <select class="settings-select" id="theme-select">
-        <option value="default">默认主题</option>
-        <option value="localhost">极简主题</option>
-      </select>
-    </div>
-    <div class="settings-inline-note">切换工作台外观，不影响功能或会话数据。</div>
-    <div class="settings-status" id="theme-status"></div>
+      <div class="settings-divider settings-card-sep"></div>
 
-    <div class="settings-divider"></div>
+      <section class="settings-section-card" id="settings-sec-theme">
+        <div class="settings-section-title">界面主题</div>
+        <div class="settings-field">
+          <label>配色方案</label>
+          <select class="settings-select" id="theme-select">
+            ${Object.entries(THEME_LABELS).map(([value, label]) => `<option value="${value}">${label}</option>`).join('')}
+          </select>
+        </div>
+        <div class="settings-inline-note">切换工作台外观，不影响功能或会话数据。</div>
+        <div class="settings-status" id="theme-status"></div>
+      </section>
 
-    <div class="settings-section-title">系统</div>
-    <div class="settings-actions" style="margin-top:0;flex-wrap:wrap;gap:10px">
-      <button class="btn-test" id="pw-open-modal-btn" style="padding:6px 16px">修改密码</button>
-      <button class="btn-test" id="check-update-btn" style="padding:6px 16px">检查更新</button>
-    </div>
-    <div class="settings-status" id="update-status" style="margin-top:8px"></div>
+      <div class="settings-divider settings-card-sep"></div>
 
-    <div class="settings-divider"></div>
+      <section class="settings-section-card" id="settings-sec-system">
+        <div class="settings-section-title">系统</div>
+        <div class="settings-actions" style="margin-top:0;flex-wrap:wrap;gap:8px">
+          <button class="btn-test" id="pw-open-modal-btn" style="padding:6px 14px">修改密码</button>
+          <button class="btn-test" id="check-update-btn" style="padding:6px 14px">检查更新</button>
+        </div>
+        <div class="settings-status" id="update-status" style="margin-top:8px"></div>
+      </section>
 
-    <div class="settings-section-title">远程访问 (Cloudflare Tunnel)</div>
-    <div id="tunnel-panel-content">
-      <div class="settings-status" id="tunnel-install-status" style="margin-bottom:8px"></div>
-      <div class="settings-actions" style="margin-top:0;gap:10px;align-items:center;flex-wrap:wrap">
-        <button class="btn-save" id="tunnel-install-btn" style="padding:6px 16px;display:none">一键安装 cloudflared</button>
-        <button class="btn-save" id="tunnel-start-btn" style="padding:6px 16px;display:none">开启 Tunnel</button>
-        <button class="btn-test" id="tunnel-stop-btn" style="padding:6px 16px;display:none">关闭 Tunnel</button>
-      </div>
-      <div class="settings-status" id="tunnel-status" style="margin-top:8px"></div>
-      <div id="tunnel-qr-area" style="margin-top:12px;display:none;text-align:center">
-        <div id="tunnel-qr-canvas" style="display:inline-block;padding:10px;background:#fff;border-radius:8px"></div>
-        <div style="font-size:11px;color:var(--text-secondary,#888);margin-top:6px">扫码访问</div>
-      </div>
+      <div class="settings-divider settings-card-sep"></div>
+
+      <section class="settings-section-card" id="settings-sec-tunnel">
+        <div class="settings-section-title">远程访问 (Cloudflare Tunnel)</div>
+        <div id="tunnel-panel-content">
+          <div class="settings-status" id="tunnel-install-status" style="margin-bottom:8px"></div>
+          <div class="settings-actions" style="margin-top:0;gap:8px;align-items:center;flex-wrap:wrap">
+            <button class="btn-save" id="tunnel-install-btn" style="padding:6px 14px;display:none">一键安装 cloudflared</button>
+            <button class="btn-save" id="tunnel-start-btn" style="padding:6px 14px;display:none">开启 Tunnel</button>
+            <button class="btn-test" id="tunnel-stop-btn" style="padding:6px 14px;display:none">关闭 Tunnel</button>
+          </div>
+          <div class="settings-status" id="tunnel-status" style="margin-top:8px"></div>
+          <div id="tunnel-qr-area" style="margin-top:12px;display:none;text-align:center">
+            <div id="tunnel-qr-canvas" style="display:inline-block;padding:10px;background:#fff;border-radius:8px"></div>
+            <div style="font-size:11px;color:var(--text-secondary,#888);margin-top:6px">扫码访问</div>
+          </div>
+        </div>
+      </section>
     </div>
   `;
 }
@@ -359,6 +361,17 @@ function showUnifiedSettingsPanel() {
   });
 
   const closeBtn = panel.querySelector('.settings-close');
+  // 顶部快捷导航胶囊：点击平滑滚动至对应设置分区并切换激活态，不改动页面 hash。
+  const jumpPills = [...panel.querySelectorAll('.settings-jump-pill')];
+  jumpPills.forEach((pill) => {
+    pill.addEventListener('click', (event) => {
+      event.preventDefault();
+      const targetId = pill.getAttribute('href')?.slice(1);
+      const section = targetId ? panel.querySelector(`#${targetId}`) : null;
+      jumpPills.forEach((item) => item.classList.toggle('active', item === pill));
+      section?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+  });
   const claudeModeSelect = panel.querySelector('#unified-claude-mode');
   const templateArea = panel.querySelector('#unified-template-area');
   const unifiedSaveBtn = panel.querySelector('#unified-save-btn');
@@ -730,6 +743,7 @@ function showUnifiedSettingsPanel() {
   themeSelect.value = getStoredTheme();
   themeSelect.addEventListener('change', () => {
     const nextTheme = applyTheme(themeSelect.value);
+    syncSidebarWidthForViewport();
     themeSelect.value = nextTheme;
     showThemeStatus(`已切换为 ${THEME_LABELS[nextTheme]}`, 'success');
   });

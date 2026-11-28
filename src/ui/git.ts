@@ -566,16 +566,17 @@ export function toggleGitPanel(): void {
   }
 }
 
-export function openGitPanel(view: string): void {
+export function openGitPanel(view = 'status'): void {
+  const normalizedView = view || 'status';
   const gitPanelEl = getGitPanelEl();
   const gitPanelBtn = getGitPanelBtn();
   gitState.panelOpen = true;
-  gitState.activePanelView = view || 'status';
+  gitState.activePanelView = normalizedView;
   if (gitPanelEl) gitPanelEl.classList.add('visible');
   syncGitPanelWidthForViewport();
   if (gitPanelBtn) gitPanelBtn.classList.add('active');
   renderGitPanel();
-  if (view === 'status' && sessionState.currentCwd && !gitState.status && !gitState.loading) {
+  if (normalizedView === 'status' && sessionState.currentCwd && !gitState.status && !gitState.loading) {
     requestGitStatus({ silent: true });
   }
 }

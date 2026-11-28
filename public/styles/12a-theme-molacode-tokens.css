@@ -1,0 +1,275 @@
+/* MolaCode 黑曜墨绿 + 荧光青柠高密度主题：深邃阶梯底色、极细半透明发丝线、毛玻璃浮层与 IDE 级紧凑布局。 */
+html[data-theme^="molacode"] {
+  color-scheme: dark;
+  --bg-primary: #090f0c;
+  --bg-secondary: #0d1511;
+  --bg-tertiary: #17251e;
+  --bg-bubble-user: #142219;
+  --bg-bubble-assistant: transparent;
+  --text-primary: #bcc7ba;
+  --text-secondary: #8f9e92;
+  --text-muted: #68796c;
+  --line: rgba(182, 224, 194, 0.12);
+  --line-strong: rgba(182, 224, 194, 0.22);
+  --border-color: var(--line);
+  --accent: #cbe348;
+  --accent-hover: #d9ef66;
+  --accent-light: rgba(212, 239, 67, 0.12);
+  --accent-soft-strong: rgba(212, 239, 67, 0.2);
+  --accent-fallback: var(--accent);
+  --accent-glow: 0 0 0 1px rgba(212, 239, 67, 0.42), 0 0 18px rgba(212, 239, 67, 0.14);
+  --success: #6ee7a8;
+  --success-strong: var(--success);
+  --danger: #ff8c73;
+  --danger-soft: rgba(255, 118, 87, 0.14);
+  --danger-soft-strong: rgba(255, 118, 87, 0.22);
+  --info: #7cd8cf;
+  --blue: var(--accent);
+  --blue-strong: var(--accent);
+  --yellow: rgba(212, 239, 67, 0.16);
+  --surface: #111b16;
+  --surface-strong: #15211b;
+  --surface-muted: #0f1813;
+  --surface-elevated: #1b2a22;
+  --surface-inverse: #060a08;
+  --surface-inverse-text: var(--text-primary);
+  --surface-overlay: rgba(4, 9, 6, 0.72);
+  --surface-overlay-strong: rgba(4, 9, 6, 0.86);
+  --mobile-sidebar-overlay-background: var(--surface-overlay);
+  --scrollbar-thumb: rgba(164, 200, 174, 0.28);
+  --sidebar-width: 244px;
+  --header-height: 40px;
+  --font-ui: 'Inter', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  --panel-shadow: 0 16px 40px rgba(2, 8, 5, 0.65), 0 0 0 1px rgba(182, 224, 194, 0.08);
+  --panel-shadow-soft: 0 8px 24px rgba(2, 8, 5, 0.45);
+  --shadow-strong: var(--panel-shadow);
+  --page-background: #090f0c;
+  --login-background: radial-gradient(circle at 50% 18%, rgba(212, 239, 67, 0.11), transparent 46%), radial-gradient(circle at 80% 85%, rgba(84, 196, 148, 0.08), transparent 44%), #070c09;
+  --topbar-background: rgba(9, 15, 12, 0.88);
+  --topbar-border: var(--line);
+  --sidebar-background: #0c1410;
+  --sidebar-border: var(--line);
+  --chat-background: radial-gradient(ellipse 70% 35% at 50% 0%, rgba(212, 239, 67, 0.035), transparent 65%), #090f0c;
+  --chat-header-background: rgba(9, 15, 12, 0.78);
+  --chat-header-border: var(--line);
+  --panel-background: rgba(17, 27, 22, 0.96);
+  --panel-border: var(--line-strong);
+  --sidebar-item-active: rgba(212, 239, 67, 0.1);
+  --sidebar-item-badge-active: transparent;
+  --sidebar-active-pill: var(--accent-light);
+  --chat-card-radius: 10px;
+  --chat-card-border-radius: 8px;
+  --chat-menu-shadow: var(--panel-shadow);
+  --message-user-background: linear-gradient(135deg, rgba(24, 40, 30, 0.92), rgba(16, 28, 21, 0.92));
+  --message-user-text: #bcc7ba;
+  --message-assistant-background: #0e1712;
+  --message-assistant-text: #b7c2b5;
+  --message-user-shadow: 0 2px 12px rgba(2, 8, 5, 0.28);
+  --message-assistant-shadow: none;
+  --message-user-inline-code-bg: rgba(203, 227, 72, 0.07);
+  --message-user-inline-code-border: rgba(203, 227, 72, 0.15);
+  --message-user-inline-code-text: #b5c97f;
+  --message-user-attachment-bg: var(--surface);
+  --message-user-attachment-border: var(--line);
+  --message-user-attachment-text: var(--text-primary);
+  --tool-card-background: rgba(16, 25, 20, 0.75);
+  --tool-card-hover: var(--bg-tertiary);
+  --tool-card-running-bg: rgba(110, 231, 168, 0.12);
+  --tool-card-error-bg: var(--danger-soft);
+  --code-header-bg: rgba(255, 255, 255, 0.03);
+  --code-header-text: var(--text-muted);
+  --code-action-border: rgba(182, 224, 194, 0.16);
+  --code-action-hover-bg: var(--accent-light);
+  --code-action-hover-text: var(--accent);
+  --input-background: #0f1813;
+  --input-shell-background: var(--input-background);
+  --input-border: var(--line-strong);
+  --input-focus-shadow: var(--accent-glow);
+  --input-drag-shadow: var(--accent-glow);
+  --btn-primary-hover: var(--accent-hover);
+  --btn-danger-bg: var(--danger-soft);
+  --btn-danger-hover: rgba(255, 118, 87, 0.24);
+  --button-border: var(--line);
+  --button-surface: var(--surface);
+  --button-primary-text: #101708;
+  --button-radius: 6px;
+  --button-shadow-soft: none;
+  --button-shadow-strong: none;
+  --compact-control-border: 1px solid transparent;
+  --compact-control-background: transparent;
+  --compact-control-color: var(--text-secondary);
+  --compact-control-hover-background: var(--bg-tertiary);
+  --compact-control-hover-color: var(--text-primary);
+  --compact-control-active-background: var(--accent-light);
+  --compact-control-active-color: var(--accent);
+  --compact-control-active-border: rgba(212, 239, 67, 0.35);
+  --compact-control-radius: 6px;
+  --compact-control-shadow: none;
+  --compact-control-hover-shadow: none;
+  --compact-control-active-shadow: none;
+  --compact-control-hover-shift: 0;
+  --compact-control-active-shift: 0;
+  --segmented-control-group-border: 1px solid var(--line);
+  --segmented-control-item-alt-active-background: var(--accent);
+  --segmented-control-item-active-shadow: none;
+  --inline-note-border: var(--line);
+  --inline-note-background: rgba(255, 255, 255, 0.025);
+  --inline-note-code-bg: rgba(212, 239, 67, 0.08);
+  --floating-card-shadow: var(--panel-shadow);
+  --tree-surface-subtle: transparent;
+  --tree-hover-bg: rgba(182, 224, 194, 0.06);
+  --tree-active-bg: var(--sidebar-item-active);
+  --tree-border: var(--line);
+  --tree-guide-color: rgba(182, 224, 194, 0.12);
+  --tree-shadow-soft: none;
+  --tree-shadow-strong: none;
+  --list-row-border: var(--line);
+  --pill-surface: rgba(255, 255, 255, 0.04);
+  --pill-border: var(--line);
+  --git-tree-folder-bg: rgba(255, 255, 255, 0.025);
+  --git-tree-file-bg: transparent;
+  --git-tree-guide: rgba(182, 224, 194, 0.12);
+  --git-tree-count-bg: var(--accent-light);
+  --git-tree-header-hover-bg: rgba(182, 224, 194, 0.07);
+  --git-tree-meta-bg: rgba(255, 255, 255, 0.04);
+  --git-tree-action-bg: rgba(255, 255, 255, 0.05);
+  --git-tree-action-hover-bg: var(--accent-light);
+  --git-tree-action-hover-text: var(--accent);
+  --git-tree-stage-bg: rgba(212, 239, 67, 0.12);
+  --git-tree-stage-hover-bg: rgba(212, 239, 67, 0.24);
+  --git-tree-row-shadow: none;
+  --git-tree-guide-active: rgba(212, 239, 67, 0.3);
+  --git-panel-code-bg: #0a100d;
+  --git-panel-code-text: var(--text-primary);
+  --loading-overlay-layer-a: rgba(9, 15, 12, 0.92);
+  --loading-overlay-layer-b: rgba(17, 27, 22, 0.92);
+  --loading-overlay-scrim: var(--surface-overlay);
+  --loading-card-bg: var(--surface-strong);
+  --loading-card-shadow: var(--panel-shadow);
+  --loading-badge-bg: var(--accent-light);
+  --loading-bar-fill: var(--accent);
+  --select-caret-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M0 0l5 6 5-6z' fill='%23aab9ac'/%3E%3C/svg%3E");
+  --molacode-content-width: 1060px;
+  --molacode-gutter: clamp(12px, 1.8vw, 24px);
+  --molacode-question: #f3c363;
+  --molacode-question-bg: rgba(48, 38, 18, 0.72);
+  --molacode-question-line: rgba(243, 195, 99, 0.45);
+  --molacode-accent-border: rgba(212, 239, 67, 0.42);
+  --molacode-accent-border-strong: rgba(212, 239, 67, 0.52);
+  --molacode-hover-subtle: rgba(255, 255, 255, 0.06);
+}
+
+/* 默认隐藏非 MolaCode 主题下的新品牌元素。 */
+.brand-molacode,
+.login-brand-molacode { display: none; }
+.settings-jump-nav { display: none; }
+
+/* 没有手工宽度时，经典与极简仍采用原有桌面尺寸。 */
+@media (min-width: 769px) and (pointer: fine) {
+  html:is([data-theme="default"], [data-theme="localhost"]) { --sidebar-width: 320px; }
+}
+
+/* === 品牌与登录页（极光毛玻璃重塑） === */
+html[data-theme^="molacode"] :is(.brand-classic, .login-brand-classic) { display: none; }
+html[data-theme^="molacode"] :is(.brand-molacode, .login-brand-molacode) { display: inline; }
+html[data-theme^="molacode"] :is(.brand-molacode, .login-brand-copy .login-brand-molacode)::after {
+  content: '';
+  display: inline-block;
+  width: 5px;
+  height: .82em;
+  margin-inline-start: 7px;
+  background: var(--accent);
+  transform: skewX(-19deg);
+  box-shadow: 0 0 10px rgba(212, 239, 67, 0.55);
+}
+
+html[data-theme^="molacode"] .login-overlay {
+  background: var(--login-background);
+  background-size: cover;
+}
+html[data-theme^="molacode"] .login-overlay::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  background-image: radial-gradient(rgba(212, 239, 67, 0.08) 1px, transparent 1px);
+  background-size: 24px 24px;
+  mask-image: radial-gradient(circle at 50% 42%, rgba(0, 0, 0, 0.75), transparent 72%);
+}
+html[data-theme^="molacode"] .login-box {
+  position: relative;
+  padding: 32px 28px 28px;
+  max-width: 368px;
+  background: rgba(15, 24, 19, 0.86);
+  backdrop-filter: blur(18px);
+  border: 1px solid rgba(212, 239, 67, 0.2);
+  border-radius: 14px;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.65), 0 0 40px rgba(212, 239, 67, 0.06);
+}
+html[data-theme^="molacode"] .login-brand-row {
+  margin-bottom: 18px;
+  gap: 10px;
+}
+html[data-theme^="molacode"] .login-logo {
+  display: none;
+}
+html[data-theme^="molacode"] .login-brand-copy {
+  text-align: center;
+}
+html[data-theme^="molacode"] .login-brand-copy strong {
+  font: 800 24px/1.1 var(--font-ui);
+  letter-spacing: -0.04em;
+  text-transform: none;
+  color: var(--text-primary);
+}
+html[data-theme^="molacode"] .login-box h2 {
+  font: 700 16px/1.3 var(--font-ui);
+  letter-spacing: -0.01em;
+  text-transform: none;
+  margin-bottom: 6px;
+}
+html[data-theme^="molacode"] .login-box p {
+  font-size: 13px;
+  color: var(--text-muted);
+  margin-bottom: 20px;
+}
+html[data-theme^="molacode"] .login-field span {
+  font-size: 11px;
+  color: var(--text-muted);
+  letter-spacing: 0.08em;
+}
+html[data-theme^="molacode"] .login-box input[type="password"],
+html[data-theme^="molacode"] .login-box input[type="text"] {
+  background: rgba(9, 15, 12, 0.9);
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  padding: 10px 12px;
+  color: var(--text-primary);
+  font-size: 14px;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+html[data-theme^="molacode"] .login-box input:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: var(--accent-glow);
+}
+html[data-theme^="molacode"] .login-box button {
+  border: 0;
+  border-radius: 8px;
+  padding: 10px 14px;
+  background: var(--accent);
+  color: var(--button-primary-text);
+  font: 700 14px/1.2 var(--font-ui);
+  letter-spacing: 0.01em;
+  text-transform: none;
+  box-shadow: 0 6px 20px rgba(212, 239, 67, 0.22);
+}
+html[data-theme^="molacode"] .login-box button:hover {
+  background: var(--accent-hover);
+  transform: translateY(-1px);
+  box-shadow: 0 8px 24px rgba(212, 239, 67, 0.34);
+}
+html[data-theme^="molacode"] .login-box button:active {
+  transform: translateY(0);
+  box-shadow: 0 3px 12px rgba(212, 239, 67, 0.22);
+}

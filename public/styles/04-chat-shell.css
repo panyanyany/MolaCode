@@ -109,6 +109,7 @@
   letter-spacing: 0.04em;
 }
 .chat-outline-list {
+  position: relative;
   overflow: auto;
   padding: 6px;
 }
@@ -129,6 +130,13 @@
 .chat-outline-item:focus-visible {
   background: var(--bg-tertiary);
   outline: none;
+}
+.chat-outline-item.active {
+  background: var(--accent-light, var(--bg-tertiary));
+  font-weight: 650;
+}
+.chat-outline-item.active .chat-outline-index {
+  color: var(--accent, var(--text-primary));
 }
 .chat-outline-index {
   flex: 0 0 auto;

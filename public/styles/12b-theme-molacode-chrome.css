@@ -1,0 +1,411 @@
+/* === 紧凑顶栏与左右对齐二级头（彻底消灭 5px 错位） === */
+html[data-theme^="molacode"] :is(.app-topbar, .sidebar-header, .chat-header, .sidebar) {
+  border-width: 1px;
+}
+html[data-theme^="molacode"] .app-topbar {
+  height: var(--header-height);
+  min-height: var(--header-height);
+  padding: 0 12px;
+  background: var(--topbar-background);
+  backdrop-filter: blur(12px);
+  border-bottom-color: var(--line);
+}
+html[data-theme^="molacode"] .app-topbar-brand strong {
+  font: 800 17px/1.1 var(--font-ui);
+  text-transform: none;
+  letter-spacing: -0.04em;
+}
+html[data-theme^="molacode"] .topbar-project-btn {
+  height: 25px;
+  padding: 0 11px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.045);
+  color: var(--text-primary);
+  font: 600 12px/1 var(--font-ui);
+  letter-spacing: -0.005em;
+  box-shadow: none;
+}
+html[data-theme^="molacode"] .topbar-project-btn:hover:not(:disabled) {
+  background: rgba(182, 224, 194, 0.09);
+  border-color: var(--molacode-accent-border);
+  color: var(--text-primary);
+}
+html[data-theme^="molacode"] .topbar-project-icon {
+  color: var(--accent);
+}
+html[data-theme^="molacode"] .theme-toggle-btn {
+  display: inline-flex;
+}
+html[data-theme^="molacode"] .app-topbar-actions { gap: 4px; }
+html[data-theme^="molacode"] .topbar-icon-btn {
+  width: 30px;
+  height: 30px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  box-shadow: none;
+}
+html[data-theme^="molacode"] .topbar-icon-btn:hover {
+  background: rgba(182, 224, 194, 0.09);
+  border-color: var(--line);
+  color: var(--text-primary);
+}
+html[data-theme^="molacode"] .topbar-icon-btn.active,
+html[data-theme^="molacode"] .git-topbar-btn.active {
+  background: var(--accent-light);
+  border-color: rgba(212, 239, 67, 0.36);
+  color: var(--accent);
+}
+html[data-theme^="molacode"] .git-badge {
+  top: -3px;
+  right: -3px;
+  min-width: 16px;
+  height: 15px;
+  line-height: 13px;
+  font-size: 9.5px;
+  background: #233619;
+  color: var(--accent);
+  border: 1px solid rgba(212, 239, 67, 0.48);
+}
+
+html[data-theme^="molacode"] .sidebar-header {
+  height: 42px;
+  min-height: 42px;
+  padding: 5px 10px;
+  display: flex;
+  align-items: center;
+  border-bottom-color: var(--line);
+}
+html[data-theme^="molacode"] .sidebar-search-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+html[data-theme^="molacode"] .sidebar-toolbar-btn {
+  width: 28px;
+  height: 28px;
+  min-height: 28px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--text-secondary);
+  box-shadow: none;
+}
+html[data-theme^="molacode"] .sidebar-toolbar-btn:hover {
+  background: var(--bg-tertiary);
+  border-color: var(--line);
+  color: var(--text-primary);
+}
+html[data-theme^="molacode"] .new-chat-btn {
+  width: 28px;
+  height: 28px;
+  min-height: 28px;
+  font-size: 16px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--accent);
+  color: var(--button-primary-text);
+  box-shadow: 0 0 12px rgba(212, 239, 67, 0.22);
+}
+html[data-theme^="molacode"] .new-chat-btn:hover {
+  background: var(--accent-hover);
+  transform: none;
+  box-shadow: 0 0 16px rgba(212, 239, 67, 0.36);
+}
+html[data-theme^="molacode"] .project-search-input {
+  min-height: 28px;
+  height: 28px;
+  padding: 2px 8px;
+  font-size: 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: var(--bg-primary);
+}
+
+html[data-theme^="molacode"] .chat-header {
+  height: 42px;
+  min-height: 42px;
+  padding: 0 12px;
+  gap: 8px;
+  background: var(--chat-header-background);
+  backdrop-filter: blur(10px);
+  border-bottom-color: var(--line);
+  /* backdrop-filter 会创建独立层叠上下文，显式抬高 z-index 避免大纲弹窗被下方消息盖住。 */
+  z-index: 30;
+}
+html[data-theme^="molacode"] .chat-header-copy {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+html[data-theme^="molacode"] .chat-title {
+  flex: 0 1 auto;
+  font: 650 14px/1.25 var(--font-ui);
+  letter-spacing: -0.015em;
+  text-transform: none;
+  padding: 2px 4px;
+  border-radius: 5px;
+}
+/* 当前对话与新建默认提示在侧栏/输入区已清晰呈现，墨绿高密度主题下隐藏以减少顶栏噪音。 */
+html[data-theme^="molacode"] .chat-agent-context {
+  display: none;
+}
+html[data-theme^="molacode"] .chat-toolbar { gap: 5px; }
+html[data-theme^="molacode"] .chat-toolbar-btn {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--text-secondary);
+  font: 600 11px/1 var(--font-ui);
+  text-transform: none;
+  letter-spacing: 0;
+  padding: 5px 9px;
+  box-shadow: none;
+}
+html[data-theme^="molacode"] .chat-toolbar-btn:hover {
+  background: var(--bg-tertiary);
+  border-color: var(--line-strong);
+  color: var(--text-primary);
+  transform: none;
+  box-shadow: none;
+}
+html[data-theme^="molacode"] .menu-btn {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.03);
+  box-shadow: none;
+}
+html[data-theme^="molacode"] .chat-outline-panel {
+  z-index: 90;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: #101914;
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.78), 0 0 0 1px rgba(182, 224, 194, 0.14);
+}
+html[data-theme^="molacode"] .chat-outline-header {
+  border-bottom: 1px solid var(--line);
+  padding: 8px 12px;
+  background: rgba(255, 255, 255, 0.03);
+}
+html[data-theme^="molacode"] .chat-outline-item {
+  padding: 6px 8px;
+  border-radius: 6px;
+}
+html[data-theme^="molacode"] .chat-outline-item.active {
+  background: var(--accent-light);
+  color: var(--text-primary);
+}
+html[data-theme^="molacode"] .chat-outline-item.active .chat-outline-index {
+  color: var(--accent);
+}
+html[data-theme^="molacode"] .chat-outline-text { font-size: 12.5px; }
+
+/* === 高密度侧边栏（单行项目头 + 去冗余占位点） === */
+html[data-theme^="molacode"] .session-list { padding: 6px 6px 10px; }
+html[data-theme^="molacode"] .sidebar-resizer {
+  width: 4px;
+  background: transparent;
+}
+html[data-theme^="molacode"] .sidebar-resizer:hover {
+  background: var(--molacode-accent-border);
+}
+html[data-theme^="molacode"] :is(.project-group, .project-group-header, .project-group-body, .project-group-empty) {
+  background: transparent;
+  box-shadow: none;
+}
+html[data-theme^="molacode"] .project-group {
+  border: 0;
+  margin-bottom: 4px;
+}
+html[data-theme^="molacode"] .project-group-header {
+  padding: 5px 6px;
+  min-height: 28px;
+  gap: 5px;
+  border-bottom: 0;
+  border-radius: 6px;
+}
+html[data-theme^="molacode"] .project-group.active-project > .project-group-header {
+  background: rgba(255, 255, 255, 0.035);
+}
+html[data-theme^="molacode"] .project-group-header:hover {
+  transform: none;
+  background: rgba(255, 255, 255, 0.055);
+}
+html[data-theme^="molacode"] .project-group-name {
+  font: 650 11.5px/1.25 var(--font-ui);
+  letter-spacing: 0.03em;
+  color: var(--text-secondary);
+}
+html[data-theme^="molacode"] .project-group.active-project .project-group-name {
+  color: var(--text-primary);
+}
+/* 紧凑模式隐藏重复的截断路径副行，完整路径保留在 title 提示中。 */
+html[data-theme^="molacode"] .project-group-path { display: none; }
+html[data-theme^="molacode"] .project-group-git {
+  padding: 1px 6px;
+  border-width: 1px;
+  font-size: 10px;
+  line-height: 1.25;
+}
+html[data-theme^="molacode"] .project-group-git[data-git-state="dirty"] {
+  background: rgba(243, 195, 99, 0.14);
+  border-color: rgba(243, 195, 99, 0.34);
+  color: #f3c363;
+}
+html[data-theme^="molacode"] .project-group-git[data-git-state="conflicted"] {
+  background: rgba(255, 107, 87, 0.16);
+  border-color: rgba(255, 107, 87, 0.38);
+  color: #ff9c8a;
+}
+html[data-theme^="molacode"] .project-group-git[data-git-state="ahead"] {
+  background: rgba(102, 224, 194, 0.12);
+  border-color: rgba(102, 224, 194, 0.3);
+  color: #66e0c2;
+}
+html[data-theme^="molacode"] .project-group-actions {
+  right: 4px;
+  padding: 2px 2px 2px 6px;
+  border-radius: 6px;
+  background: var(--sidebar-background);
+}
+html[data-theme^="molacode"] .project-group-count {
+  min-width: 17px;
+  padding: 1px 5px;
+  border: 0;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text-muted);
+  font-size: 10px;
+}
+html[data-theme^="molacode"] .project-group-create-btn,
+html[data-theme^="molacode"] .project-group-btn {
+  width: 20px;
+  height: 20px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  box-shadow: none;
+}
+html[data-theme^="molacode"] .project-group-create-btn {
+  border-color: transparent;
+  background: var(--accent);
+  color: var(--button-primary-text);
+}
+html[data-theme^="molacode"] .project-group-body {
+  border-left: 1px solid rgba(182, 224, 194, 0.1);
+  margin-left: 9px;
+  padding: 2px 0 2px 6px;
+}
+html[data-theme^="molacode"] .project-group-empty {
+  border: 1px dashed var(--line);
+  border-radius: 6px;
+  padding: 6px 8px;
+  font-size: 11px;
+}
+html[data-theme^="molacode"] .session-item {
+  min-height: 28px;
+  margin-bottom: 1px;
+  padding: 3px 6px;
+  gap: 6px;
+  border: 1px solid transparent;
+  border-inline-start: 2px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  box-shadow: none;
+}
+html[data-theme^="molacode"] .session-item:hover {
+  background: rgba(255, 255, 255, 0.045);
+  border-color: transparent;
+  border-inline-start-color: rgba(182, 224, 194, 0.25);
+  transform: none;
+  box-shadow: none;
+}
+html[data-theme^="molacode"] .session-item.active {
+  border-color: transparent;
+  border-inline-start-color: var(--accent);
+  background: linear-gradient(90deg, rgba(212, 239, 67, 0.14), rgba(212, 239, 67, 0.04) 85%);
+  box-shadow: none;
+}
+/* 静态空闲态收起左侧占位方块，仅运行中显示荧光脉冲圆点，释放更多标题宽度。 */
+html[data-theme^="molacode"] .session-item:not(.is-running) .session-item-leading {
+  display: none;
+}
+html[data-theme^="molacode"] .session-item.is-running .session-item-leading {
+  width: 8px;
+  flex: 0 0 8px;
+}
+html[data-theme^="molacode"] .session-item.is-running .session-item-marker {
+  width: 6px;
+  height: 6px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--accent);
+  box-shadow: 0 0 8px rgba(212, 239, 67, 0.75);
+}
+html[data-theme^="molacode"] .session-item-agent-icon {
+  width: 17px;
+  height: 17px;
+  flex: 0 0 17px;
+  border: 0;
+  border-radius: 4px;
+  background-color: transparent;
+}
+html[data-theme^="molacode"] .session-item-agent-icon[data-agent="codex"],
+html[data-theme^="molacode"] .session-item-agent-icon[data-agent="claude"] {
+  background-color: rgba(178, 194, 178, 0.78);
+  padding: 2px;
+}
+html[data-theme^="molacode"] .session-item.active .session-item-agent-icon[data-agent="codex"],
+html[data-theme^="molacode"] .session-item.active .session-item-agent-icon[data-agent="claude"] {
+  background-color: rgba(196, 212, 190, 0.86);
+}
+html[data-theme^="molacode"] .session-item-title {
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.35;
+}
+html[data-theme^="molacode"] .session-item.active .session-item-title {
+  font-weight: 650;
+  color: #c8d2c6;
+}
+html[data-theme^="molacode"] :is(.session-item, .session-item.active) .session-item-updated {
+  flex-direction: row;
+  color: var(--text-muted);
+  gap: 3px;
+  border: 0;
+  background: transparent;
+  padding-inline: 0;
+  letter-spacing: 0;
+  font-size: 10px;
+}
+html[data-theme^="molacode"] .session-item-updated-count { font-size: inherit; color: var(--text-muted); }
+html[data-theme^="molacode"] .session-item-updated-time:not(:empty) + .session-item-updated-count::before { content: '·'; margin-inline-end: 2px; }
+html[data-theme^="molacode"] .session-item-btn {
+  width: 20px;
+  height: 20px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--surface-strong);
+  box-shadow: none;
+}
+html[data-theme^="molacode"] .sidebar-ctx-menu {
+  border: 1px solid var(--line-strong);
+  border-radius: 9px;
+  background: var(--panel-background);
+  backdrop-filter: blur(14px);
+  box-shadow: var(--panel-shadow);
+  padding: 4px;
+}
+html[data-theme^="molacode"] .sidebar-ctx-menu-item {
+  border-bottom: 0;
+  border-radius: 6px;
+  font: 550 12px/1.3 var(--font-ui);
+  letter-spacing: 0;
+  padding: 7px 10px;
+}
+html[data-theme^="molacode"] .sidebar-ctx-menu-item:hover {
+  background: var(--bg-tertiary);
+}

@@ -9,12 +9,45 @@ interface OutlineItem {
   element: HTMLElement;
 }
 
+export interface OutlineViewportSnapshot {
+  scrollTop: number;
+  scrollHeight: number;
+  clientHeight: number;
+  containerTop: number;
+  containerHeight: number;
+  itemTops: number[];
+}
+
 const OUTLINE_TEXT_LIMIT = 42;
+const OUTLINE_BOTTOM_THRESHOLD_PX = 80;
 let generatedOutlineId = 0;
 
 function nextOutlineId(): string {
   generatedOutlineId += 1;
   return `chat-outline-message-${generatedOutlineId}`;
+}
+
+/**
+ * 计算打开大纲时应高亮并定位到的用户消息索引。
+ * 聊天区位于底部时直接定位到最新一条；正在回看历史时定位到当前视口对应的那一条。
+ */
+export function resolveOutlineFocusIndex(snapshot: OutlineViewportSnapshot): number {
+  const count = snapshot.itemTops.length;
+  if (count === 0) return -1;
+  const distanceFromBottom = snapshot.scrollHeight - snapshot.scrollTop - snapshot.clientHeight;
+  if (distanceFromBottom <= OUTLINE_BOTTOM_THRESHOLD_PX) {
+    return count - 1;
+  }
+  const anchorY = snapshot.containerTop + snapshot.containerHeight * 0.45;
+  let activeIndex = 0;
+  for (let i = 0; i < count; i += 1) {
+    if (snapshot.itemTops[i] <= anchorY) {
+      activeIndex = i;
+    } else {
+      break;
+    }
+  }
+  return activeIndex;
 }
 
 function getMessageText(element: HTMLElement): string {
@@ -58,16 +91,66 @@ export function createChatOutlineController(options: ChatOutlineControllerOption
   button?.insertAdjacentElement('afterend', panel);
 
   let observer: MutationObserver | null = null;
+  let pendingMutationFrame: number | null = null;
+  let lastRenderedSignature = '';
   const targetsByOutlineId = new Map<string, HTMLElement>();
 
   function isOpen(): boolean {
     return !panel.hidden;
   }
 
-  function render(): void {
+  /** 计算用户消息列表的内容签名，用于过滤流式助手消息变更导致的无效重绘。 */
+  function buildItemsSignature(items: OutlineItem[]): string {
+    return items.map((item) => `${item.id}\u0000${item.text}`).join('\u0001');
+  }
+
+  /** 根据当前聊天区滚动位置定位大纲列表，避免每次都停在第 1 条。 */
+  function syncListScroll(list: HTMLElement, activeIndex: number, preserveScrollTop: number | null): void {
+    if (preserveScrollTop !== null) {
+      list.scrollTop = preserveScrollTop;
+      return;
+    }
+    if (activeIndex < 0) return;
+    const rows = list.querySelectorAll<HTMLElement>('.chat-outline-item');
+    const activeRow = rows[activeIndex];
+    if (!activeRow) return;
+    if (activeIndex >= rows.length - 1) {
+      list.scrollTop = list.scrollHeight;
+      return;
+    }
+    // 使用相对 list 的偏移量，避免 offsetParent 落在外层 panel 时多计入标题栏高度。
+    const rowTopInList = activeRow.offsetParent === list
+      ? activeRow.offsetTop
+      : activeRow.offsetTop - list.offsetTop;
+    const targetTop = rowTopInList - Math.max(0, (list.clientHeight - activeRow.offsetHeight) / 2);
+    list.scrollTop = Math.max(0, targetTop);
+  }
+
+  function render(options: { preserveScroll?: boolean; skipIfUnchanged?: boolean } = {}): { list: HTMLElement | null; activeIndex: number; previousScrollTop: number | null; rendered: boolean } {
+    const previousList = panel.querySelector<HTMLElement>('.chat-outline-list');
+    const previousScrollTop = options.preserveScroll && previousList ? previousList.scrollTop : null;
     const items = collectUserMessages(messages);
+    const nextSignature = buildItemsSignature(items);
+    if (options.skipIfUnchanged && nextSignature === lastRenderedSignature) {
+      return { list: previousList, activeIndex: -1, previousScrollTop, rendered: false };
+    }
+    lastRenderedSignature = nextSignature;
     targetsByOutlineId.clear();
     items.forEach((item) => targetsByOutlineId.set(item.id, item.element));
+
+    let activeIndex = items.length - 1;
+    if (messages && items.length > 0) {
+      const containerRect = messages.getBoundingClientRect();
+      activeIndex = resolveOutlineFocusIndex({
+        scrollTop: messages.scrollTop,
+        scrollHeight: messages.scrollHeight,
+        clientHeight: messages.clientHeight,
+        containerTop: containerRect.top,
+        containerHeight: containerRect.height || messages.clientHeight,
+        itemTops: items.map((item) => item.element.getBoundingClientRect().top),
+      });
+    }
+
     panel.innerHTML = '';
     const header = document.createElement('div');
     header.className = 'chat-outline-header';
@@ -79,7 +162,7 @@ export function createChatOutlineController(options: ChatOutlineControllerOption
       empty.className = 'chat-outline-empty';
       empty.textContent = '暂无用户消息';
       panel.appendChild(empty);
-      return;
+      return { list: null, activeIndex: -1, previousScrollTop, rendered: true };
     }
 
     const list = document.createElement('div');
@@ -87,8 +170,9 @@ export function createChatOutlineController(options: ChatOutlineControllerOption
     items.forEach((item, index) => {
       const row = document.createElement('button');
       row.type = 'button';
-      row.className = 'chat-outline-item';
+      row.className = 'chat-outline-item' + (index === activeIndex ? ' active' : '');
       row.setAttribute('role', 'menuitem');
+      if (index === activeIndex) row.setAttribute('aria-current', 'true');
       row.dataset.targetOutlineId = item.id;
       row.title = item.text;
 
@@ -102,22 +186,36 @@ export function createChatOutlineController(options: ChatOutlineControllerOption
       list.appendChild(row);
     });
     panel.appendChild(list);
+    return { list, activeIndex, previousScrollTop, rendered: true };
   }
 
   function close(): void {
     panel.hidden = true;
     button?.setAttribute('aria-expanded', 'false');
+    if (pendingMutationFrame !== null) {
+      cancelAnimationFrame(pendingMutationFrame);
+      pendingMutationFrame = null;
+    }
     observer?.disconnect();
     observer = null;
   }
 
   function open(): void {
-    render();
+    const { list, activeIndex } = render();
     panel.hidden = false;
     button?.setAttribute('aria-expanded', 'true');
+    if (list) syncListScroll(list, activeIndex, null);
     if (messages && !observer) {
       observer = new MutationObserver(() => {
-        if (isOpen()) render();
+        if (!isOpen() || pendingMutationFrame !== null) return;
+        pendingMutationFrame = requestAnimationFrame(() => {
+          pendingMutationFrame = null;
+          if (!isOpen()) return;
+          const result = render({ preserveScroll: true, skipIfUnchanged: true });
+          if (result.rendered && result.list) {
+            syncListScroll(result.list, result.activeIndex, result.previousScrollTop);
+          }
+        });
       });
       observer.observe(messages, { childList: true });
     }
@@ -157,5 +255,13 @@ export function createChatOutlineController(options: ChatOutlineControllerOption
     if (event.key === 'Escape' && isOpen()) close();
   });
 
-  return { close, refresh: render };
+  return {
+    close,
+    refresh: () => {
+      const result = render({ preserveScroll: isOpen() });
+      if (isOpen() && result.list) {
+        syncListScroll(result.list, result.activeIndex, result.previousScrollTop);
+      }
+    },
+  };
 }

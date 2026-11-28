@@ -1,0 +1,218 @@
+/* === 移动端高密度与无溢出适配 === */
+@media (max-width: 728px) {
+  html[data-theme^="molacode"] .sidebar {
+    width: min(308px, calc(100vw - 52px));
+    min-width: min(308px, calc(100vw - 52px));
+    background: rgba(11, 18, 14, 0.98);
+    backdrop-filter: blur(16px);
+  }
+  html[data-theme^="molacode"] .sidebar-header {
+    height: 46px;
+    min-height: 46px;
+    padding: 6px 10px;
+  }
+  html[data-theme^="molacode"] .sidebar-search-row .new-chat-btn,
+  html[data-theme^="molacode"] .sidebar-toolbar-btn {
+    min-width: 34px;
+    width: 34px;
+    min-height: 34px;
+    height: 34px;
+  }
+  html[data-theme^="molacode"] .project-search-input { min-height: 34px; height: 34px; }
+  /* 移动端项目操作按钮与 Git/会话数徽标同行流式排布，避免绝对定位压盖徽标。 */
+  html[data-theme^="molacode"] .project-group-actions {
+    position: static;
+    right: auto;
+    top: auto;
+    transform: none;
+    flex: 0 0 auto;
+    padding: 0;
+    background: transparent;
+  }
+
+  /* 移动侧栏：会话时间、计数与更多按钮同行紧凑排布，标题释放更多字数。 */
+  html[data-theme^="molacode"] .session-item {
+    min-height: 34px;
+    padding: 4px 4px 4px 6px;
+  }
+  html[data-theme^="molacode"] .session-item-more-btn {
+    position: static;
+    transform: none;
+    flex: none;
+    width: 26px;
+    height: 26px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--text-muted);
+  }
+  html[data-theme^="molacode"] .session-item-more-btn:hover {
+    background: var(--molacode-hover-subtle);
+    color: var(--text-primary);
+  }
+
+  html[data-theme^="molacode"] .app-topbar {
+    height: 38px;
+    min-height: 38px;
+    padding: 0 8px;
+    gap: 6px;
+  }
+  html[data-theme^="molacode"] .app-topbar-brand strong { font-size: 15.5px; }
+  html[data-theme^="molacode"] .topbar-project-btn {
+    height: 24px;
+    padding: 0 8px;
+    font-size: 11px;
+  }
+  html[data-theme^="molacode"] .chat-header {
+    height: 36px;
+    min-height: 36px;
+    padding: 0 8px;
+    gap: 6px;
+  }
+  html[data-theme^="molacode"] .chat-header-copy {
+    align-items: center;
+    gap: 0;
+  }
+  html[data-theme^="molacode"] .chat-title {
+    font-size: 13.5px;
+    padding: 0;
+  }
+  html[data-theme^="molacode"] .menu-btn {
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  html[data-theme^="molacode"] .chat-toolbar-btn { padding: 4px 7px; font-size: 10.5px; }
+
+  /* 手机端头像与署名在正文上一行，气泡跨满消息行并保留两侧 6px 边距（对齐回归契约）。 */
+  html[data-theme^="molacode"] .messages {
+    padding: 8px max(6px, env(safe-area-inset-right)) 10px max(6px, env(safe-area-inset-left));
+    gap: 8px;
+  }
+  html[data-theme^="molacode"] .messages > :is(.msg.user, .msg.assistant) {
+    grid-template-columns: 22px minmax(0, 1fr) 22px;
+    gap: 3px 6px;
+  }
+  html[data-theme^="molacode"] .messages > :is(.msg.user, .msg.assistant)::before { content: none; }
+  html[data-theme^="molacode"] :is(.msg.user, .msg.assistant) .msg-avatar {
+    width: 22px;
+    height: 22px;
+    font-size: 10px;
+  }
+  html[data-theme^="molacode"] .msg.user .msg-avatar { grid-area: 1 / 3; }
+  html[data-theme^="molacode"] .msg.user .msg-sender-label { justify-self: end; }
+  html[data-theme^="molacode"] :is(.msg.user, .msg.assistant) .msg-bubble {
+    grid-area: 2 / 1 / 3 / -1;
+    box-sizing: border-box;
+    padding: 7px 10px;
+    margin-inline: 0;
+    font-size: 13.5px;
+    line-height: 1.54;
+  }
+  html[data-theme^="molacode"] .msg-segment-text,
+  html[data-theme^="molacode"] .msg-segment-text.msg-segment-final {
+    font-size: 13.5px;
+    line-height: 1.54;
+  }
+  html[data-theme^="molacode"] .chat-outline-panel {
+    right: 8px;
+    width: min(360px, calc(100vw - 16px));
+  }
+  html[data-theme^="molacode"] .msg.assistant .msg-bubble {
+    padding: 8px 10px;
+    margin-bottom: 32px;
+  }
+  html[data-theme^="molacode"] .msg.assistant .msg-meta-left {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  html[data-theme^="molacode"] .msg.user .msg-bubble {
+    margin-bottom: 22px;
+  }
+  html[data-theme^="molacode"] .msg.user .msg-meta-bar {
+    top: calc(100% + 3px);
+    min-height: 18px;
+    opacity: 0.78;
+    font-size: 10.5px;
+  }
+
+  /* 移动端输入区紧致化：保留所有可达控件且 320/390px 下不溢出、不截断模型名。 */
+  html[data-theme^="molacode"] .input-area {
+    padding: 5px 8px max(7px, var(--safe-bottom));
+  }
+  html[data-theme^="molacode"] .input-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 3px;
+    height: auto;
+    overflow: visible;
+    margin-bottom: 4px;
+    --toolbar-icon-size: 28px;
+    --toolbar-model-width: 112px;
+    --toolbar-state-width: 56px;
+    --toolbar-provider-width: 72px;
+  }
+  html[data-theme^="molacode"] .input-toolbar-btn {
+    height: 26px;
+    padding: 0 5px;
+    font-size: 10.5px;
+  }
+  html[data-theme^="molacode"] :is(.send-btn, .abort-btn) { width: 36px; height: 36px; }
+  html[data-theme^="molacode"] .input-wrapper { padding: 4px 6px; border-radius: 9px; }
+
+  /* 移动端 Git 面板单行紧凑化（不再垂直堆成 150px 虚线卡片） */
+  html[data-theme^="molacode"] .git-panel { top: 38px; border-top: 1px solid var(--line); }
+  html[data-theme^="molacode"] .git-panel-status-summary {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+  }
+  html[data-theme^="molacode"] .git-panel-status-badges { justify-content: flex-end; }
+  html[data-theme^="molacode"] .git-tree-file-row {
+    flex-direction: row;
+    align-items: center;
+    padding: 5px 6px;
+  }
+  html[data-theme^="molacode"] .git-tree-file-main { width: auto; flex: 1 1 auto; }
+  html[data-theme^="molacode"] .git-tree-file-head {
+    flex-direction: row;
+    align-items: center;
+    justify-content: flex-start;
+  }
+  html[data-theme^="molacode"] .git-tree-file-name {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  html[data-theme^="molacode"] .git-tree-file-trailing {
+    width: auto;
+    flex: 0 0 auto;
+    justify-content: flex-end;
+  }
+  html[data-theme^="molacode"] .git-tree-file-actions {
+    width: auto;
+    flex-wrap: nowrap;
+    gap: 4px;
+  }
+  html[data-theme^="molacode"] .git-tree-action-btn,
+  html[data-theme^="molacode"] .git-tree-stage-btn {
+    min-height: 24px;
+  }
+
+  /* 移动端文件面板 */
+  html[data-theme^="molacode"] .file-workspace { top: 38px; }
+  html[data-theme^="molacode"] .files-header button,
+  html[data-theme^="molacode"] .files-toolbar button { min-height: 28px; }
+
+  /* 移动端设置弹窗 */
+  html[data-theme^="molacode"] #settings-overlay .settings-panel {
+    width: 94%;
+    max-height: 88dvh;
+    border-radius: 12px;
+  }
+  html[data-theme^="molacode"] .settings-modal-sticky-head { padding: 12px 14px 8px; }
+  html[data-theme^="molacode"] .settings-modal-body { padding: 10px 12px 14px; }
+  html[data-theme^="molacode"] .settings-section-card { padding: 10px 12px; }
+}

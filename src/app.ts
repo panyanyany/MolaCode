@@ -66,6 +66,7 @@ import {
   findBestProjectForSession,
   focusProjectGroup, renderSessionList, highlightActiveSession, updateSessionItemLoadedMessageCount,
   setProjectSearchQuery, showSidebarContextMenu,
+  setProjectGitStatuses, updateProjectGitStatusByPath,
   openSidebar, closeSidebar,
   handleSidebarSwipeStart, handleSidebarSwipeMove, handleSidebarSwipeEnd, clearSidebarSwipe,
   handleSidebarResizeStart, handleSidebarResizeMove, handleSidebarResizeEnd,
@@ -93,8 +94,6 @@ import {
   showNewSessionModal,
   showImportSessionModal,
   showImportCodexSessionModal,
-  applyTheme,
-  getStoredTheme,
   restoreRememberedPasswordInput,
   saveRememberedPassword,
   clearRememberedPassword,
@@ -103,6 +102,7 @@ import {
   getCwdSuggestions,
   getDirectoryListing,
 } from './ui/settings';
+import { applyTheme, getStoredTheme, toggleMolaCodeLightDark } from './ui/theme';
 import { createSessionExportController } from './ui/session-export';
 import { createQuickMessagesController } from './ui/quick-messages';
 import { createVoiceInputController } from './ui/voice-input';
@@ -155,14 +155,8 @@ const VISIBILITY_RESYNC_THROTTLE_MS = 2500;
 const INPUT_MAX_HEIGHT_FALLBACK = 200;
 const RECONNECT_MAX_ATTEMPTS = 8;
 const REMEMBERED_PASSWORD_STORAGE_KEY = 'webcoding-remembered-password';
-const THEME_STORAGE_KEY = 'webcoding-theme';
 const QUICK_MESSAGE_STORAGE_KEY = 'webcoding-quick-messages';
 const QUICK_MESSAGE_LIMIT = 24;
-const DEFAULT_THEME = 'default';
-const THEME_LABELS = {
-  default: '默认主题',
-  localhost: '极简主题',
-};
 
 const MODE_PICKER_OPTIONS = [
   { value: 'yolo', label: 'YOLO', desc: '跳过所有权限检查' },
@@ -310,6 +304,9 @@ const sessionList = $('#session-list');
 const chatTitle = $('#chat-title');
 const chatAgentContext = $('#chat-agent-context');
 const chatOutlineBtn = $('#chat-outline-btn');
+const topbarProjectWrap = $('#topbar-project-wrap');
+const topbarProjectBtn = $('#topbar-project-btn');
+const topbarProjectName = $('#topbar-project-name');
 const chatCwd = $('#topbar-chat-cwd');
 const costDisplay = $('#topbar-cost-display');
 const exportSessionBtn = $('#export-session-btn');
@@ -486,6 +483,11 @@ function setVH() {
 setVH();
 refreshInputMaxHeightCache();
 applyTheme(getStoredTheme(), { skipPersist: true });
+// 顶栏深浅主题快捷切换：在 MolaCode 深色与亮色之间一键切换并同步侧栏宽度。
+document.getElementById('theme-toggle-btn')?.addEventListener('click', () => {
+  applyTheme(toggleMolaCodeLightDark(getStoredTheme()));
+  syncSidebarWidthForViewport();
+});
 window.addEventListener('resize', setVH);
 window.addEventListener('orientationchange', () => setTimeout(setVH, 100));
 window.addEventListener('resize', refreshInputMaxHeightCache);
@@ -670,8 +672,9 @@ const appLifecycleController = createAppLifecycleController({
   getLastVisibilityResyncAt: () => lastVisibilityResyncAt,
   setLastVisibilityResyncAt: (value) => { lastVisibilityResyncAt = value; },
   visibilityResyncThrottleMs: VISIBILITY_RESYNC_THROTTLE_MS,
-  updateCwdBadge: () => updateCwdBadge(),
+  updateCwdBadge: () => updateCwdBadge({ fromResize: true }),
   updateSessionItemLoadedMessageCount: (sessionId) => updateSessionItemLoadedMessageCount(sessionId),
+  requestProjectsGitStatus: (opts) => requestProjectsGitStatus(opts),
   rememberedPasswordStorageKey: REMEMBERED_PASSWORD_STORAGE_KEY,
 });
 
@@ -812,11 +815,110 @@ function handleModeSelectionChange(mode) {
 }
 
 
+const PROJECTS_GIT_STATUS_THROTTLE_MS = 4000;
+const PROJECTS_GIT_STATUS_FORCE_THROTTLE_MS = 800;
+let lastProjectsGitStatusRequestAt = 0;
+let pendingProjectsGitStatusTimer = null;
+let pendingProjectsGitStatusForce = false;
+let unsupportedProjectsGitStatusWs = null;
+
+/** 断连/重连时重置批量 Git 状态节流与降级标记，避免重连后错过首次拉取。 */
+function resetProjectsGitStatusScheduler() {
+  lastProjectsGitStatusRequestAt = 0;
+  pendingProjectsGitStatusForce = false;
+  unsupportedProjectsGitStatusWs = null;
+  if (pendingProjectsGitStatusTimer !== null) {
+    window.clearTimeout(pendingProjectsGitStatusTimer);
+    pendingProjectsGitStatusTimer = null;
+  }
+}
+
+/** 标记当前 WebSocket 连接的服务端暂不支持批量 Git 状态，避免重连前反复报错。 */
+function markProjectsGitStatusUnsupported() {
+  unsupportedProjectsGitStatusWs = connectionState.ws || null;
+  if (pendingProjectsGitStatusTimer !== null) {
+    window.clearTimeout(pendingProjectsGitStatusTimer);
+    pendingProjectsGitStatusTimer = null;
+  }
+  pendingProjectsGitStatusForce = false;
+}
+
+/** 按节流间隔向服务端批量请求侧边栏各项目的 Git 状态摘要；窗口内强制刷新会尾随补发。 */
+function requestProjectsGitStatus(options = {}) {
+  const force = options?.force === true;
+  if (!Array.isArray(projects) || projects.length === 0) {
+    setProjectGitStatuses({});
+    return;
+  }
+  if (!connectionState.ws || connectionState.ws.readyState !== WebSocket.OPEN) return;
+  if (unsupportedProjectsGitStatusWs && unsupportedProjectsGitStatusWs === connectionState.ws) return;
+
+  const now = Date.now();
+  const minInterval = force ? PROJECTS_GIT_STATUS_FORCE_THROTTLE_MS : PROJECTS_GIT_STATUS_THROTTLE_MS;
+  const elapsed = now - lastProjectsGitStatusRequestAt;
+  if (elapsed < minInterval) {
+    if (!force && pendingProjectsGitStatusTimer !== null) return;
+    pendingProjectsGitStatusForce = pendingProjectsGitStatusForce || force;
+    if (pendingProjectsGitStatusTimer !== null) {
+      window.clearTimeout(pendingProjectsGitStatusTimer);
+    }
+    const delayMs = Math.max(50, minInterval - elapsed);
+    pendingProjectsGitStatusTimer = window.setTimeout(() => {
+      pendingProjectsGitStatusTimer = null;
+      const shouldForce = pendingProjectsGitStatusForce;
+      pendingProjectsGitStatusForce = false;
+      requestProjectsGitStatus({ force: shouldForce });
+    }, delayMs);
+    return;
+  }
+
+  if (pendingProjectsGitStatusTimer !== null) {
+    window.clearTimeout(pendingProjectsGitStatusTimer);
+    pendingProjectsGitStatusTimer = null;
+  }
+  pendingProjectsGitStatusForce = false;
+  lastProjectsGitStatusRequestAt = now;
+  send({ type: 'get_projects_git_status', force });
+}
+
+/** 更新顶栏居中显示的当前项目名称，点击可快速定位侧边栏对应项目。 */
+function updateTopbarProjectDisplay() {
+  if (!topbarProjectWrap || !topbarProjectBtn || !topbarProjectName) return;
+  const project = getCurrentProjectContext();
+  const fallbackLabel = sessionState.currentCwd ? getPathLeaf(sessionState.currentCwd) : '';
+  const label = String(project?.name || fallbackLabel || '').trim();
+  if (!label) {
+    topbarProjectName.textContent = '';
+    topbarProjectBtn.title = '';
+    topbarProjectBtn.dataset.projectId = '';
+    topbarProjectBtn.disabled = true;
+    topbarProjectWrap.hidden = true;
+    return;
+  }
+  const projectId = String(project?.id || '').trim();
+  topbarProjectName.textContent = label;
+  topbarProjectBtn.title = project?.path || sessionState.currentCwd || label;
+  topbarProjectBtn.setAttribute('aria-label', `当前项目：${label}`);
+  topbarProjectBtn.dataset.projectId = projectId;
+  topbarProjectBtn.disabled = !projectId;
+  topbarProjectWrap.hidden = false;
+}
+
+if (topbarProjectBtn) {
+  topbarProjectBtn.addEventListener('click', () => {
+    const projectId = topbarProjectBtn.dataset.projectId || getCurrentProjectContext()?.id || '';
+    if (!projectId) return;
+    if (shouldOverlayRuntimeBadge()) openSidebar();
+    focusProjectGroup(projectId);
+  });
+}
+
 function shouldOverlayRuntimeBadge() {
   return window.matchMedia('(max-width: 768px), (pointer: coarse)').matches;
 }
 
-function updateCwdBadge() {
+function updateCwdBadge(options = {}) {
+  if (!options?.fromResize) updateTopbarProjectDisplay();
   if (!chatCwd) return;
   if (sessionState.currentCwd) {
     const parts = sessionState.currentCwd.replace(/\/+$/, '').split('/');
@@ -1485,6 +1587,7 @@ setupSidebarHandlers({
   renderWorkspaceInsights: () => renderWorkspaceInsights(),
   showDeleteConfirm: (agent, cb) => showDeleteConfirm(agent, cb),
   getVisibleSessions: () => getVisibleSessions(),
+  openGitPanel: () => openGitPanel('status'),
 });
 setupSidebarToolbar({
   onSearchChange: setProjectSearchQuery,
@@ -1528,7 +1631,10 @@ setupConnectionHandlers({
   clearSessionLoading: () => clearSessionLoading(),
   appendError: (msg, opts) => appendError(msg, opts),
   getPendingAuthPassword: () => pendingAuthPassword,
-  onDisconnected: () => sessionDiagnostics.disconnected(),
+  onDisconnected: () => {
+    resetProjectsGitStatusScheduler();
+    sessionDiagnostics.disconnected();
+  },
 });
 setupMessageHandlers({
   connectionState,
@@ -1558,6 +1664,11 @@ setupMessageHandlers({
   renderWorkspaceInsights: () => renderWorkspaceInsights(),
   renderGitPanel: () => renderGitPanel(),
   updateGitPanelBadge: () => updateGitPanelBadge(),
+  updateTopbarProjectDisplay: () => updateTopbarProjectDisplay(),
+  setProjectGitStatuses: (statuses) => setProjectGitStatuses(statuses),
+  updateProjectGitStatusByPath: (input) => updateProjectGitStatusByPath(input),
+  requestProjectsGitStatus: (opts) => requestProjectsGitStatus(opts),
+  onProjectsGitStatusUnsupported: () => markProjectsGitStatusUnsupported(),
   appendError: (msg, opts) => appendError(msg, opts),
   appendSystemMessage: (msg) => appendSystemMessage(msg),
   clearSessionLoading: () => clearSessionLoading(),

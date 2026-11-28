@@ -17,6 +17,15 @@ import {
   AGENT_ORDER,
 } from '../constants';
 import { logProjectRemoveDebug } from './project-remove-debug';
+import { isMolaCodeTheme } from './theme';
+import {
+  applyProjectGitBadgeElement,
+  createProjectGitBadgeElement,
+  createProjectGitStatusStore,
+  syncProjectGitBadgeInteractivity,
+  type ProjectGitStatusResultInput,
+  type ProjectGitSummary,
+} from './sidebar-project-git';
 
 import { getSidebarSortMode, compareProjectGroups, compareProjectSessions, getSessionUpdatedTimestamp, getLatestSessionTimestamp } from './sidebar-ordering';
 export { getSessionUpdatedTimestamp, getLatestSessionTimestamp } from './sidebar-ordering';
@@ -32,6 +41,7 @@ let _resetChatView: ((agent?: string) => void) | null = null;
 let _renderWorkspaceInsights: (() => void) | null = null;
 let _showDeleteConfirm: ((agent: string, cb: () => void) => void) | null = null;
 let _getVisibleSessions: (() => any[]) | null = null;
+let _openGitPanel: (() => void) | null = null;
 
 export function setupSidebarHandlers(handlers: {
   getProjects: () => any[];
@@ -44,6 +54,7 @@ export function setupSidebarHandlers(handlers: {
   renderWorkspaceInsights: () => void;
   showDeleteConfirm: (agent: string, cb: () => void) => void;
   getVisibleSessions: () => any[];
+  openGitPanel?: () => void;
 }): void {
   _getProjects = handlers.getProjects;
   _getSelectedAgent = handlers.getSelectedAgent;
@@ -55,6 +66,7 @@ export function setupSidebarHandlers(handlers: {
   _renderWorkspaceInsights = handlers.renderWorkspaceInsights;
   _showDeleteConfirm = handlers.showDeleteConfirm;
   _getVisibleSessions = handlers.getVisibleSessions;
+  _openGitPanel = handlers.openGitPanel || null;
 }
 
 /** 项目 `+` 菜单的固定 Agent 顺序；不在此处新增或重排运行时。 */
@@ -84,6 +96,18 @@ let nextProjectSessionOrder = 1;
 const projectSessionOrder = new Map<string, number>();
 // 项目名搜索：仅按项目名过滤，命中项目的会话随项目一起保留。
 let projectSearchQuery = '';
+// 侧边栏项目级 Git 状态管理器：原地修补 DOM，不打断重命名或滚动。
+const projectGitStatusStore = createProjectGitStatusStore();
+
+/** 批量写入项目 Git 状态并原地刷新当前 DOM 中的侧边栏徽标。 */
+export function setProjectGitStatuses(statuses: Record<string, ProjectGitSummary> | null | undefined): void {
+  projectGitStatusStore.setAll(statuses, getSessionList(), _getProjects?.() || []);
+}
+
+/** 在单项目 git status 回执到达时立即同步对应侧边栏项目徽标，无需额外往返。 */
+export function updateProjectGitStatusByPath(input: ProjectGitStatusResultInput): void {
+  projectGitStatusStore.updateByStatusResult(_getProjects?.() || [], getSessionList(), input);
+}
 
 /** 设置侧边栏项目名搜索词并重渲染；空串表示不过滤。 */
 export function setProjectSearchQuery(value: unknown): void {
@@ -108,16 +132,20 @@ function getSidebarResizer(): HTMLElement | null { return document.getElementByI
 // Sidebar width helpers
 // ============================================================
 
+function getSidebarMinimumWidth(): number {
+  return isMolaCodeTheme(document.documentElement.dataset.theme) ? 224 : SIDEBAR_MIN_WIDTH;
+}
+
 export function getSidebarWidthLimit(): number {
   const reserveWidth = window.matchMedia(`(min-width: ${DESKTOP_INSIGHTS_BREAKPOINT}px)`).matches ? 860 : 440;
-  const viewportMax = Math.max(SIDEBAR_MIN_WIDTH, window.innerWidth - reserveWidth);
+  const viewportMax = Math.max(getSidebarMinimumWidth(), window.innerWidth - reserveWidth);
   return Math.min(SIDEBAR_MAX_WIDTH, viewportMax);
 }
 
 export function clampSidebarWidth(width: number): number {
   const numericWidth = Number(width);
   if (!Number.isFinite(numericWidth)) return SIDEBAR_DEFAULT_WIDTH;
-  return Math.max(SIDEBAR_MIN_WIDTH, Math.min(getSidebarWidthLimit(), Math.round(numericWidth)));
+  return Math.max(getSidebarMinimumWidth(), Math.min(getSidebarWidthLimit(), Math.round(numericWidth)));
 }
 
 export function applySidebarWidth(width: number, options: any = {}): number {
@@ -139,8 +167,10 @@ export function syncSidebarWidthForViewport(): void {
     sidebarResizeState = null;
     return;
   }
-  const savedWidth = parseInt(localStorage.getItem(SIDEBAR_WIDTH_STORAGE_KEY) || `${SIDEBAR_DEFAULT_WIDTH}`, 10);
-  applySidebarWidth(savedWidth, { skipPersist: true });
+  const savedWidth = parseInt(localStorage.getItem(SIDEBAR_WIDTH_STORAGE_KEY) ?? '', 10);
+  // 只固定用户拖动保存的宽度；未设置时随主题切换默认宽度。
+  if (Number.isFinite(savedWidth)) applySidebarWidth(savedWidth, { skipPersist: true });
+  else document.documentElement.style.removeProperty('--sidebar-width');
 }
 
 // ============================================================
@@ -246,7 +276,15 @@ export function focusProjectGroup(projectId: string, options: any = {}): boolean
     renderSessionList();
   }
 
-  const target = findProjectGroupElement(projectId);
+  let target = findProjectGroupElement(projectId);
+  // 若目标项目被搜索词过滤隐藏，先清空搜索再定位，避免顶栏胶囊点击无反馈。
+  if (!target && projectSearchQuery) {
+    projectSearchQuery = '';
+    const searchInput = document.getElementById('project-search-input') as HTMLInputElement | null;
+    if (searchInput) searchInput.value = '';
+    renderSessionList();
+    target = findProjectGroupElement(projectId);
+  }
   if (!target) return false;
 
   requestAnimationFrame(() => {
@@ -400,6 +438,16 @@ function renderProjectGroup(project: any, groupSessions: any[], container: Docum
   pathLine.textContent = parentPath;
   if (project.path) pathLine.title = project.path;
 
+  const gitBadge = createProjectGitBadgeElement((badgeEl) => {
+    // 实时校验当前激活项目，避免 resetChatView 后旧闭包误触发打开空面板。
+    const hostGroup = badgeEl.closest<HTMLElement>('.project-group');
+    if (!sessionState.currentSessionId || !hostGroup?.classList.contains('active-project') || !_openGitPanel) return;
+    if (window.matchMedia('(max-width: 768px), (pointer: coarse)').matches) {
+      closeSidebar();
+    }
+    _openGitPanel();
+  });
+
   const countBadge = document.createElement('span');
   countBadge.className = 'project-group-count';
   countBadge.textContent = String(groupSessions.length);
@@ -410,7 +458,9 @@ function renderProjectGroup(project: any, groupSessions: any[], container: Docum
 
   main.appendChild(chevron);
   main.appendChild(copy);
+  main.appendChild(gitBadge);
   main.appendChild(countBadge);
+  applyProjectGitBadgeElement(gitBadge, header, project, projectGitStatusStore.get(project.id));
 
   const actions = document.createElement('div');
   actions.className = 'project-group-actions';
@@ -673,8 +723,14 @@ function deleteProjectWithSessions(project: any, groupSessions: any[], source: s
 
 
 export function highlightActiveSession(): void {
+  const currentId = sessionState.currentSessionId;
   document.querySelectorAll('.session-item').forEach((el) => {
-    (el as HTMLElement).classList.toggle('active', (el as HTMLElement).dataset.id === sessionState.currentSessionId);
+    (el as HTMLElement).classList.toggle('active', (el as HTMLElement).dataset.id === currentId);
+  });
+  document.querySelectorAll<HTMLElement>('.project-group').forEach((groupEl) => {
+    const isActive = !!currentId && !!groupEl.querySelector(`.session-item.active`);
+    groupEl.classList.toggle('active-project', isActive);
+    syncProjectGitBadgeInteractivity(groupEl.querySelector<HTMLElement>('.project-group-git'), isActive);
   });
 }
 

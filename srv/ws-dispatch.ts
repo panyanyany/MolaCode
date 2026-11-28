@@ -142,6 +142,16 @@ export function setupWsDispatch(handlers) {
       case 'git_command':
         handlers.handleGitCommand(ws, msg);
         break;
+      case 'get_projects_git_status':
+        if (typeof handlers.handleGetProjectsGitStatus === 'function') {
+          Promise.resolve(handlers.handleGetProjectsGitStatus(ws, msg)).catch((error) => {
+            handlers.plog?.('WARN', 'ws_projects_git_status_unhandled', {
+              error: error?.message || String(error),
+              stack: error?.stack || null,
+            });
+          });
+        }
+        break;
       case 'get_tunnel_status':
         handlers.handleGetTunnelStatus(ws, msg);
         break;

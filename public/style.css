@@ -24,3 +24,11 @@
 @import url("styles/10-git-panel.css");
 @import url("styles/10b-git-tree.css");
 @import url("styles/11-files.css");
+
+@import url("styles/12a-theme-molacode-tokens.css");
+@import url("styles/12b-theme-molacode-chrome.css");
+@import url("styles/12c-theme-molacode-messages.css");
+@import url("styles/12d-theme-molacode-composer.css");
+@import url("styles/12e-theme-molacode-panels.css");
+@import url("styles/12f-theme-molacode-mobile.css");
+@import url("styles/12g-theme-molacode-light.css");

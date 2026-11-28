@@ -1,0 +1,365 @@
+/* === 顶栏深浅主题一键切换图标显隐 === */
+.theme-toggle-btn .theme-icon-moon { display: none; }
+html[data-theme="molacode-light"] .theme-toggle-btn .theme-icon-sun { display: none; }
+html[data-theme="molacode-light"] .theme-toggle-btn .theme-icon-moon { display: block; }
+
+/* === MolaCode 亮色模式（Porcelain-Sage 亮瓷绿高密度主题） === */
+html[data-theme="molacode-light"] {
+  color-scheme: light;
+  --bg-primary: #f3f6f2;
+  --bg-secondary: #eaf0e9;
+  --bg-tertiary: #dfe7de;
+  --bg-bubble-user: #e7f0e3;
+  --bg-bubble-assistant: #fafcf9;
+  --text-primary: #1c2921;
+  --text-secondary: #485b4e;
+  --text-muted: #6c7f72;
+  --line: rgba(24, 52, 34, 0.11);
+  --line-strong: rgba(24, 52, 34, 0.21);
+  --border-color: var(--line);
+  --accent: #1d6d41;
+  --accent-hover: #165532;
+  --accent-light: rgba(29, 109, 65, 0.1);
+  --accent-soft-strong: rgba(29, 109, 65, 0.18);
+  --accent-fallback: var(--accent);
+  --accent-glow: 0 0 0 1px rgba(29, 109, 65, 0.45), 0 0 0 3px rgba(29, 109, 65, 0.11);
+  --success: #16794a;
+  --success-strong: var(--success);
+  --danger: #c63f2a;
+  --danger-soft: rgba(198, 63, 42, 0.1);
+  --danger-soft-strong: rgba(198, 63, 42, 0.18);
+  --info: #0f6f68;
+  --blue: var(--accent);
+  --blue-strong: var(--accent);
+  --yellow: rgba(29, 109, 65, 0.12);
+  --surface: #fafcf9;
+  --surface-strong: #ffffff;
+  --surface-muted: #eef3ed;
+  --surface-elevated: #e8efe7;
+  --surface-inverse: #151f1a;
+  --surface-inverse-text: #eef2e8;
+  --surface-overlay: rgba(16, 30, 21, 0.34);
+  --surface-overlay-strong: rgba(16, 30, 21, 0.52);
+  --mobile-sidebar-overlay-background: var(--surface-overlay);
+  --scrollbar-thumb: rgba(24, 52, 34, 0.22);
+  --panel-shadow: 0 14px 36px rgba(18, 38, 26, 0.12), 0 0 0 1px rgba(24, 52, 34, 0.08);
+  --panel-shadow-soft: 0 6px 20px rgba(18, 38, 26, 0.08);
+  --shadow-strong: var(--panel-shadow);
+  --page-background: #f3f6f2;
+  --login-background: radial-gradient(circle at 50% 18%, rgba(154, 206, 48, 0.2), transparent 46%), radial-gradient(circle at 80% 85%, rgba(29, 109, 65, 0.1), transparent 45%), #eef3ed;
+  --topbar-background: rgba(243, 246, 242, 0.88);
+  --sidebar-background: #ebf0ea;
+  --chat-background: radial-gradient(ellipse 70% 35% at 50% 0%, rgba(154, 206, 48, 0.07), transparent 65%), #f3f6f2;
+  --chat-header-background: rgba(243, 246, 242, 0.84);
+  --panel-background: rgba(255, 255, 255, 0.96);
+  --sidebar-item-active: rgba(29, 109, 65, 0.1);
+  --message-user-background: linear-gradient(135deg, #e4efe0, #edf5ea);
+  --message-user-text: #1b2a20;
+  --message-assistant-background: #fafcf9;
+  --message-assistant-text: #243329;
+  --message-user-shadow: 0 1px 4px rgba(18, 38, 26, 0.05);
+  --message-user-inline-code-bg: rgba(29, 109, 65, 0.1);
+  --message-user-inline-code-border: rgba(29, 109, 65, 0.18);
+  --message-user-inline-code-text: #165532;
+  --tool-card-background: #f7faf6;
+  --tool-card-running-bg: rgba(22, 121, 74, 0.1);
+  --code-header-bg: #1c2822;
+  --code-header-text: #a5b5a8;
+  --code-action-border: rgba(182, 224, 194, 0.2);
+  --code-action-hover-bg: rgba(212, 239, 67, 0.14);
+  --code-action-hover-text: #d4ef43;
+  --input-background: #ffffff;
+  --input-shell-background: #ffffff;
+  --button-primary-text: #f7fbf5;
+  --inline-note-background: rgba(24, 52, 34, 0.035);
+  --inline-note-code-bg: rgba(29, 109, 65, 0.08);
+  --tree-hover-bg: rgba(24, 52, 34, 0.05);
+  --tree-guide-color: rgba(24, 52, 34, 0.12);
+  --pill-surface: rgba(24, 52, 34, 0.05);
+  --git-tree-folder-bg: rgba(24, 52, 34, 0.03);
+  --git-tree-guide: rgba(24, 52, 34, 0.12);
+  --git-tree-header-hover-bg: rgba(24, 52, 34, 0.06);
+  --git-tree-action-bg: rgba(255, 255, 255, 0.85);
+  --git-tree-stage-bg: rgba(29, 109, 65, 0.1);
+  --git-tree-stage-hover-bg: rgba(29, 109, 65, 0.2);
+  --git-tree-guide-active: rgba(29, 109, 65, 0.3);
+  --git-panel-code-bg: #151f1a;
+  --git-panel-code-text: #d5ddd4;
+  --loading-overlay-layer-a: rgba(243, 246, 242, 0.92);
+  --loading-overlay-layer-b: rgba(234, 240, 233, 0.92);
+  --select-caret-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M0 0l5 6 5-6z' fill='%23485b4e'/%3E%3C/svg%3E");
+  --molacode-question: #9a5d06;
+  --molacode-question-bg: #fcf6e8;
+  --molacode-question-line: rgba(180, 114, 16, 0.36);
+  --molacode-accent-border: rgba(29, 109, 65, 0.38);
+  --molacode-accent-border-strong: rgba(29, 109, 65, 0.52);
+  --molacode-hover-subtle: rgba(24, 52, 34, 0.06);
+}
+
+/* 亮色模式保留标志性酸性青柠品牌斜杠，让深浅双模式一眼认出 MolaCode。 */
+html[data-theme="molacode-light"] :is(.brand-molacode, .login-brand-copy .login-brand-molacode)::after {
+  background: #8cc41c;
+  box-shadow: 0 0 8px rgba(140, 196, 28, 0.35);
+}
+
+/* 亮色登录页 */
+html[data-theme="molacode-light"] .login-overlay::before {
+  background-image: radial-gradient(rgba(29, 109, 65, 0.12) 1px, transparent 1px);
+}
+html[data-theme="molacode-light"] .login-box {
+  background: rgba(255, 255, 255, 0.9);
+  border-color: rgba(29, 109, 65, 0.18);
+  box-shadow: 0 22px 54px rgba(18, 38, 26, 0.12), 0 0 0 1px rgba(29, 109, 65, 0.06);
+}
+html[data-theme="molacode-light"] .login-box input[type="password"],
+html[data-theme="molacode-light"] .login-box input[type="text"] {
+  background: #f6f8f5;
+}
+html[data-theme="molacode-light"] .login-box button {
+  box-shadow: 0 6px 18px rgba(29, 109, 65, 0.22);
+}
+
+/* 亮色顶栏与侧栏控件 */
+html[data-theme="molacode-light"] .topbar-project-btn {
+  background: rgba(255, 255, 255, 0.78);
+  border-color: rgba(24, 52, 34, 0.13);
+  color: var(--text-primary);
+}
+html[data-theme="molacode-light"] .topbar-project-btn:hover {
+  background: #ffffff;
+  border-color: rgba(29, 109, 65, 0.34);
+}
+html[data-theme="molacode-light"] .topbar-icon-btn:hover {
+  background: rgba(24, 52, 34, 0.06);
+}
+html[data-theme="molacode-light"] .topbar-icon-btn.active,
+html[data-theme="molacode-light"] .git-topbar-btn.active {
+  background: var(--accent-light);
+  border-color: rgba(29, 109, 65, 0.3);
+  color: var(--accent);
+}
+html[data-theme="molacode-light"] .git-badge {
+  background: var(--accent);
+  color: var(--button-primary-text);
+  border-color: var(--accent-hover);
+}
+html[data-theme="molacode-light"] :is(.sidebar-toolbar-btn, .chat-toolbar-btn, .menu-btn) {
+  background: rgba(255, 255, 255, 0.65);
+}
+html[data-theme="molacode-light"] .new-chat-btn {
+  box-shadow: 0 2px 10px rgba(29, 109, 65, 0.22);
+}
+html[data-theme="molacode-light"] .project-search-input { background: #ffffff; }
+html[data-theme="molacode-light"] .chat-outline-panel {
+  background: #ffffff;
+  box-shadow: 0 18px 44px rgba(18, 38, 26, 0.16), 0 0 0 1px rgba(24, 52, 34, 0.08);
+}
+html[data-theme="molacode-light"] .chat-outline-header { background: #f4f7f3; }
+
+html[data-theme="molacode-light"] .project-group.active-project > .project-group-header,
+html[data-theme="molacode-light"] .project-group-header:hover {
+  background: rgba(24, 52, 34, 0.05);
+}
+html[data-theme="molacode-light"] .project-group-count {
+  background: rgba(24, 52, 34, 0.07);
+}
+html[data-theme="molacode-light"] .project-group-git[data-git-state="dirty"] {
+  background: rgba(217, 140, 14, 0.15);
+  border-color: rgba(180, 114, 16, 0.34);
+  color: #945600;
+}
+html[data-theme="molacode-light"] .project-group-git[data-git-state="conflicted"] {
+  background: rgba(198, 63, 42, 0.12);
+  border-color: rgba(198, 63, 42, 0.32);
+  color: #b5301c;
+}
+html[data-theme="molacode-light"] .project-group-git[data-git-state="ahead"] {
+  background: rgba(14, 108, 101, 0.11);
+  border-color: rgba(14, 108, 101, 0.28);
+  color: #0e6c65;
+}
+html[data-theme="molacode-light"] .project-group-body {
+  border-left-color: rgba(24, 52, 34, 0.11);
+}
+html[data-theme="molacode-light"] .session-item:hover {
+  background: rgba(24, 52, 34, 0.045);
+  border-inline-start-color: rgba(29, 109, 65, 0.3);
+}
+html[data-theme="molacode-light"] .session-item.active {
+  background: linear-gradient(90deg, rgba(29, 109, 65, 0.13), rgba(29, 109, 65, 0.03) 85%);
+}
+html[data-theme="molacode-light"] .session-item.active .session-item-title { color: #124227; }
+html[data-theme="molacode-light"] .session-item.is-running .session-item-marker {
+  box-shadow: 0 0 6px rgba(29, 109, 65, 0.45);
+}
+html[data-theme="molacode-light"] .session-item-agent-icon[data-agent="codex"],
+html[data-theme="molacode-light"] .session-item-agent-icon[data-agent="claude"],
+html[data-theme="molacode-light"] .session-item.active .session-item-agent-icon[data-agent="codex"],
+html[data-theme="molacode-light"] .session-item.active .session-item-agent-icon[data-agent="claude"] {
+  background-color: transparent;
+}
+
+/* 亮色消息气泡、行内代码与工具时间线 */
+html[data-theme="molacode-light"] .messages > :is(.msg.user, .msg.assistant)::before {
+  background: linear-gradient(180deg, rgba(24, 52, 34, 0.14), rgba(24, 52, 34, 0.03));
+}
+html[data-theme="molacode-light"] .msg.assistant .msg-avatar {
+  border-color: rgba(29, 109, 65, 0.28);
+  background: rgba(29, 109, 65, 0.1);
+  color: var(--accent);
+}
+html[data-theme="molacode-light"] .msg.user .msg-bubble {
+  border-color: rgba(29, 109, 65, 0.2);
+}
+html[data-theme="molacode-light"] .msg.assistant .msg-bubble {
+  border-color: rgba(24, 52, 34, 0.1);
+  box-shadow: 0 1px 4px rgba(18, 38, 26, 0.04);
+}
+html[data-theme="molacode-light"] .msg-bubble h1,
+html[data-theme="molacode-light"] .msg-bubble h2,
+html[data-theme="molacode-light"] .msg-bubble h3,
+html[data-theme="molacode-light"] .msg-bubble h4 {
+  color: #15231b;
+}
+html[data-theme="molacode-light"] .msg-bubble strong { color: #17271e; }
+html[data-theme="molacode-light"] .msg-bubble code:not(pre code) {
+  background: rgba(29, 109, 65, 0.08);
+  border-color: rgba(29, 109, 65, 0.16);
+  color: #165532;
+}
+html[data-theme="molacode-light"] .msg-bubble code:not(pre code):hover {
+  background: rgba(29, 109, 65, 0.14);
+  border-color: rgba(29, 109, 65, 0.32);
+}
+html[data-theme="molacode-light"] .file-path,
+html[data-theme="molacode-light"] .local-file-link {
+  border-bottom-color: rgba(29, 109, 65, 0.42);
+}
+html[data-theme="molacode-light"] .msg-bubble th { background: #eef3ed; }
+html[data-theme="molacode-light"] .msg-meta-menu { background: #ffffff; }
+html[data-theme="molacode-light"] .msg.user .msg-meta-btn:hover:not(:disabled) {
+  background: rgba(24, 52, 34, 0.06);
+}
+
+/* 亮色模式代码块保持高质感深墨底，确保 atom-one-dark 语法高亮清晰锐利。 */
+html[data-theme="molacode-light"] .code-block-wrapper {
+  border-color: rgba(24, 52, 34, 0.18);
+  background: #151f1a;
+  box-shadow: 0 3px 12px rgba(18, 38, 26, 0.08);
+}
+html[data-theme="molacode-light"] .code-block-header {
+  background: #1c2822;
+  border-bottom-color: rgba(182, 224, 194, 0.12);
+}
+html[data-theme="molacode-light"] .code-block-wrapper pre,
+html[data-theme="molacode-light"] .code-block-wrapper pre code.hljs {
+  background: #151f1a !important;
+  color: #cdd6cd;
+}
+
+html[data-theme="molacode-light"] .tool-group {
+  background: #f5f8f4;
+  border-color: rgba(24, 52, 34, 0.12);
+}
+html[data-theme="molacode-light"] .tool-group-summary { background: #eef3ed; }
+html[data-theme="molacode-light"] .tool-group-summary:hover,
+html[data-theme="molacode-light"] .tool-call summary:hover {
+  background: rgba(24, 52, 34, 0.05);
+}
+html[data-theme="molacode-light"] .tool-group-inner .tool-call {
+  border-top-color: rgba(24, 52, 34, 0.08);
+}
+html[data-theme="molacode-light"] .tool-call-content,
+html[data-theme="molacode-light"] .tool-call-code {
+  background: #f7faf6;
+}
+html[data-theme="molacode-light"] .scroll-bottom-btn {
+  border-color: rgba(29, 109, 65, 0.28);
+  background: rgba(255, 255, 255, 0.92);
+  color: var(--accent);
+  box-shadow: 0 6px 20px rgba(18, 38, 26, 0.14);
+}
+
+/* 亮色交互问答卡片 */
+html[data-theme="molacode-light"] .user-input-option:has(input:checked) {
+  background: rgba(180, 114, 16, 0.12);
+}
+html[data-theme="molacode-light"] .user-input-actions .user-input-submit {
+  color: #ffffff;
+  background: #b06a08;
+  border-color: #935705;
+}
+
+/* 亮色输入区 */
+html[data-theme="molacode-light"] .input-area {
+  background: linear-gradient(180deg, rgba(243, 246, 242, 0.5), #f3f6f2 28%);
+}
+html[data-theme="molacode-light"] .input-toolbar-btn {
+  background: rgba(255, 255, 255, 0.85);
+}
+html[data-theme="molacode-light"] .input-toolbar-btn:hover:not(:disabled) {
+  border-color: rgba(29, 109, 65, 0.32);
+  background: rgba(29, 109, 65, 0.07);
+}
+html[data-theme="molacode-light"] .input-wrapper {
+  background: #ffffff;
+  box-shadow: 0 2px 12px rgba(18, 38, 26, 0.06);
+}
+html[data-theme="molacode-light"] .send-btn {
+  box-shadow: 0 2px 10px rgba(29, 109, 65, 0.22);
+}
+
+/* 亮色 Git 面板与文件工作区 */
+html[data-theme="molacode-light"] .git-panel,
+html[data-theme="molacode-light"] .file-workspace {
+  background: #eef3ed;
+}
+html[data-theme="molacode-light"] .git-panel-header,
+html[data-theme="molacode-light"] .files-header {
+  background: #f5f8f4;
+}
+html[data-theme="molacode-light"] .git-panel-tabs { background: rgba(24, 52, 34, 0.06); }
+html[data-theme="molacode-light"] .git-toolbar-btn,
+html[data-theme="molacode-light"] .files-header button,
+html[data-theme="molacode-light"] .files-toolbar button,
+html[data-theme="molacode-light"] .file-tree-actions button {
+  background: rgba(255, 255, 255, 0.85);
+}
+html[data-theme="molacode-light"] .git-toolbar-btn.primary {
+  background: var(--accent);
+  color: var(--button-primary-text);
+}
+html[data-theme="molacode-light"] .git-panel-status-summary { background: rgba(255, 255, 255, 0.72); }
+html[data-theme="molacode-light"] :is(.git-tree-badge, .git-insights-badge).modified {
+  color: #9a5b00;
+  background: rgba(217, 140, 14, 0.15);
+}
+html[data-theme="molacode-light"] :is(.git-tree-badge, .git-insights-badge).untracked {
+  color: #0e6c65;
+  background: rgba(14, 108, 101, 0.12);
+}
+html[data-theme="molacode-light"] .git-tree-folder-header { background: rgba(24, 52, 34, 0.035); }
+html[data-theme="molacode-light"] .git-tree-folder-header:hover,
+html[data-theme="molacode-light"] .git-tree-file-row:hover {
+  background: rgba(255, 255, 255, 0.75);
+}
+html[data-theme="molacode-light"] .files-tree { background: #e8eee7; }
+html[data-theme="molacode-light"] .file-tree-controls input[type="search"] { background: #ffffff; }
+
+/* 亮色设置弹窗 */
+html[data-theme="molacode-light"] .settings-modal-sticky-head {
+  background: rgba(250, 252, 249, 0.96);
+}
+html[data-theme="molacode-light"] .settings-jump-pill { background: rgba(24, 52, 34, 0.04); }
+html[data-theme="molacode-light"] .settings-section-card { background: #f5f8f4; }
+html[data-theme="molacode-light"] .settings-field input,
+html[data-theme="molacode-light"] .settings-select {
+  background-color: #ffffff;
+}
+html[data-theme="molacode-light"] .settings-actions .btn-test { background: #ffffff; }
+
+@media (max-width: 728px) {
+  html[data-theme="molacode-light"] .sidebar {
+    background: rgba(236, 241, 235, 0.98);
+  }
+}

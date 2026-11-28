@@ -210,10 +210,12 @@ const { buildSessionModelMeta, resolveSessionDisplayModel } = sessionDisplayMode
 
 const gitApi = setupGitHandlers({
   loadSession: (id: string) => loadSession(id),
+  loadProjectsConfig,
+  plog,
   rootDir: ROOT_DIR,
   wsSend,
 });
-const { handleGitCommand } = gitApi;
+const { handleGitCommand, handleGetProjectsGitStatus } = gitApi;
 
 const runtimeStateApi = setupRuntimeState({ normalizeAgent });
 const bridgeRuntimeApi = setupBridgeRuntime({
@@ -891,6 +893,7 @@ const dispatchWsMessage = setupWsDispatch({
   handleGetModelList,
   handleGetTunnelStatus,
   handleInstallCloudflared,
+  handleGetProjectsGitStatus,
   handleGitCommand,
   handleFocusSession,
   handleImportCodexSession,

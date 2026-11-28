@@ -146,6 +146,11 @@
   }
 }
 
+/* 统一与 JS canResizeSidebar() 的媒体查询断点，避免窄屏或触屏残留不可拖拽的 4px 缝隙。 */
+@media (max-width: 768px), (pointer: coarse) {
+  .sidebar-resizer { display: none; }
+}
+
 /* === Mobile === */
 @media (max-width: 728px) {
   .sidebar {
@@ -170,7 +175,16 @@
   }
   .session-item-actions { display: flex; }
   .session-item-btn { opacity: 1; }
-  .project-group-actions { opacity: 1; }
+  .project-group-actions {
+    position: static;
+    right: auto;
+    top: auto;
+    transform: none;
+    flex: 0 0 auto;
+    opacity: 1;
+    background: transparent;
+    padding: 0;
+  }
   /* Hide individual action buttons; show ⋯ menu button instead */
   .session-item-btn.edit,
   .session-item-btn.delete { display: none; }

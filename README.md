@@ -13,17 +13,16 @@ MolaCode connects your desktop and mobile browsers to locally installed **Claude
 
 ---
 
-<!-- Screenshots Placeholder: add images under docs/images/ and uncomment the blocks below
 <p align="center">
-  <img src="./docs/images/desktop-workspace.png" alt="MolaCode Desktop Workspace" width="84%" />
+  <img src="./docs/images/mobile-chat.png" alt="MolaCode Mobile Chat (Dark Theme)" width="31%" />
+  &nbsp;
+  <img src="./docs/images/mobile-sidebar.png" alt="MolaCode Mobile Sidebar with Multi-Agent & Project Git Badges" width="31%" />
+  &nbsp;
+  <img src="./docs/images/mobile-quick-messages.png" alt="MolaCode Quick Messages Panel (Light Theme)" width="31%" />
 </p>
 <p align="center">
-  <img src="./docs/images/mobile-chat.png" alt="MolaCode Mobile Chat" width="28%" />
-  <img src="./docs/images/mobile-workspace.png" alt="MolaCode Mobile Workspace" width="28%" />
+  <sub>Mobile Chat (Dark) · Project Sidebar with Git Status Badges · Grouped Quick Messages (Light)</sub>
 </p>
--->
-
-> **Screenshots coming soon** — drop screenshots into `docs/images/` and uncomment the preview block above.
 
 ## Why MolaCode?
 
@@ -53,13 +52,13 @@ MolaCode connects your desktop and mobile browsers to locally installed **Claude
 - **Interactive Prompts**: Native UI cards for agent clarifying questions (`AskUserQuestion` / Codex user input) and Antigravity per-turn permission approvals.
 
 ### Engineering Workspace
-- **Project-Grouped Sidebar**: Organize sessions by working directory, pin/order projects, search projects, rename/delete sessions, and import local CLI histories.
+- **Project-Grouped Sidebar**: Organize sessions by working directory with live per-project Git status badges (uncommitted, conflicted, ahead counts), project search, pin/sort controls, session rename/delete, and local CLI history import.
 - **File Browser & Media Preview**: Browse project files, inspect code with CodeMirror 6, download paths mentioned in chat, and stream video previews via HTTP Range requests.
 - **Integrated Git Panel**: Run `status`, `diff`, `log`, `add`, `commit`, `branch`, and `checkout` from the sidebar—automatically write-protected while an agent turn is running in that repository.
-- **Rich Output Rendering**: Streaming Markdown, collapsible tool-call groups, Mermaid diagrams with fullscreen pan/zoom, Codex generated images, and up to 4 image attachments per message (PNG/JPG/WebP/GIF, 10 MB each).
+- **Rich Output Rendering**: Streaming Markdown, collapsible tool-call groups with single-line summaries, message outline auto-focused to your current turn, Mermaid diagrams with fullscreen pan/zoom, Codex generated images, and up to 4 image attachments per message (PNG/JPG/WebP/GIF, 10 MB each).
 
 ### Mobile, Remote Access & Performance
-- **Mobile-First PWA**: Responsive layout, swipeable sidebar, quick-message groups (with JSON import/export), and theme switching.
+- **Mobile-First PWA & Themes**: Responsive layout, swipeable sidebar, MolaCode Dark & Light themes with one-click topbar toggle (plus Classic and Minimal themes), and **Quick Messages** (custom prompt groups, optional one-tap instant send, and JSON import/export).
 - **Remote Access**: One-click **Cloudflare Quick Tunnel** (auto-downloads `cloudflared` and shows an HTTPS URL + QR code), plus **Tailscale** and **Nginx** reverse-proxy support.
 - **Completion Notifications**: Push alerts to **PushPlus**, **Telegram**, **ServerChan**, **Feishu Bot**, or **QQ (Qmsg)** when background tasks finish.
 - **Fast Large Sessions**: Two-level local cache (in-memory + IndexedDB), tail-window initial load, on-demand history pagination, and deferred DOM hydration.

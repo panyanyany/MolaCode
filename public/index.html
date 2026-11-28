@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="molacode">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
@@ -24,7 +24,8 @@
       <div class="login-brand-row">
         <div class="login-logo">co</div>
         <div class="login-brand-copy">
-          <strong>Webcoding</strong>
+          <strong class="login-brand-classic">Webcoding</strong>
+          <strong class="login-brand-molacode">MolaCode</strong>
         </div>
       </div>
       <h2>进入工作台</h2>
@@ -47,7 +48,14 @@
   <div id="app" class="app" hidden>
     <header class="app-topbar">
       <div class="app-topbar-brand">
-        <strong>Webcoding</strong>
+        <strong class="brand-classic">Webcoding</strong>
+        <strong class="brand-molacode">MolaCode</strong>
+      </div>
+      <div id="topbar-project-wrap" class="topbar-project-wrap" hidden>
+        <button id="topbar-project-btn" class="topbar-project-btn" type="button" title="" aria-label="当前项目">
+          <svg class="topbar-project-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+          <span id="topbar-project-name" class="topbar-project-name"></span>
+        </button>
       </div>
       <div class="app-topbar-actions">
         <div class="agent-tabs agent-control-legacy" id="topbar-agent-tabs">
@@ -82,6 +90,10 @@
         <button id="git-panel-btn" class="git-topbar-btn compact-topbar-btn topbar-icon-btn" title="Git 面板" aria-label="Git">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="6" y1="3" x2="6" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></svg>
           <span id="git-badge" class="git-badge" hidden></span>
+        </button>
+        <button id="theme-toggle-btn" class="theme-toggle-btn topbar-icon-btn" type="button" title="切换到亮色主题" aria-label="切换到亮色主题" aria-pressed="false">
+          <svg class="theme-icon-sun" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>
+          <svg class="theme-icon-moon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
         </button>
         <button id="settings-btn" class="settings-btn topbar-icon-btn" title="设置">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
@@ -139,7 +151,7 @@
                   <div class="welcome-icon">
                     <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
                   </div>
-                  <h3>欢迎使用 Webcoding</h3>
+                  <h3><span class="login-brand-classic">欢迎使用 Webcoding</span><span class="login-brand-molacode">欢迎使用 MolaCode</span></h3>
                   <p>开始与 Claude 对话</p>
                 </div>
               </div>

@@ -13,17 +13,16 @@ MolaCode 将你的桌面与手机浏览器连接到本机安装的 **Claude Code
 
 ---
 
-<!-- 截图占位：将截图放入 docs/images/ 后取消下方注释即可展示
 <p align="center">
-  <img src="./docs/images/desktop-workspace.png" alt="MolaCode 桌面端工作台" width="84%" />
+  <img src="./docs/images/mobile-chat.png" alt="MolaCode 手机端对话（墨绿深色）" width="31%" />
+  &nbsp;
+  <img src="./docs/images/mobile-sidebar.png" alt="MolaCode 手机端侧边栏（多 Agent 与项目 Git 状态徽标）" width="31%" />
+  &nbsp;
+  <img src="./docs/images/mobile-quick-messages.png" alt="MolaCode 快捷消息面板（瓷绿亮色）" width="31%" />
 </p>
 <p align="center">
-  <img src="./docs/images/mobile-chat.png" alt="MolaCode 移动端对话" width="28%" />
-  <img src="./docs/images/mobile-workspace.png" alt="MolaCode 移动端工作区" width="28%" />
+  <sub>手机端对话（墨绿深色） · 项目侧边栏与 Git 状态徽标 · 分组快捷消息（瓷绿亮色）</sub>
 </p>
--->
-
-> **界面截图待补充** — 将截图放入 `docs/images/` 后取消上方注释块即可展示。
 
 ## 为什么选择 MolaCode？
 
@@ -53,13 +52,13 @@ MolaCode 将你的桌面与手机浏览器连接到本机安装的 **Claude Code
 - **交互式提问与审批**：原生渲染 Agent 提问卡片（`AskUserQuestion` / Codex 交互提问）与 Antigravity 单轮权限审批。
 
 ### 工程化工作区
-- **按项目分组的侧边栏**：支持项目搜索、排序与置顶、新建/切换/重命名/删除会话，以及导入本机 CLI 历史记录。
+- **按项目分组的侧边栏**：展示项目级 Git 待提交/冲突/待推送徽标，支持项目搜索、排序与置顶、新建/切换/重命名/删除会话，以及导入本机 CLI 历史记录。
 - **文件浏览与媒体预览**：内置项目文件面板与 CodeMirror 6 代码查看器，支持聊天内路径一键下载及视频按需 Range 预览。
 - **集成 Git 面板**：在界面直接执行 `status`、`diff`、`log`、`add`、`commit`、`branch`、`checkout`；仓库存在运行中任务时自动启用写保护，防止误操作干扰工作区。
-- **富文本与图表渲染**：流式 Markdown、可折叠工具调用分组、Mermaid 图表全屏缩放查看、Codex 原生生图展示，单条消息最多附带 4 张图片（PNG/JPG/WebP/GIF，单张上限 10 MB）。
+- **富文本与图表渲染**：流式 Markdown、单行摘要工具调用分组、自动定位当前/最新回合的消息大纲、Mermaid 图表全屏缩放查看、Codex 原生生图展示，单条消息最多附带 4 张图片（PNG/JPG/WebP/GIF，单张上限 10 MB）。
 
 ### 移动端、远程访问与性能
-- **移动端适配与 PWA**：响应式布局、手势侧边栏、快捷消息分组（支持 JSON 导入导出）与主题切换。
+- **移动端适配、深浅主题与快捷消息**：响应式布局、手势侧边栏、MolaCode 墨绿深色/瓷绿亮色一键切换（兼容经典与极简主题），以及支持分组管理、一键立即发送与 JSON 导入导出的**快捷消息**。
 - **多种远程访问方式**：内置一键 **Cloudflare Quick Tunnel**（自动安装 `cloudflared`，生成公网 HTTPS 地址与二维码），并支持 **Tailscale** 和 **Nginx** 反向代理。
 - **多渠道完成通知**：支持 **PushPlus**、**Telegram**、**Server 酱**、**飞书机器人** 与 **QQ（Qmsg）**。
 - **大会话流畅体验**：内存 + IndexedDB 两级本地缓存、尾部窗口首屏加载、按需历史分页与延迟水合渲染。

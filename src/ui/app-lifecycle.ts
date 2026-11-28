@@ -38,6 +38,7 @@ type AppLifecycleOptions = {
   visibilityResyncThrottleMs: number;
   updateCwdBadge: () => void;
   updateSessionItemLoadedMessageCount?: (sessionId: string) => void;
+  requestProjectsGitStatus?: (opts?: { force?: boolean }) => void;
   rememberedPasswordStorageKey: string;
 };
 
@@ -186,7 +187,9 @@ export function createAppLifecycleController(options: AppLifecycleOptions) {
           blocking: false,
           context: createSessionLoadContext('foreground_resync'),
         });
+        options.requestProjectsGitStatus?.();
       } else {
+        if (readyState === WebSocket.OPEN) options.requestProjectsGitStatus?.();
         logPageLifecycle('visible', 'none');
       }
     });

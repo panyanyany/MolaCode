@@ -148,6 +148,14 @@ async (page) => {
   const confirmedQuestion = page.locator('#messages [data-question-status="answered-preview"]');
   await confirmedQuestion.getByText('已回答', { exact: true }).waitFor();
   ensure(await confirmedQuestion.locator('form, input, button').count() === 0, '确认后原气泡立即显示只读题目');
+  await page.evaluate(() => window.userInputFixture.appendReplyChunks(['接着', '处理', '下一题。']));
+  const orderedReply = await confirmedQuestion.evaluate(node =>
+    node.nextElementSibling?.dataset.rawText === '接着处理下一题。'
+      && node.parentElement.lastElementChild.classList.contains('msg-meta-bar'));
+  ensure(orderedReply, '已答题面之后的多批增量应合成一段，底栏应在气泡末尾');
+  await page.evaluate(() => window.userInputFixture.redrawPendingHistory('接着处理下一题。'));
+  ensure(await confirmedQuestion.evaluate(node => node.nextElementSibling?.dataset.rawText === '接着处理下一题。'),
+    '重绘仍为 pending 的分段时，已答题面应保留在后续回复之前');
   await command('fixture_finish');
   await page.waitForFunction(async () => (await (await fetch('/evidence')).json()).website.stored[0].messages
     .some(message => message.segments?.some(segment => segment.type === 'question_history' && segment.status === 'answered')));
@@ -161,6 +169,6 @@ async (page) => {
   await page.evaluate(() => window.userInputFixture.restoreMessages());
   await page.locator('#messages [data-question-mode="closing"]').getByText('下一轮先优化速度还是界面？').waitFor();
   ensure(await inline.count() === 0, '收尾提问只渲染普通正文');
-  return { passed: ['双端气泡内活卡片与停止后刷新保留原题', '已回答历史保留选择', '收尾题只显示正文', '显式Enter单次', '无预选或HTML执行', '动态RPC答案消费', '刷新恢复', '双设备答停竞争', 'accepted非终态',
+  return { passed: ['双端气泡内活卡片与停止后刷新保留原题', '已回答历史保留选择', '回答后多批文字合段与原位重绘', '收尾题只显示正文', '显式Enter单次', '无预选或HTML执行', '动态RPC答案消费', '刷新恢复', '双设备答停竞争', 'accepted非终态',
     '关闭原turn不作答', '真实终态撤下', '旧状态不复活', '秘密答案隔离', '手机中文按钮', '同批多问题', '多问题关闭不误报', '活等待草稿', '异步真实停止', '真实重置', '进程重启过期'] };
 }

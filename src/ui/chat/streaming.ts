@@ -513,7 +513,7 @@ export function renderStreamingSegments(segments: AssistantSegment[]): void {
     segment.type === 'question_history' && segment.status !== 'pending' ? [segment.questionBatchId] : []));
   const confirmedQuestions = Array.from(bubble.querySelectorAll<HTMLElement>('[data-question-status="answered-preview"]'))
     .filter(node => !authoritativeQuestions.has(node.dataset.questionBatchId || ''));
-  const confirmedQuestionIds = new Set(confirmedQuestions.map(node => node.dataset.questionBatchId));
+  const previews = new Map(confirmedQuestions.map(node => [node.dataset.questionBatchId, node]));
   const bubbleDebugEnabled = shouldLogStreamingBubbleDebug();
   if (bubbleDebugEnabled) {
     logCodexBubbleDebug('stream-render-start', buildStreamingSegmentsRenderStartDebugPayload({
@@ -528,11 +528,19 @@ export function renderStreamingSegments(segments: AssistantSegment[]): void {
   const messages = sessionState.sessionCache.get(sessionState.currentSessionId || '')?.snapshot.messages;
   const message = messages?.[messages.length - 1];
   normalizedSegments.forEach((segment, index) => {
-    if (segment.type === 'question_history' && confirmedQuestionIds.has(segment.questionBatchId)) return;
+    // 权威状态仍为 pending 时，原位保留已确认的题面，后续文字和工具按原序追加。
+    if (segment.type === 'question_history') {
+      const preview = previews.get(segment.questionBatchId);
+      if (preview) {
+        bubble.appendChild(preview);
+        previews.delete(segment.questionBatchId);
+        return;
+      }
+    }
     const segmentEl = buildMessageSegmentElement(segment, messageToolGroupId(message, index));
     if (segmentEl) bubble.appendChild(segmentEl);
   });
-  for (const question of confirmedQuestions) bubble.appendChild(question);
+  for (const question of previews.values()) bubble.appendChild(question);
   if (metaEl) bubble.appendChild(metaEl);
   if (bubbleDebugEnabled) {
     logCodexBubbleDebug('stream-render-done', buildStreamingSegmentsRenderDoneDebugPayload({

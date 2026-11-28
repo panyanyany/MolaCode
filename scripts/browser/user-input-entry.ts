@@ -2,7 +2,7 @@ import { composeState, connectionState, sessionState } from '../../src/state';
 import { setupSessionUserInput } from '../../src/ui/session-user-input';
 import { handleServerMessage, setupMessageHandlers, type MessageHandlerDeps } from '../../src/ws/handlers';
 import { buildMsgElement } from '../../src/ui/chat/message-renderer';
-import { appendStreamingTextSegment } from '../../src/ui/chat/streaming';
+import { appendStreamingTextSegment, flushRender, renderStreamingSegments } from '../../src/ui/chat/streaming';
 
 // 隔离站复用生产问答装配、消息分发和 WebSocket 发送，不连接真实会话或 Agent。
 document.getElementById('app')!.hidden = false;
@@ -59,6 +59,22 @@ ws.onmessage = event => {
       composeState.isGenerating = false;
       message.removeAttribute('id');
     }
+  },
+  appendReplyChunks(chunks: string[]) {
+    // 每块触发一次正式刷新，复现已答题面下方的流式续写。
+    for (const chunk of chunks) {
+      composeState.pendingText += chunk;
+      flushRender();
+    }
+  },
+  redrawPendingHistory(text: string) {
+    // 模拟已答回执先到、分段仍为 pending 的短窗口。
+    if (!currentQuestion) throw new Error('缺少当前题组');
+    renderStreamingSegments([
+      { type: 'question_history', questionBatchId: currentQuestion.requestId, mode: 'blocking', status: 'pending',
+        questions: [{ id: 'style', header: '风格', question: '选择风格？' }] },
+      { type: 'text', text },
+    ]);
   },
   // 只重投服务端真实公开身份，验证另一设备的迟到作答不能越过停止占用。
   replayAnswer() { ws.send(JSON.stringify({ type: 'answer_user_input', sessionId: sessionState.currentSessionId,

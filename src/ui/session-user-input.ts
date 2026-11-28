@@ -79,7 +79,12 @@ export function syncInlineQuestionHistory(messages: HTMLElement, currentSessionI
     if (previous?.dataset.questionStatus === segment.status) continue;
     const record = createQuestionHistoryElement(segment);
     if (previous) previous.replaceWith(record);
-    else bubble.append(record);
+    else {
+      // 已答快照可能先于活卡退场，用同批活卡保留原位，再回退到正文末尾。
+      const live = Array.from(bubble.querySelectorAll<HTMLElement>('[data-live-question-batch-id]'))
+        .find(node => node.dataset.liveQuestionBatchId === segment.questionBatchId);
+      bubble.insertBefore(record, live ?? bubble.querySelector('.msg-meta-bar'));
+    }
   }
 }
 

@@ -17,7 +17,8 @@ class MountNode extends PanelNode {
       super.append(node);
     }
   }
-  insertBefore(node: MountNode, sibling: MountNode): void {
+  insertBefore(node: MountNode, sibling: MountNode | null): void {
+    if (!sibling) { this.append(node); return; }
     node.remove();
     this.children.splice(this.children.indexOf(sibling), 0, node);
     node.parentNode = this;
@@ -134,6 +135,27 @@ test('切会话立即撤下旧卡片，迟到的原会话状态不能再次挂�
     panel.refreshMounts();
     assert.equal(bubble.querySelector('.user-input-card'), undefined);
     assert.equal(root.querySelector('.user-input-card'), undefined);
+  });
+});
+
+test('已答题面保留在下一段文字之前，底栏始终在最后', () => {
+  withPanel(({ panel, setMount }) => {
+    const request = inputRequest({ assistantMessageId: 'assistant-A', questions: [
+      { id: 'q', header: '', question: '继续吗？', options: [{ label: '1. 继续', description: '' }] },
+    ] });
+    const bubble = new MountNode();
+    const meta = new MountNode();
+    meta.className = 'msg-meta-bar';
+    bubble.append(meta);
+    setMount(bubble);
+    panel.receive('s', [request]);
+    panel.receive('s', [{ ...request, status: 'answered' }]);
+    const preview = bubble.children[0];
+    assert.equal(preview.dataset.questionStatus, 'answered-preview');
+    assert.equal(preview.querySelector('li')?.textContent, '继续');
+    const nextText = new MountNode();
+    bubble.insertBefore(nextText, meta);
+    assert.deepEqual(bubble.children, [preview, nextText, meta]);
   });
 });
 

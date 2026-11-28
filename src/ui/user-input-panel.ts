@@ -87,7 +87,8 @@ export function createUserInputPanel(deps: {
       if (anchor) {
         if (card.holder.nextSibling !== anchor) mount.bubble.insertBefore(card.holder, anchor);
       } else if (card.holder.parentNode !== mount.bubble) {
-        mount.bubble.append(card.holder);
+        // 卡片属于消息正文，底栏必须始终排在所有分段之后。
+        mount.bubble.insertBefore(card.holder, mount.bubble.querySelector('.msg-meta-bar'));
       }
       reportInlineMount(card.request, true);
     }

@@ -39,15 +39,23 @@ async (control) => {
         role: 'assistant', content: `旧回复 ${suffix}`, timestamp, status: 'completed',
       }]);
       const stream = () => document.getElementById('streaming-msg');
-      smoke.recoveryFrame(historical('首次'));
+      smoke.recoveryFrame(snapshot(false, [user]));
       smoke.startStaleStreaming();
       smoke.startFreshStreaming();
       const fresh = stream();
+      // 从仅有用户消息的缓存接收文本，生成尚无 ID 的助手记录。
+      smoke.recoveryFrame({ type: 'text_delta', sessionId, text: '后文' });
       const rejected = smoke.questionSnapshotDuringSwitch(running());
       const rejectedUnchanged = rejected?.outcome === 'rejected' && !stream()?.dataset.assistantMessageId;
 
       smoke.recoveryFrame(running());
       const freshRepaired = stream() === fresh && stream()?.dataset.assistantMessageId === messageId;
+
+      smoke.recoveryFrame({ type: 'tool_start', sessionId, messageId, toolUseId: 'next-tool', name: 'Read' });
+      const cachedSegments = smoke.inspect().messages.at(-1).segments;
+      const recoveredOrder = cachedSegments[0]?.questionBatchId === requestId
+        && cachedSegments[1]?.text === '后文' && cachedSegments[2]?.id === 'next-tool'
+        && !!stream()?.querySelector('[data-question-batch-id] ~ #tool-next-tool');
 
       // 通过真实流式入口复用没有消息 ID 的旧历史气泡。
       smoke.recoveryFrame(historical('复用'));
@@ -72,7 +80,7 @@ async (control) => {
         && !!stream()?.querySelector('[data-live-question-batch-id]');
       const ended = snapshot(false, [user, { ...runningMessage, status: 'completed',
         segments: [{ ...questionSegment, status: 'stopped' }] }]);
-      return { rejectedUnchanged, freshRepaired, adoptedLegacy, legacyUnchanged, mountedAfterApply, terminal: ended };
+      return { rejectedUnchanged, freshRepaired, recoveredOrder, adoptedLegacy, legacyUnchanged, mountedAfterApply, terminal: ended };
     });
     for (const [key, passed] of Object.entries(result)) {
       if (!passed) throw new Error(`快照问答挂载验证失败：${key} ${JSON.stringify(result)}`);

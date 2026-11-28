@@ -19,6 +19,7 @@ import { deepClone } from '../utils';
 import { emitWsEvent, onWsEvent } from './events';
 import { getAuthStartedAt, getWsConnectionId, send } from './connection';
 import { getSessionInfoFrameBytes } from './frame-size';
+import { reconcileStreamingQuestions } from '../session/streaming-question-history';
 import { showToast, showBrowserNotification } from '../ui/toast';
 import { CUSTOM_MODEL_OPTION_VALUE, MODE_LABELS } from '../constants';
 import {
@@ -909,7 +910,19 @@ function applySessionInfoMessage(msg: any, isSnapshotRecovery = false): Snapshot
   });
   // 问答挂载消费实际通过归属检查并已应用的正文；旧事件继续供快照观察者使用。
   if (!isStaleSnapshot && shouldReplaceMessages && (msg.orderedEvent === true || snapshot.authoritative === true)) {
+    // 同步监听器先校验新占位的会话和唯一身份，首次快照即可参与分段合并。
     document.dispatchEvent(new CustomEvent('webcoding-session-snapshot-applied', { detail: viewSnapshot }));
+    if (preserveStreaming) {
+      const stream = document.getElementById('streaming-msg');
+      const mountedId = stream?.dataset.sessionId === snapshot.sessionId ? stream?.dataset.assistantMessageId : undefined;
+      const source = messages[messages.length - 1];
+      const segments = reconcileStreamingQuestions(snapshot.sessionId, source, mountedId);
+      if (_d && segments && mountedId && mountedId === source?.messageId) {
+        // 本地分段已经包含待刷新的增量，全量渲染后不能再次追加同一批文字。
+        _d.composeState.pendingText = '';
+        _d.renderStreamingSegments(segments);
+      }
+    }
   }
   if (!preserveStreaming) cacheSessionSnapshot(viewSnapshot);
   logSessionLoadDebug('ws:session-info:cache-after-apply', {

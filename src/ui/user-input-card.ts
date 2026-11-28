@@ -66,8 +66,11 @@ export function createQuestionHistoryElement(segment: QuestionHistorySegment): H
     record.append(createQuestionCopy(question.question));
     if (question.options?.length) {
       const options = element('ol', '');
-      for (const option of question.options) {
-        const item = element('li', '', option.label);
+      for (const [index, option] of question.options.entries()) {
+        // 有序列表已绘制序号，只去掉与当前位置一致的展示前缀。
+        const prefix = `${index + 1}. `;
+        const label = option.label.trimStart();
+        const item = element('li', '', label.startsWith(prefix) ? label.slice(prefix.length) : option.label);
         if (option.description) item.append(element('small', '', ` — ${option.description}`));
         options.append(item);
       }

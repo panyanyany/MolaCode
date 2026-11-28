@@ -273,3 +273,69 @@ test('完成摘要关联终态、重复同步与分批位移，并忽略其他�
     await app.dispose();
   }
 });
+
+test('保留流式正文时，权威问答仍隔开前后工具并可恢复到同一位置', async () => {
+  const app = await createFrontendTrafficHarness();
+  const sessionId = 'keep-question-position';
+  try {
+    app.setPeer(() => {});
+    app.sessionState.currentSessionId = sessionId;
+    const tool = (id: string) => ({ type: 'tool_call', id, name: '读取', done: true });
+    const before = tool('before'), after = tool('after');
+    const snapshot = (seq: number, segments: unknown[]) => ({ type: 'session_info', sessionId,
+      eventSequence: seq, agent: 'codex', authoritative: true, isRunning: true, historyTotal: 1,
+      messages: [{ role: 'assistant', status: 'streaming', messageId: 'answer', content: '', segments }] });
+    app.inbound(snapshot(1, [before, after]));
+    app.composeState.isGenerating = true;
+    app.sessionState.currentSessionRunning = true;
+    const question = { type: 'question_history', questionBatchId: 'q1', mode: 'blocking', status: 'pending',
+      questions: [{ id: 'q', header: '', question: '继续吗？' }] };
+    app.inbound(snapshot(2, [before, question]));
+    const segments = () => app.sessionState.sessionCache.get(sessionId)?.snapshot.messages.at(-1)?.segments;
+    assert.deepEqual(segments()?.map(item => item.type), ['tool_call', 'question_history', 'tool_call']);
+    const answered = { ...question, status: 'answered', answers: { q: { values: ['继续'] } } };
+    app.inbound(snapshot(3, [before, answered, after]));
+    assert.deepEqual(segments()?.[1], answered);
+  } finally { await app.dispose(); }
+});
+
+test('迟到题面拆开同阶段文字并保留续写，只有正文变化才让 ETag 失效', async () => {
+  const app = await createFrontendTrafficHarness();
+  const sessionId = 'question-inside-text';
+  try {
+    const { setSessionCacheValidator, getSessionCacheValidator } = await import('../../src/session/cache');
+    app.setPeer(() => {});
+    app.sessionState.currentSessionId = sessionId;
+    const text = (value: string) => ({ type: 'text', phase: 'final', text: value });
+    const snapshot = (seq: number, segments: unknown[], messageId = 'assistant') => ({ type: 'session_info',
+      sessionId, agent: 'codex', eventSequence: seq, authoritative: true, isRunning: true, historyTotal: 1,
+      messages: [{ role: 'assistant', messageId, status: 'streaming', segments, content: '前文' }] });
+    app.inbound(snapshot(1, [text('前文')]));
+    app.composeState.isGenerating = true;
+    app.sessionState.currentSessionRunning = true;
+    app.inbound({ type: 'text_delta', sessionId, phase: 'final', text: '后文及续写' });
+    const question = { type: 'question_history', questionBatchId: 'q', mode: 'blocking', status: 'pending',
+      questions: [{ id: 'q', header: '', question: '继续吗？' }] };
+    const incoming = [text('前文'), question, text('后文')];
+    setSessionCacheValidator(sessionId, '"before"');
+    assert.equal(getSessionCacheValidator(sessionId), '"before"');
+    app.inbound(snapshot(2, incoming));
+    const segments = () => app.sessionState.sessionCache.get(sessionId)?.snapshot.messages.at(-1)?.segments;
+    assert.deepEqual(segments(), [text('前文'), question, text('后文及续写')]);
+    assert.equal(getSessionCacheValidator(sessionId), null);
+    const reference = segments();
+    setSessionCacheValidator(sessionId, '"after"');
+    app.inbound(snapshot(3, incoming));
+    app.inbound(snapshot(4, incoming, 'different'));
+    assert.equal(segments(), reference);
+    assert.equal(getSessionCacheValidator(sessionId), '"after"');
+
+    // 旧版已经把同批题面放到句首，切回时仍要恢复到权威位置。
+    app.composeState.isGenerating = false;
+    app.inbound(snapshot(5, [question, text('前文后文及续写')]));
+    assert.deepEqual(segments(), [question, text('前文后文及续写')]);
+    app.composeState.isGenerating = true;
+    app.inbound(snapshot(6, incoming));
+    assert.deepEqual(segments(), [text('前文'), question, text('后文及续写')]);
+  } finally { await app.dispose(); }
+});

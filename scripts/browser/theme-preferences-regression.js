@@ -123,6 +123,23 @@ async (page) => {
         loadingOverlay.hidden = prevLoadingHidden;
       }
 
+      const assistantBubble = document.querySelector('.msg.assistant .msg-bubble');
+      if (assistantBubble) {
+        const probeLink = document.createElement('a');
+        probeLink.href = 'https://example.com';
+        probeLink.textContent = '示例链接';
+        assistantBubble.appendChild(probeLink);
+        try {
+          const linkStyle = getComputedStyle(probeLink);
+          const bubbleStyle = getComputedStyle(assistantBubble);
+          checkContrast(`${spec.name} 正文链接`, linkStyle.color, bubbleStyle.backgroundColor, chatBg);
+          if (linkStyle.color === bubbleStyle.color) errors.push(`${spec.name} 正文链接颜色与普通正文相同: ${linkStyle.color}`);
+          if (!linkStyle.textDecorationLine.includes('underline')) errors.push(`${spec.name} 正文链接缺少默认下划线: ${linkStyle.textDecorationLine}`);
+        } finally {
+          probeLink.remove();
+        }
+      }
+
       return errors;
       }, expected);
     } finally {

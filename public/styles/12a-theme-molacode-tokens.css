@@ -64,6 +64,13 @@ html[data-theme^="molacode"] {
   --message-user-inline-code-bg: rgba(255, 255, 255, 0.14);
   --message-user-inline-code-hover-bg: rgba(255, 255, 255, 0.22);
   --message-user-inline-code-text: #e6f9c8;
+  /* 消息正文链接使用高辨识天蓝色，与暖灰正文和苔绿代码胶囊明显区分。 */
+  --link-color: #6cb6ff;
+  --link-hover-color: #96ccff;
+  --link-underline: rgba(108, 182, 255, 0.48);
+  --link-hover-bg: rgba(108, 182, 255, 0.14);
+  --link-user-color: #93ccff;
+  --link-user-underline: rgba(147, 204, 255, 0.55);
   --message-user-attachment-bg: var(--surface);
   --message-user-attachment-border: var(--line);
   --message-user-attachment-text: var(--text-primary);

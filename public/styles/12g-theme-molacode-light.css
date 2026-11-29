@@ -63,6 +63,13 @@ html[data-theme="molacode-light"] {
   --message-user-inline-code-bg: rgba(23, 75, 48, 0.1);
   --message-user-inline-code-hover-bg: rgba(23, 75, 48, 0.17);
   --message-user-inline-code-text: #134229;
+  /* 亮色正文链接使用高辨识钴蓝色，避免与深墨绿正文混在一起。 */
+  --link-color: #0e63b8;
+  --link-hover-color: #094a8e;
+  --link-underline: rgba(14, 99, 184, 0.45);
+  --link-hover-bg: rgba(14, 99, 184, 0.08);
+  --link-user-color: #0a529b;
+  --link-user-underline: rgba(10, 82, 155, 0.5);
   --tool-card-background: #ebf0e6;
   --tool-card-hover: rgba(24, 44, 32, 0.055);
   --tool-card-running-bg: rgba(23, 75, 48, 0.09);
@@ -274,21 +281,12 @@ html[data-theme="molacode-light"] .msg.assistant .msg-avatar {
 html[data-theme="molacode-light"] .msg.user .msg-bubble {
   --text-emphasis: #0e2216;
 }
-html[data-theme="molacode-light"] .msg.user .msg-bubble a { color: #12482c; }
-html[data-theme="molacode-light"] .msg.user .msg-bubble :is(.file-path, .local-file-link) {
-  border-bottom-color: rgba(23, 75, 48, 0.5);
-  color: #123e27;
-}
 html[data-theme="molacode-light"] .msg-bubble code:not(pre code) {
   background: #e1f0e3;
   color: #185231;
 }
 html[data-theme="molacode-light"] .msg-bubble code:not(pre code):hover {
   background: #d2e8d6;
-}
-html[data-theme="molacode-light"] .file-path,
-html[data-theme="molacode-light"] .local-file-link {
-  border-bottom-color: rgba(23, 75, 48, 0.42);
 }
 html[data-theme="molacode-light"] .msg-bubble th { background: #f3efe6; }
 html[data-theme="molacode-light"] .msg-meta-menu { background: #ffffff; }

@@ -200,15 +200,44 @@ html[data-theme^="molacode"] .msg.user .msg-bubble code:not(pre code) {
 html[data-theme^="molacode"] .msg.user .msg-bubble code:not(pre code):hover {
   background: var(--message-user-inline-code-hover-bg);
 }
+html[data-theme^="molacode"] .msg-bubble a {
+  color: var(--link-color);
+  font-weight: 500;
+  text-decoration: underline;
+  text-decoration-thickness: 1.5px;
+  text-underline-offset: 3px;
+  text-decoration-color: var(--link-underline);
+  border-radius: 3px;
+  transition: color 120ms ease, background 120ms ease, text-decoration-color 120ms ease;
+}
+html[data-theme^="molacode"] .msg-bubble a:hover {
+  color: var(--link-hover-color);
+  background: var(--link-hover-bg);
+  text-decoration: underline;
+  text-decoration-color: currentColor;
+  border-bottom: 0;
+}
+html[data-theme^="molacode"] .msg.user .msg-bubble a {
+  color: var(--link-user-color);
+  text-decoration-color: var(--link-user-underline);
+}
 html[data-theme^="molacode"] .file-path,
 html[data-theme^="molacode"] .local-file-link {
+  color: var(--link-color);
   text-decoration: none;
-  border-bottom: 1px dotted rgba(184, 230, 59, 0.48);
+  border-bottom: 1px dotted var(--link-underline);
+  border-radius: 2px;
 }
 html[data-theme^="molacode"] .file-path:hover,
 html[data-theme^="molacode"] .local-file-link:hover {
+  color: var(--link-hover-color);
+  background: var(--link-hover-bg);
   border-bottom-style: solid;
-  border-bottom-color: var(--accent);
+  border-bottom-color: currentColor;
+}
+html[data-theme^="molacode"] .msg.user .msg-bubble :is(.file-path, .local-file-link) {
+  color: var(--link-user-color);
+  border-bottom-color: var(--link-user-underline);
 }
 
 /* 代码块与表格：统一深暖炭黑底，消除蓝灰 atom-one-dark 色相割裂。 */

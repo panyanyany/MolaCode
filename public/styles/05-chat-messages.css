@@ -382,6 +382,15 @@
 }
 .msg.user .msg-avatar { background: var(--bg-bubble-user); color: var(--surface-strong); }
 .msg.assistant .msg-avatar { background: var(--blue); color: var(--text-primary); }
+.msg-avatar .msg-avatar-icon {
+  width: 18px;
+  height: 18px;
+  flex: 0 0 18px;
+  border: 0;
+  border-radius: 3px;
+  background-color: transparent;
+  padding: 0;
+}
 
 .msg-bubble {
   padding: 12px 16px;

@@ -349,9 +349,41 @@ html[data-theme^="molacode"] :is(#unified-template-edit, #unified-template-del) 
 }
 html[data-theme^="molacode"] #unified-template-del { color: var(--danger); }
 html[data-theme^="molacode"] #settings-overlay .settings-status:empty { display: none; }
-/* 上游弹窗主按钮使用 var(--blue) 配 var(--text-primary)，在 MolaCode 下显式改用主按钮高对比前景。 */
-html[data-theme^="molacode"] :is(.modal-btn-primary, .project-picker-action-btn.primary, .fc-submit-btn) {
+/* 上游弹窗主按钮、目录当前路径胶囊与选中态使用 var(--blue) 配 var(--text-primary)，在 MolaCode 下显式改用主按钮高对比前景。 */
+html[data-theme^="molacode"] :is(
+  .modal-btn-primary,
+  .project-picker-action-btn.primary,
+  .fc-submit-btn,
+  .dir-browser-crumb-current,
+  .ask-confirm-btn:active,
+  .ask-option-item.ask-option-selected,
+  .ask-option-item.ask-option-selected :is(.ask-option-label, .ask-option-desc)
+) {
   color: var(--button-primary-text);
+}
+
+/* === 目录浏览器弹窗柔影圆角化（消除旧主题 2px 硬边与偏移阴影） === */
+html[data-theme^="molacode"] :is(.dir-browser-current, .dir-browser-pathbar, .dir-browser-list) {
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  box-shadow: none;
+}
+html[data-theme^="molacode"] .dir-browser-crumb,
+html[data-theme^="molacode"] .dir-browser-crumb-current {
+  border-radius: 6px;
+}
+html[data-theme^="molacode"] .dir-browser-crumb-current {
+  border-color: transparent;
+  background: var(--accent);
+}
+html[data-theme^="molacode"] :is(.dir-browser-edit-btn, .dir-browser-go-btn, .dir-browser-item, .dir-browser-empty, .dir-browser-error, .dir-browser-error-back) {
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  box-shadow: none;
+}
+html[data-theme^="molacode"] :is(.dir-browser-edit-btn, .dir-browser-go-btn, .dir-browser-item, .dir-browser-error-back):hover {
+  transform: none;
+  box-shadow: none;
 }
 
 /* === 顶部浮层提示、同步状态胶囊、重连微胶囊与会话加载卡片（无粗边条、柔和表面胶囊） === */

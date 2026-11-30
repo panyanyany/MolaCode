@@ -2,7 +2,7 @@
 // Extracted from app.ts — session open/switch, chat view reset, snapshot apply, loading state
 
 import { deepClone } from '../utils';
-import { send, sendSessionLoad } from '../ws/connection';
+import { isSocketOpen, send, sendSessionLoad } from '../ws/connection';
 import { sessionState, composeState, connectionState, subscribeAuthToken } from '../state';
 import { gitState } from '../state';
 import {
@@ -826,6 +826,7 @@ function beginSessionSwitch(sessionId: string, options: any = {}): void {
     sendFocus: (message) => {
       if (ownsView()) sendSessionViewRequest(message);
     },
+    canSendFocus: isSocketOpen,
     waitForFocusAck: (input) => waitForWsEvent('session_focused', {
       timeoutMs: input.timeoutMs,
       predicate: (payload: any) => payload?.sessionId === input.sessionId
@@ -892,7 +893,7 @@ function beginSessionSwitch(sessionId: string, options: any = {}): void {
   const isCurrent = () => connectionState.authToken === requestToken && sessionState.currentSessionId === sessionId
     && sessionState.activeSessionLoad?.loadRequestId === loadRequestId;
   void runCachedSessionFocus({ sessionId, loadRequestId, updated: cached.updated, eventSequence: cached.eventSequence,
-    isCurrent, send: sendSessionViewRequest, wait: waitForCachedFocusAck,
+    isCurrent, send: sendSessionViewRequest, wait: waitForCachedFocusAck, canSend: isSocketOpen,
     onCancelled: () => { clearSessionLoading(sessionId, loadRequestId, 'cancelled'); sessionLoadTiming.cancel(sessionId, loadRequestId); },
     log: (event, payload) => logSessionLoadDebug(event, { ...sessionLoadTiming.describe(sessionId, loadRequestId), ...payload }),
     canReuse: () => !sessionSyncRecovery.needsSnapshot(sessionId) && getSessionContentAuthority(sessionId) === 'authoritative'
@@ -1158,7 +1159,7 @@ function openSessionFromMemory(sessionId: string, options: any = {}): void {
         && sessionState.sessionCache.has(sessionId) && sessionState.activeSessionLoad?.loadRequestId === loadRequestId;
       void runCachedSessionFocus({ sessionId, loadRequestId, updated: cached.updated, eventSequence: cached.eventSequence,
         onCancelled: () => { clearSessionLoading(sessionId, loadRequestId, 'cancelled'); sessionLoadTiming.cancel(sessionId, loadRequestId); },
-        isCurrent, send: sendSessionViewRequest, wait: waitForCachedFocusAck,
+        isCurrent, send: sendSessionViewRequest, wait: waitForCachedFocusAck, canSend: isSocketOpen,
         log: logSessionLoadDebug,
         canReuse: () => !sessionSyncRecovery.needsSnapshot(sessionId) && getSessionCacheDisposition(sessionId) === 'strong',
         onRefresh: () => {

@@ -93,7 +93,7 @@ export function buildMsgElement(m: ChatMessage): HTMLElement {
       || m.model
       || '',
   };
-  const el = createMsgElement('assistant', '');
+  const el = createMsgElement('assistant', '', [], message);
   if (typeof m.messageId === 'string' && m.messageId) el.dataset.assistantMessageId = m.messageId;
   const identity = String(m.clientMessageId || m.timestamp || '').trim();
   if (identity) el.dataset.messageIdentity = identity;

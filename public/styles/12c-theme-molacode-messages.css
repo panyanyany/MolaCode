@@ -53,6 +53,17 @@ html[data-theme^="molacode"] .msg.assistant .msg-avatar {
   background: #ffffff;
   color: #191d19;
 }
+html[data-theme^="molacode"] .msg-avatar .msg-avatar-icon {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 16px;
+  border: 0;
+  border-radius: 3px;
+}
+html[data-theme^="molacode"] .msg-avatar .msg-avatar-icon[data-agent] {
+  background-color: transparent;
+  padding: 0;
+}
 html[data-theme^="molacode"] :is(.msg.user, .msg.assistant) .msg-bubble {
   grid-area: 2 / 2;
   width: 100%;
@@ -410,4 +421,23 @@ html[data-theme^="molacode"] .user-input-actions .user-input-submit {
   background: var(--molacode-question);
   border-color: var(--molacode-question-line);
   font-weight: 700;
+}
+
+/* AI 等待/思考三点指示器：避免继承 8% 发丝线 --line 再叠 0.5 透明度导致几乎隐形。 */
+html[data-theme^="molacode"] .typing-indicator {
+  gap: 6px;
+  padding: 6px 2px;
+}
+html[data-theme^="molacode"] .typing-indicator span {
+  width: 6px;
+  height: 6px;
+  background: var(--accent);
+  opacity: 0.9;
+  animation: molacode-typing 1.2s ease-in-out infinite;
+}
+html[data-theme^="molacode"] .typing-indicator span:nth-child(2) { animation-delay: 0.18s; }
+html[data-theme^="molacode"] .typing-indicator span:nth-child(3) { animation-delay: 0.36s; }
+@keyframes molacode-typing {
+  0%, 60%, 100% { transform: translateY(0); opacity: 0.35; }
+  30% { transform: translateY(-5px); opacity: 1; }
 }

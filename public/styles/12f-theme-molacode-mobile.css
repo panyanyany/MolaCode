@@ -104,6 +104,11 @@
     height: 22px;
     font-size: 10px;
   }
+  html[data-theme^="molacode"] .msg-avatar .msg-avatar-icon {
+    width: 14px;
+    height: 14px;
+    flex: 0 0 14px;
+  }
   html[data-theme^="molacode"] .msg.user .msg-avatar { grid-area: 1 / 3; }
   html[data-theme^="molacode"] .msg.user .msg-sender-label { justify-self: end; }
   html[data-theme^="molacode"] :is(.msg.user, .msg.assistant) .msg-bubble {

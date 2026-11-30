@@ -47,6 +47,7 @@ export type HttpSessionSnapshotOptions = {
   /** 客户端是否持有与 ETag 对应的权威表示；为假时不发 If-None-Match（避免用截断预览冒充最新）。必填。 */
   hasAuthoritativeContent: () => boolean;
   sendFocus: (message: Record<string, unknown>) => void;
+  canSendFocus?: () => boolean;
   waitForFocusAck?: (input: {
     sessionId: string;
     loadRequestId: string;
@@ -398,6 +399,7 @@ export function requestHttpSessionSnapshot(options: HttpSessionSnapshotOptions):
               updated: String(options.cachedVersion.updated),
               eventSequence: typeof options.cachedVersion.eventSequence === 'number' ? options.cachedVersion.eventSequence : undefined,
               isCurrent: options.isCurrent,
+              canSend: options.canSendFocus,
               onCancelled: () => application('cancel', () => options.onCancelled?.(identity)),
               send: options.sendFocus, wait: options.waitForFocusAck, log });
           }

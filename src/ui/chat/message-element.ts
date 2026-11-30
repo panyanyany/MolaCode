@@ -1,5 +1,5 @@
 import { sessionState } from '../../state';
-import { AGENT_LABELS } from '../../constants';
+import { AGENT_LABELS, AGENT_ORDER } from '../../constants';
 import { send } from '../../ws/connection';
 import { createUserMetaBar } from '../message-meta-bar';
 import { appendMessageAttachments } from './attachments';
@@ -16,8 +16,15 @@ function normalizeOutlineText(text: string): string {
   return String(text || '').replace(/\s+/g, ' ').trim();
 }
 
+// 与常量单一真源 AGENT_ORDER 保持同步，避免新增 Agent 时聊天气泡头像静默回退。
+const KNOWN_AGENT_ICON_IDS = new Set<string>(AGENT_ORDER);
+
+function resolveMessageAgentId(message: ChatMessage | null): string {
+  return String(message?.agent || sessionState.currentAgent || '').trim().toLowerCase();
+}
+
 function getAgentLabel(message: ChatMessage | null): string {
-  const agent = String(message?.agent || sessionState.currentAgent || '').trim();
+  const agent = resolveMessageAgentId(message);
   return AGENT_LABELS[agent] || agent || 'Agent';
 }
 
@@ -98,7 +105,23 @@ export function createMsgElement(
 
   const avatar = document.createElement('div');
   avatar.className = 'msg-avatar';
-  avatar.textContent = role === 'user' ? 'U' : (sessionState.currentAgent === 'codex' ? 'O' : 'C');
+  if (role === 'user') {
+    avatar.textContent = 'U';
+  } else {
+    const agentId = resolveMessageAgentId(message);
+    if (KNOWN_AGENT_ICON_IDS.has(agentId)) {
+      avatar.classList.add('has-agent-icon');
+      avatar.dataset.agent = agentId;
+      avatar.setAttribute('aria-label', getAgentLabel(message));
+      const icon = document.createElement('span');
+      icon.className = 'msg-avatar-icon session-item-agent-icon';
+      icon.dataset.agent = agentId;
+      icon.setAttribute('aria-hidden', 'true');
+      avatar.appendChild(icon);
+    } else {
+      avatar.textContent = (getAgentLabel(message)[0] || 'A').toUpperCase();
+    }
+  }
 
   const senderLabel = document.createElement('div');
   senderLabel.className = 'msg-sender-label';

@@ -25,3 +25,18 @@ test('focus 先监听后发送，等待期间失效则忽略确认', async () =>
   assert.equal(result.status, 'cancelled');
   assert.equal(acknowledged, false);
 });
+
+/** 连接断开/重连期间直接短路，避免空等 3×1s 触发 3 次无效 focus_session 发送。 */
+test('focus 在 canSend 为假时立即短路失败且不发送', async () => {
+  let sent = 0, timeouts = 0;
+  const result = await waitForSessionFocus({
+    sessionId: 'focus', loadRequestId: 'request', timeoutMs: 1000,
+    isCurrent: () => true, canSend: () => false,
+    wait: async () => ({ updated: 'v1' }),
+    send: () => { sent++; },
+    onTimeout: () => { timeouts++; },
+  });
+  assert.equal(result.status, 'failed');
+  assert.equal(sent, 0);
+  assert.equal(timeouts, 0);
+});

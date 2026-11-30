@@ -33,7 +33,7 @@ export function startSnapshotFocus(
       const result = await waitForSessionFocus({
         sessionId: options.sessionId, loadRequestId: options.loadRequestId,
         timeoutMs: Math.min(options.timeoutMs ?? 5000, 1000), fields: commonFields,
-        isCurrent: live, wait: options.waitForFocusAck, send: options.sendFocus,
+        isCurrent: live, canSend: options.canSendFocus, wait: options.waitForFocusAck, send: options.sendFocus,
         onTimeout: timing => log('http-session-snapshot:focus-timeout', {
           sessionId: options.sessionId, loadRequestId: options.loadRequestId, ...timing,
         }),

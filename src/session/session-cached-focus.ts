@@ -8,6 +8,7 @@ type FocusOptions = {
   eventSequence?: number;
   onCancelled(): void;
   isCurrent(): boolean;
+  canSend?(): boolean;
   send(message: Record<string, unknown>): void;
   wait(input: { sessionId: string; loadRequestId: string; timeoutMs: number }): Promise<unknown>;
   log(event: string, payload: Record<string, unknown>): void;

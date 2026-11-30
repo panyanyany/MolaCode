@@ -225,7 +225,7 @@ html[data-theme^="molacode"] :is(.project-group, .project-group-header, .project
 }
 html[data-theme^="molacode"] .project-group {
   border: 0;
-  margin-bottom: 4px;
+  margin-bottom: 8px;
 }
 html[data-theme^="molacode"] .project-group-header {
   padding: 5px 6px;
@@ -242,8 +242,8 @@ html[data-theme^="molacode"] .project-group-header:hover {
   background: rgba(255, 255, 255, 0.055);
 }
 html[data-theme^="molacode"] .project-group-name {
-  font: 650 11.5px/1.25 var(--font-ui);
-  letter-spacing: 0.03em;
+  font: 700 11px/1.25 var(--font-ui);
+  letter-spacing: 0.05em;
   color: var(--text-secondary);
 }
 html[data-theme^="molacode"] .project-group.active-project .project-group-name {
@@ -310,10 +310,11 @@ html[data-theme^="molacode"] .project-group-btn:hover {
   color: var(--text-emphasis);
   transform: none;
 }
+/* 加大项目与会话的左侧缩进并增强引导线，避免会话与项目名垂直对齐难以区分层级。 */
 html[data-theme^="molacode"] .project-group-body {
-  border-left: 1px solid rgba(255, 255, 255, 0.1);
-  margin-left: 9px;
-  padding: 2px 0 2px 6px;
+  border-left: 1.5px solid rgba(255, 255, 255, 0.14);
+  margin-left: 11px;
+  padding: 3px 0 3px 10px;
 }
 html[data-theme^="molacode"] .project-group-empty {
   border: 1px dashed var(--line);

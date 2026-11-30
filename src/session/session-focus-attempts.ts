@@ -4,6 +4,8 @@ export type FocusAttemptTiming = { attempt: number; maxAttempts: number; attempt
 type FocusWaitOptions = {
   sessionId: string; loadRequestId: string; timeoutMs: number;
   isCurrent(): boolean;
+  /** 连接已断开或正在重连时短路无效的 3 次 focus 空转等待。 */
+  canSend?(): boolean;
   wait(input: { sessionId: string; loadRequestId: string; timeoutMs: number }): Promise<unknown>;
   send(message: Record<string, unknown>): void;
   fields?: Record<string, unknown>;
@@ -18,6 +20,7 @@ export async function waitForSessionFocus(options: FocusWaitOptions): Promise<Fo
   const maxAttempts = 3, startedAt = Date.now();
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     if (!options.isCurrent()) return { status: 'cancelled' };
+    if (options.canSend && !options.canSend()) return { status: 'failed' };
     const attemptStartedAt = Date.now();
     const timing = (): FocusAttemptTiming => ({ attempt, maxAttempts,
       attemptMs: Date.now() - attemptStartedAt, elapsedMs: Date.now() - startedAt });

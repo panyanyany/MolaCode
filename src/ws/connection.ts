@@ -155,6 +155,29 @@ export function setupConnectionHandlers(handlers: {
 
 export type SessionLoadDelivery = 'sent' | 'reconnecting' | 'exhausted';
 
+// 后台自动同步与保活帧在断线跳过发送时只记诊断日志，不弹「连接已断开」toast，避免与顶部重连状态条叠加刷屏。
+const SILENT_DISCONNECT_MESSAGE_TYPES = new Set([
+  'focus_session',
+  'load_session',
+  'preload_session',
+  'list_sessions',
+  'session_event_ack',
+  'ping',
+  'auth',
+  'get_projects_git_status',
+]);
+
+export function shouldToastOnSendSkip(data: unknown): boolean {
+  const messageType = typeof (data as { type?: unknown })?.type === 'string'
+    ? (data as { type: string }).type
+    : '';
+  return !SILENT_DISCONNECT_MESSAGE_TYPES.has(messageType);
+}
+
+export function isSocketOpen(): boolean {
+  return connectionState.ws?.readyState === WebSocket.OPEN;
+}
+
 /** 校正降级要知道是否仍有重连机会，普通消息继续使用既有发送反馈。 */
 export function sendSessionLoad(data: Record<string, unknown>): SessionLoadDelivery {
   if (connectionState.ws?.readyState === WebSocket.OPEN) {
@@ -193,7 +216,7 @@ export function send(data: unknown): void {
       readyState: connectionState.ws?.readyState ?? null,
       messageType: (data as { type?: unknown })?.type || null,
     });
-    showToast('连接已断开，正在重连…');
+    if (shouldToastOnSendSkip(data)) showToast('连接已断开，正在重连…');
   }
 }
 

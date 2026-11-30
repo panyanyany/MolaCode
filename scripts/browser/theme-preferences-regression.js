@@ -129,15 +129,36 @@ async (page) => {
         probeLink.href = 'https://example.com';
         probeLink.textContent = '示例链接';
         assistantBubble.appendChild(probeLink);
+        const probeTyping = document.createElement('div');
+        probeTyping.className = 'typing-indicator';
+        probeTyping.innerHTML = '<span></span><span></span><span></span>';
+        assistantBubble.appendChild(probeTyping);
+        const probeCrumb = document.createElement('span');
+        probeCrumb.className = 'dir-browser-crumb-current';
+        probeCrumb.textContent = 'webcoding';
+        document.body.appendChild(probeCrumb);
         try {
           const linkStyle = getComputedStyle(probeLink);
           const bubbleStyle = getComputedStyle(assistantBubble);
           checkContrast(`${spec.name} 正文链接`, linkStyle.color, bubbleStyle.backgroundColor, chatBg);
           if (linkStyle.color === bubbleStyle.color) errors.push(`${spec.name} 正文链接颜色与普通正文相同: ${linkStyle.color}`);
           if (!linkStyle.textDecorationLine.includes('underline')) errors.push(`${spec.name} 正文链接缺少默认下划线: ${linkStyle.textDecorationLine}`);
+          const dotStyle = getComputedStyle(probeTyping.querySelector('span'));
+          checkContrast(`${spec.name} 等待三点指示器`, dotStyle.backgroundColor, bubbleStyle.backgroundColor, chatBg, 3.0);
+          const crumbStyle = getComputedStyle(probeCrumb);
+          checkContrast(`${spec.name} 目录当前路径胶囊`, crumbStyle.color, crumbStyle.backgroundColor, chatBg);
         } finally {
           probeLink.remove();
+          probeTyping.remove();
+          probeCrumb.remove();
         }
+      }
+
+      const assistantAvatarIcon = document.querySelector('.msg.assistant .msg-avatar .msg-avatar-icon[data-agent]');
+      if (!assistantAvatarIcon) {
+        errors.push(`${spec.name} 助手头像缺少对应 Agent 图标`);
+      } else if (getComputedStyle(assistantAvatarIcon).backgroundImage === 'none') {
+        errors.push(`${spec.name} 助手头像 Agent 图标未加载背景图`);
       }
 
       return errors;
@@ -233,6 +254,13 @@ async (page) => {
     const supportsSpeech = await view.evaluate(() =>
       typeof (window.SpeechRecognition || window.webkitSpeechRecognition) === 'function');
     assert(await view.locator('#voice-input-btn').isVisible() === supportsSpeech, '手机保留原有的语音能力检测');
+    assert(await view.evaluate(() => {
+      const icon = document.querySelector('.msg.assistant .msg-avatar .msg-avatar-icon[data-agent]');
+      if (!icon) return false;
+      const style = getComputedStyle(icon);
+      const rect = icon.getBoundingClientRect();
+      return style.backgroundImage !== 'none' && Math.round(rect.width) === 14 && Math.round(rect.height) === 14;
+    }), '手机助手头像 Agent 图标正常加载且尺寸为 14px');
     for (const id of ['menu-btn', 'file-panel-btn', 'git-panel-btn', 'theme-toggle-btn', 'settings-btn', 'export-session-btn',
       'chat-outline-btn', 'model-picker-btn', 'effort-control-btn', 'mode-control-btn', 'provider-control-btn',
       ...(supportsSpeech ? ['voice-input-btn'] : []), 'attach-btn', 'session-debug-toggle']) {

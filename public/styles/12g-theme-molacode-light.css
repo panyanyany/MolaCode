@@ -240,7 +240,7 @@ html[data-theme="molacode-light"] .project-group-git[data-git-state="ahead"] {
   border-color: rgba(21, 110, 103, 0.26);
   color: #0e635c;
 }
-html[data-theme="molacode-light"] .project-group-body { border-left-color: rgba(24, 44, 32, 0.1); }
+html[data-theme="molacode-light"] .project-group-body { border-left-color: rgba(24, 44, 32, 0.16); }
 html[data-theme="molacode-light"] .project-group-btn {
   background: rgba(255, 255, 255, 0.78);
   color: #2c4034;

@@ -56,6 +56,7 @@ export interface WsSessionInfoMessage {
   title?: string;
   agent: string;
   mode?: string;
+  permissionModeRevision?: number;
   model?: string;
   reasoningEffort?: string | null;
   codexProviderOverride?: string | null;

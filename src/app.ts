@@ -57,7 +57,7 @@ import {
   setupSessionManager,
   setCurrentSessionRunningState, restoreInitialSession, resetChatView,
   applySessionSnapshot, setSessionLoading, clearSessionLoading, isBlockingSessionLoad,
-  finishSessionSwitch, finalizeLoadedSession, openSession,
+  finishSessionSwitch, finalizeLoadedSession, openSession, isSessionViewConfirmed, getSessionViewTarget,
 } from './session/manager';
 import {
   setupSidebarHandlers,
@@ -226,6 +226,11 @@ const sessionState = {
   get currentAgent() { return sharedSessionState.currentAgent; },
   set currentAgent(value) { currentAgent = value; sharedSessionState.currentAgent = value; },
   get currentMode() { return sharedSessionState.currentMode; },
+  get modeBlockedReason() {
+    const id = sharedSessionState.currentSessionId;
+    return sharedSessionState.currentAgent === 'agy' && id && !isSessionViewConfirmed(id)
+      ? '正在确认会话连接，请稍后再试。' : '';
+  },
   set currentMode(value) { currentMode = value; sharedSessionState.currentMode = value; },
   get agyOptionsResponse() {
     return sessionModelOptions.response;
@@ -803,7 +808,13 @@ function handleModeSelectionChange(mode) {
   if (sessionState.currentAgent === 'agy') {
     // 权限变化以当前会话的服务端确认回显，浏览器不保存 AGY 默认授权。
     modeSelect.value = sessionState.currentMode;
-    if (sessionState.currentSessionId) send({ type: 'set_mode', sessionId: sessionState.currentSessionId, mode });
+    const sessionId = sessionState.currentSessionId;
+    if (!sessionId) return;
+    if (sessionState.modeBlockedReason) {
+      showToast(sessionState.modeBlockedReason, sessionId);
+      return;
+    }
+    send({ type: 'set_mode', sessionId, mode });
     return;
   }
   sessionState.currentMode = mode;
@@ -1651,6 +1662,7 @@ setupMessageHandlers({
   sendBtn,
   abortBtn,
   openSession: (id, opts) => openSession(id, opts),
+  getSessionViewTarget,
   resetChatView: (agent) => resetChatView(agent),
   restoreInitialSession: (agent) => restoreInitialSession(agent),
   renderSessionList: () => renderSessionList(),

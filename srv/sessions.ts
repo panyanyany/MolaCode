@@ -1,5 +1,6 @@
 // @ts-nocheck
 
+import { bindSessionView } from './session-view';
 import { traceTerminalEventSend } from './session-terminal-delivery';
 import { projectMessageToolDetails } from './session-tool-details';
 
@@ -477,15 +478,6 @@ finally:
     });
   }
 
-  /** active process 的 viewer 绑定必须只存在一条规则，focus 与 load_session 不允许行为分叉。 */
-  function attachActiveProcessViewer(sessionId, ws) {
-    const activeEntry = activeProcesses.get(sessionId);
-    if (!activeEntry) return null;
-    if (typeof activeEntry.addViewer === 'function') activeEntry.addViewer(ws);
-    else activeEntry.ws = ws;
-    return activeEntry;
-  }
-
   function buildSessionInfoPayload(session, overrides = {}) {
     return snapshotBuilder.buildSessionInfoPayload(session, overrides);
   }
@@ -506,7 +498,7 @@ finally:
           markPendingTruncateEditCarryover(session, plan.anchor);
         },
         publish(session, plan) {
-          wsSessionMap.set(ws, sessionId);
+          // 截断收尾只广播数据，不能抢回等待期间已切走的连接。
           // 权威事件同步到所有观看设备，输入框回填只发给执行截断的页面。
           const synchronized = deps.broadcastResetSnapshot(session);
           sendSessionList(ws, { forceRefresh: true });
@@ -545,7 +537,7 @@ finally:
 
   /** 共享会话绑定：load_session 与 focus_session 必须保持同一条路由/未读语义。 */
   function bindConnectionToSession(ws, session) {
-    wsSessionMap.set(ws, session.id);
+    const activeEntry = bindSessionView(wsSessionMap, activeProcesses, ws, session.id);
     const hadUnread = !!session.hasUnread;
     if (typeof deps.plog === 'function') {
       deps.plog('INFO', 'unread_debug_handle_load_session', {
@@ -566,7 +558,7 @@ finally:
       }
       sendSessionList(ws, { forceRefresh: true });
     }
-    return { hadUnread };
+    return { hadUnread, activeEntry };
   }
 
   /** focus_session 只维护事件路由和轻量元数据，不返回消息正文。 */
@@ -576,7 +568,6 @@ finally:
     const session = loadSession(safeId);
     if (!session) return wsSend(ws, { type: 'error', message: 'Session not found', sessionId: safeId });
     const { hadUnread } = bindConnectionToSession(ws, session);
-    const activeEntry = attachActiveProcessViewer(safeId, ws);
     wsSend(ws, {
       type: 'session_focused',
       sessionId: safeId,
@@ -636,7 +627,7 @@ finally:
     };
     saveSession(session);
     if (ensuredProjectId) promoteProjectToFront(ensuredProjectId);
-    wsSessionMap.set(ws, id);
+    bindSessionView(wsSessionMap, activeProcesses, ws, id);
     wsSend(ws, buildSessionInfoPayload(session, {
       messages: [],
       hasUnread: false,
@@ -683,7 +674,7 @@ finally:
       });
       diagnosticsDurationMs = Date.now() - summaryStartedAt;
     }
-    const { hadUnread } = bindConnectionToSession(ws, session);
+    const { hadUnread, activeEntry } = bindConnectionToSession(ws, session);
     wsSend(ws, buildSessionInfoPayload(session, {
       messages: recentMessages,
       hasUnread: hadUnread,
@@ -694,6 +685,7 @@ finally:
       loadKind: requestContext.loadKind || requestContext.loadSource || 'session_navigation',
       loadScope: 'in_session',
       loadRequestId: typeof requestContext.loadRequestId === 'string' ? requestContext.loadRequestId : null,
+      viewBound: true,
       // load_session 是用户当前会话的权威读取，不能被浏览器保留的旧缓存覆盖。
       authoritative: true,
     }));
@@ -737,7 +729,6 @@ finally:
       diagnosticsDurationMs,
       durationMs: Date.now() - startedAt,
     });
-    const activeEntry = attachActiveProcessViewer(sessionId, ws);
     if (activeEntry) {
       wsSend(ws, {
         type: 'resume_generating',
@@ -921,21 +912,24 @@ finally:
     if (!validModes.includes(mode)) return;
     if (sessionId) {
       const session = loadSession(sessionId);
-      if (session) {
-        const isAgy = getSessionAgent(session) === 'agy';
-        // Antigravity 的免审批授权必须来自正在查看该会话的已认证连接。
-        if (isAgy && wsSessionMap.get(ws) !== session.id) return;
-        session.permissionMode = mode;
-        session.updated = new Date().toISOString();
-        saveSession(session);
-        if (isAgy) {
-          const message = { type: 'mode_changed', mode, sessionId: session.id };
-          wsSend(ws, message);
-          for (const client of deps.getAuthenticatedClients?.() || []) {
-            if (client !== ws && wsSessionMap.get(client) === session.id) wsSend(client, message);
-          }
-          return;
+      if (!session) return wsSend(ws, { type: 'mode_change_rejected', sessionId, message: '会话已不存在，权限模式未修改。' });
+      const isAgy = getSessionAgent(session) === 'agy';
+      // Antigravity 的免审批授权必须来自正在查看该会话的已认证连接。
+      if (isAgy && wsSessionMap.get(ws) !== session.id) {
+        return wsSend(ws, { type: 'mode_change_rejected', sessionId: session.id,
+          message: '当前连接尚未订阅此会话，请重新打开会话后再切换权限模式。' });
+      }
+      if (isAgy) session.permissionModeRevision = (session.permissionModeRevision ?? 0) + 1;
+      session.permissionMode = mode;
+      session.updated = new Date().toISOString();
+      saveSession(session);
+      if (isAgy) {
+        const message = { type: 'mode_changed', mode, sessionId: session.id, permissionModeRevision: session.permissionModeRevision };
+        wsSend(ws, message);
+        for (const client of deps.getAuthenticatedClients?.() || []) {
+          if (client !== ws && wsSessionMap.get(client) === session.id) wsSend(client, message);
         }
+        return;
       }
     }
     wsSend(ws, { type: 'mode_changed', mode });

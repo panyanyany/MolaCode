@@ -1,3 +1,4 @@
+import { rememberSessionPermissionMode, resolveSessionPermissionMode } from './session-permission-mode';
 // === Session Utilities & Cache ===
 // normalizeAgent, getSessionMeta, session cache CRUD
 
@@ -230,11 +231,15 @@ export function normalizeSessionSnapshot(payload: any, options: { complete?: boo
   const complete = options.complete !== undefined
     ? !!options.complete
     : writePolicy.completeCandidate && !(!!payload.historyPending && historyBuffered < historyTotal);
+  const agent = normalizeAgent(payload.agent);
+  const mode = payload.mode || (agent === 'agy' ? 'default' : 'yolo');
+  if (agent === 'agy') rememberSessionPermissionMode(payload.sessionId, mode, payload.permissionModeRevision);
   return {
     sessionId: payload.sessionId,
     messages,
     title: payload.title || '新会话',
-    mode: payload.mode || 'yolo',
+    mode,
+    ...(typeof payload.permissionModeRevision === 'number' ? { permissionModeRevision: payload.permissionModeRevision } : {}),
     model: payloadModel,
     ...(payload.turnModel ? { turnModel: payload.turnModel } : {}),
     reasoningEffort: payload.reasoningEffort ?? null,
@@ -246,7 +251,7 @@ export function normalizeSessionSnapshot(payload: any, options: { complete?: boo
     runtimeCount: Number.isFinite(payload.runtimeCount)
       ? payload.runtimeCount
       : (normalizedRuntime?.runtimeCount || 0),
-    agent: normalizeAgent(payload.agent),
+    agent,
     hasUnread: !!payload.hasUnread,
     cwd: payload.cwd ?? null,
     projectId: payload.projectId ?? null,
@@ -403,7 +408,7 @@ export function buildCachedSessionSnapshot(sessionId: string): CachedSessionSnap
     // 正文版本不能被较新的侧边栏元数据冒领；后台校验仍按条目真实版本进行。
     snapshot.isRunning = !!meta.isRunning;
   }
-  return snapshot;
+  return { ...snapshot, ...resolveSessionPermissionMode(snapshot) };
 }
 
 /** 本地读取后复查导航归属和条目身份；迟到读取不能覆盖更新的网络正文。 */

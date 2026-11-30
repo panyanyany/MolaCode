@@ -6,6 +6,7 @@ import test from 'node:test';
 
 import { setupProjects } from '../../srv/projects';
 import { setupSessions } from '../../srv/sessions';
+import { setupWsDispatch } from '../../srv/ws-dispatch';
 
 /**
  * E1 真实入口集成：用真实 setupSessions/setupProjects + 真实文件系统，
@@ -33,13 +34,15 @@ function createSessionHarness() {
   const sent: any[] = [];
   // 已认证客户端集合由测试注入，用于断言「删除项目后广播刷新会话列表」。
   const clients: any[] = [];
+  const wsSessionMap = new Map();
+  const activeProcesses = new Map();
   const sessionApi = setupSessions({
     attachmentsDir,
     sessionsDir,
     rootDir: root,
-    activeProcesses: new Map(),
+    activeProcesses,
     sessionListCache: new Map(),
-    wsSessionMap: new Map(),
+    wsSessionMap,
     loadProjectsConfig: projectApi.loadProjectsConfig,
     sessionListCacheTtlMs: 300,
     initialHistoryCount: 12,
@@ -60,7 +63,7 @@ function createSessionHarness() {
     promoteProjectToFront: projectApi.promoteProjectToFront,
   });
 
-  return { root, sessionsDir, projectApi, sessionApi, normalizeProjectPathKey, sent, clients };
+  return { root, sessionsDir, projectApi, sessionApi, normalizeProjectPathKey, sent, clients, wsSessionMap, activeProcesses };
 }
 
 test('E1：新建会话（cwd 未命中任何项目）自动建项目并回写 projectId', () => {
@@ -138,13 +141,54 @@ test('Antigravity 仅接受当前会话的模式选择，且多端回显携带�
     h.sessionApi.handleSetMode(second, id, 'yolo');
     assert.equal(h.sessionApi.loadSession(id).permissionMode, 'default');
     assert.equal(h.sent.some(message => message.type === 'mode_changed'), false);
+    assert.equal(h.sent.find(message => message.type === 'mode_change_rejected')?.sessionId, id);
 
     h.sessionApi.handleLoadSession(second, id);
     h.sent.length = 0;
     h.sessionApi.handleSetMode(first, id, 'yolo');
     assert.equal(h.sessionApi.loadSession(id).permissionMode, 'yolo');
     assert.equal(h.sessionApi.loadSession(other).permissionMode, 'default');
-    assert.deepEqual(h.sent, Array.from({ length: 2 }, () => ({ type: 'mode_changed', sessionId: id, mode: 'yolo' })));
+    assert.deepEqual(h.sent, Array.from({ length: 2 }, () => ({ type: 'mode_changed', sessionId: id, mode: 'yolo', permissionModeRevision: 1 })));
+    h.sessionApi.handleLoadSession(second, id);
+    assert.equal(h.sent.findLast(message => message.type === 'session_info').permissionModeRevision, 1);
+    h.sent.length = 0;
+    h.sessionApi.handleDeleteSession(first, id);
+    h.sessionApi.handleSetMode(second, id, 'plan');
+    assert.equal(h.sent.findLast(message => message.type === 'mode_change_rejected')?.sessionId, id);
+    assert.equal(h.sent.some(message => message.type === 'mode_changed'), false);
+  } finally {
+    fs.rmSync(h.root, { recursive: true, force: true });
+  }
+});
+
+
+test('聚焦切换运行订阅，迟到的旧会话 detach 不撤销新会话权限', () => {
+  const h = createSessionHarness();
+  try {
+    const viewer = { readyState: 1 };
+    const create = () => {
+      h.sessionApi.handleNewSession(viewer, { cwd: h.root, agent: 'agy' });
+      return h.sent.filter(message => message.type === 'session_created').at(-1).sessionId;
+    };
+    const first = create();
+    const second = create();
+    const viewers = new Map([first, second].map(id => [id, new Set<object>()]));
+    for (const [id, members] of viewers) h.activeProcesses.set(id, {
+      addViewer: (socket: object) => members.add(socket),
+      removeViewer: (socket: object) => members.delete(socket),
+    });
+    const dispatch = setupWsDispatch({ ...h.sessionApi, wsSessionMap: h.wsSessionMap, activeProcesses: h.activeProcesses });
+    dispatch(viewer, { type: 'focus_session', sessionId: first, loadRequestId: 'a' });
+    assert.equal(viewers.get(first)?.has(viewer), true);
+    dispatch(viewer, { type: 'focus_session', sessionId: second, loadRequestId: 'b' });
+    assert.equal(viewers.get(first)?.has(viewer), false);
+    assert.equal(viewers.get(second)?.has(viewer), true);
+    dispatch(viewer, { type: 'detach_view', sessionId: first });
+    dispatch(viewer, { type: 'set_mode', sessionId: second, mode: 'plan' });
+    assert.equal(h.sessionApi.loadSession(second).permissionMode, 'plan');
+    assert.equal(h.sessionApi.loadSession(first).permissionMode, 'default');
+    assert.equal(viewers.get(second)?.has(viewer), true);
+    assert.equal(h.sent.find(message => message.loadRequestId === 'b')?.type, 'session_focused');
   } finally {
     fs.rmSync(h.root, { recursive: true, force: true });
   }

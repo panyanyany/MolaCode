@@ -24,9 +24,9 @@ for (const action of ['navigation', 'credentials']) {
       globalThis.fetch = async () => { throw new TypeError('network'); };
       app.setPeer(frame => {
         if (frame.type === 'focus_session') {
-          confirmations++;
-          app.inbound({ type: 'session_focused', sessionId: frame.sessionId, loadRequestId: frame.loadRequestId,
-            ...(confirmations === 1 ? {} : { updated: 'v2', eventSequence: 1, isRunning: false }) });
+          const version = frame.sessionId === 'other' ? { updated: 'v1', eventSequence: 0, isRunning: false }
+            : (++confirmations === 1 ? {} : { updated: 'v2', eventSequence: 1, isRunning: false });
+          app.inbound({ type: 'session_focused', sessionId: frame.sessionId, loadRequestId: frame.loadRequestId, ...version });
         }
         if (frame.type === 'load_session') loads++;
       });

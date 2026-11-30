@@ -1,5 +1,6 @@
 // @ts-nocheck
 
+import { detachSessionView } from './session-view';
 import { createPrioritizedWsDispatcher } from './ws-message-scheduler';
 import { rememberSessionEventAck } from './session-event-transport';
 import { traceTerminalEventAck } from './session-terminal-delivery';
@@ -251,12 +252,7 @@ export function setupWsDispatch(handlers) {
         handlers.handleAbort(ws, msg);
         break;
       case 'detach_view':
-        if (handlers.activeProcesses?.values) {
-          for (const entry of handlers.activeProcesses.values()) {
-            if (typeof entry?.removeViewer === 'function') entry.removeViewer(ws);
-          }
-        }
-        handlers.wsSessionMap.delete(ws);
+        detachSessionView(handlers.wsSessionMap, handlers.activeProcesses, ws, msg.sessionId);
         break;
       default:
         handlers.wsSend(ws, { type: 'error', message: `server.ts skeleton does not support: ${msg.type}` });

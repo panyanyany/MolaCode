@@ -150,13 +150,17 @@ for (const action of ['navigate', 'credentials', 'delete'] as const) for (const 
       app.manager.openSession('focus-cancel', recovery
         ? { forceSync: true, blocking: false, context: { reason: 'reconnect_resync' } } : { focusComposer: true }); await flush();
       assert.ok(app.sessionState.activeSessionLoad);
-      if (action === 'navigate') app.manager.openSession('other', { focusComposer: true });
-      else if (action === 'credentials') app.connectionState.authToken = 'changed-token';
+      const abandonedFocus = focus;
+      if (action === 'navigate') {
+        app.manager.openSession('other', { focusComposer: true });
+        assert.equal(app.sessionState.activeSessionLoad?.sessionId, 'other');
+      } else if (action === 'credentials') app.connectionState.authToken = 'changed-token';
       else cache.invalidateSessionCache('focus-cancel');
-      assert.equal(app.sessionState.activeSessionLoad, null);
-      app.inbound({ type: 'session_focused', sessionId: focus.sessionId, loadRequestId: focus.loadRequestId, updated: 'v2' });
+      app.inbound({ ...abandonedFocus, type: 'session_focused', updated: 'v2' });
+      if (action === 'navigate') app.inbound({ ...focus, type: 'session_focused', updated: 'v1' });
       await flush();
       assert.equal(downloads, 0);
+      assert.equal(app.sessionState.activeSessionLoad, null);
       assert.equal(app.nodes.get('session-sync-hint')!.hidden, true);
       if (action === 'navigate') assert.equal(app.rendered[0]?.content, '其他会话');
     } finally { await app.dispose(); }
@@ -328,3 +332,124 @@ for (const changed of [false, true]) {
     } finally { await app.dispose(); }
   });
 }
+
+test('新建空会话命中完整缓存时也确认订阅，忽略快速切换的旧回执和旧连接', async () => {
+  const app = await createFrontendTrafficHarness();
+  const { emitWsEvent } = await import('../../src/ws/events');
+  const focus: Array<{ sessionId: string; loadRequestId: string }> = [];
+  const acknowledge = (request: (typeof focus)[number]) => app.inbound({
+    ...request, type: 'session_focused', updated: 'v1', eventSequence: 0,
+  });
+  try {
+    app.connectionState.pendingInitialSessionLoad = false;
+    app.setPeer(frame => { if (frame.type === 'focus_session') focus.push(frame); });
+    const existing = 'agy-existing', created = 'agy-created';
+    for (const sessionId of [existing, created]) app.inbound({
+      type: 'session_info', sessionId, agent: 'agy', updated: 'v1', messages: [], mode: 'default',
+    });
+    app.inbound({ type: 'session_list', sessions: [existing, created].map(id => ({ id, agent: 'agy', updated: 'v1' })) });
+    app.manager.openSession(existing);
+    acknowledge(focus[0]);
+    await flush();
+    assert.equal(app.manager.isSessionViewConfirmed(existing), true);
+
+    app.inbound({ type: 'session_created', sessionId: created });
+    assert.equal(app.sessionState.currentSessionId, created, '可以立即显示已缓存的新会话');
+    assert.equal(app.manager.isSessionViewConfirmed(created), false);
+    assert.equal(focus[1]?.sessionId, created, '完整缓存仍发起确认');
+    app.manager.openSession(existing);
+    app.manager.openSession(created);
+    acknowledge(focus[1]);
+    acknowledge(focus[2]);
+    assert.equal(app.manager.isSessionViewConfirmed(created), false, '旧导航回执不可确认新导航');
+    acknowledge(focus[3]);
+    await flush();
+    assert.equal(app.manager.isSessionViewConfirmed(created), true);
+
+    emitWsEvent('connection_disconnected', null);
+    assert.equal(app.manager.isSessionViewConfirmed(created), false);
+    app.manager.openSession(created);
+    acknowledge(focus[3]);
+    assert.equal(app.manager.isSessionViewConfirmed(created), false, '断线前回执不可确认新请求');
+    acknowledge(focus[4]);
+    await flush();
+    assert.equal(app.manager.isSessionViewConfirmed(created), true);
+
+    app.inbound({ type: 'mode_change_rejected', sessionId: existing });
+    assert.equal(app.manager.isSessionViewConfirmed(created), true);
+    app.inbound({ type: 'mode_change_rejected', sessionId: created });
+    assert.equal(app.manager.isSessionViewConfirmed(created), false);
+    app.manager.openSession(created);
+    acknowledge(focus[5]);
+    await flush();
+    assert.equal(app.manager.isSessionViewConfirmed(created), true, '被拒后重新打开应恢复确认');
+  } finally { await app.dispose(); }
+});
+
+test('仅带 viewBound 的 WS 加载回执能够确认订阅', async () => {
+  const app = await createFrontendTrafficHarness();
+  const sessionId = 'agy-ws';
+  let request: { loadRequestId: string } | undefined;
+  try {
+    app.connectionState.pendingInitialSessionLoad = false;
+    app.connectionState.authToken = null;
+    app.sessionState.sessions = [{ id: sessionId, agent: 'agy', updated: 'v1' }];
+    app.setPeer(frame => { if (frame.type === 'load_session') request = frame; });
+    app.manager.openSession(sessionId, { forceSync: true });
+    assert.ok(request);
+    const snapshot = { type: 'session_info', sessionId, loadRequestId: request.loadRequestId,
+      loadScope: 'in_session', agent: 'agy', updated: 'v1', authoritative: true, messages: [] };
+    app.inbound(snapshot);
+    assert.equal(app.manager.isSessionViewConfirmed(sessionId), false);
+    app.inbound({ ...snapshot, viewBound: true });
+    assert.equal(app.manager.isSessionViewConfirmed(sessionId), true);
+  } finally { await app.dispose(); }
+});
+
+test('切换新会话期间旧会话的完成同步不能取消导航', async () => {
+  const app = await createFrontendTrafficHarness();
+  try {
+    app.sessionState.currentSessionId = 'previous';
+    app.sessionState.sessions = ['previous', 'target'].map(id => ({ id, agent: 'agy' }));
+    app.connectionState.authToken = null;
+    const loads: string[] = [];
+    app.setPeer(frame => { if (frame.type === 'load_session') loads.push(frame.sessionId); });
+    app.manager.openSession('target', { forceSync: true });
+    app.inbound({ type: 'done', sessionId: 'previous' });
+    assert.equal(app.sessionState.activeSessionLoad?.sessionId, 'target');
+    assert.deepEqual(loads, ['target']);
+    app.manager.clearSessionLoading();
+    app.connectionState.pendingInitialSessionLoad = true;
+    app.inbound({ type: 'session_list', sessions: app.sessionState.sessions });
+    assert.equal(app.sessionState.activeSessionLoad?.sessionId, 'target');
+    assert.deepEqual(loads, ['target', 'target'], 'WS 冷加载归属已清除时仍恢复原导航');
+  } finally { await app.dispose(); }
+});
+
+test('权限确认先到时，旧 HTTP 正文不能还原已撤销的权限', async () => {
+  const app = await createFrontendTrafficHarness();
+  const cache = await import('../../src/session/cache');
+  const sessionId = 'agy-mode';
+  try {
+    app.sessionState.currentSessionId = sessionId;
+    app.sessionState.sessions = [{ id: sessionId, agent: 'agy', updated: 'v1' }];
+    let deliver: (response: Response) => void = () => assert.fail('缺少 HTTP 请求');
+    let requestId = '';
+    globalThis.fetch = async input => new Promise(resolve => {
+      requestId = new URL(String(input), 'http://localhost').searchParams.get('loadRequestId') ?? '';
+      deliver = resolve;
+    });
+    app.setPeer(frame => {
+      if (frame.type === 'focus_session') app.inbound({ type: 'session_focused', sessionId,
+        loadRequestId: frame.loadRequestId, updated: 'v1' });
+    });
+    app.manager.openSession(sessionId, { forceSync: true, blocking: false });
+    app.inbound({ type: 'mode_changed', sessionId, mode: 'default', permissionModeRevision: 2 });
+    deliver(Response.json({ ok: true, snapshot: { sessionId, loadRequestId: requestId, mode: 'yolo', permissionModeRevision: 1, agent: 'agy',
+      authoritative: true, updated: 'v1', eventSequence: 0, messages: [] } }));
+    await flush();
+    assert.equal(app.sessionState.currentMode, 'default');
+    assert.equal(cache.buildCachedSessionSnapshot(sessionId)?.mode, 'default');
+    assert.equal(app.sessionState.sessionCache.get(sessionId)?.snapshot.updated, 'v1');
+  } finally { await app.dispose(); }
+});

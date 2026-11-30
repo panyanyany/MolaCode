@@ -184,3 +184,19 @@ test('Antigravity 追加经统一入口保存并发送回执，重试用原消�
   assert.equal(h.viewer.sent.at(-1).type, 'steer_result');
   assert.equal(h.viewer.sent.at(-1).accepted, true);
 });
+
+test('失败重试等待期间切走时继续目标任务，但不迁移发起页订阅', async () => {
+  const { deps, viewer, session } = createHarness({ active: false });
+  session.messages = [{ role: 'system', retryAction: { id: 'retry', type: 'codex_compact_retry' } }];
+  deps.stopRuntime = async () => { deps.wsSessionMap.set(viewer, 'new-session'); };
+  let resumed = false;
+  const controls = createRuntimeControls({ ...deps, handleMessage: (requester, message, options) => {
+    assert.notEqual(requester, viewer);
+    assert.equal(message.sessionId, session.id);
+    assert.equal(options?.subscribeToSession, false);
+    resumed = true;
+  } });
+  await controls.handleRetryFailedSession(viewer, { sessionId: session.id, retryActionId: 'retry' });
+  assert.equal(resumed, true);
+  assert.equal(deps.wsSessionMap.get(viewer), 'new-session');
+});

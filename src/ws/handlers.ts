@@ -14,6 +14,7 @@ import {
   invalidateSessionCache,
   getSessionMeta, getAgentModeStorageKey, getSessionCacheDisposition, getSessionContentAuthority,
 } from '../session/cache';
+import { rememberSessionPermissionMode, retainSessionPermissionModes } from '../session/session-permission-mode';
 import { markStreamingAssistantMessage, resolveTurnStartedAtIso } from '../session/streaming-placeholder';
 import { deepClone } from '../utils';
 import { emitWsEvent, onWsEvent } from './events';
@@ -75,6 +76,7 @@ export interface MessageHandlerDeps {
 
   // Session / chat
   openSession: (id: string, opts?: any) => void;
+  getSessionViewTarget?: () => string | null;
   resetChatView: (agent: string) => void;
   restoreInitialSession: (agent: string) => void;
   renderSessionList: () => void;
@@ -403,7 +405,7 @@ export function setupMessageHandlers(deps: MessageHandlerDeps): void {
   _d = deps;
   if (!previewAuthListenerInstalled) {
     previewAuthListenerInstalled = true;
-    subscribeAuthToken(() => { previewQueue.reset(); sessionSynchronizer.restoreCheckpoint([]); terminalAssistantKeys.clear(); });
+    subscribeAuthToken(() => { retainSessionPermissionModes(); previewQueue.reset(); sessionSynchronizer.restoreCheckpoint([]); terminalAssistantKeys.clear(); });
     onWsEvent('connection_disconnected', () => previewQueue.disconnected());
   }
 }
@@ -516,6 +518,7 @@ function handleSessionListMessage(msg: any): void {
   });
   _d!.sessionState.sessions = nextSessions;
   stateSessionState.sessions = _d!.sessionState.sessions;
+  retainSessionPermissionModes(new Set(nextSessions.map((session: { id: string }) => session.id)));
   previewQueue.retain(new Set(nextSessions.map((session: { id?: unknown }) => String(session.id))));
   reconcileSessionCacheWithSessions();
   _d!.renderSessionList();
@@ -551,8 +554,11 @@ function handleSessionListMessage(msg: any): void {
       selectedAgent: _d!.getSelectedAgent(),
     });
     _d!.connectionState.pendingInitialSessionLoad = false;
-    if (_d!.sessionState.currentSessionId) {
-      _d!.openSession(_d!.sessionState.currentSessionId, {
+    const selected = _d!.getSessionViewTarget?.();
+    const target = selected && getSessionMeta(selected) ? selected
+      : _d!.sessionState.activeSessionLoad?.sessionId ?? _d!.sessionState.currentSessionId;
+    if (target) {
+      _d!.openSession(target, {
         forceSync: true,
         blocking: false,
         context: createSessionLoadContext('reconnect_resync'),
@@ -1461,22 +1467,23 @@ function handleUsageMessage(msg: any): void {
   _d!.renderWorkspaceInsights();
 }
 
-function handleModeChangedMessage(msg: { mode?: string; sessionId?: string }): void {
-  const { mode, sessionId } = msg;
+function handleModeChangedMessage(msg: { mode?: string; sessionId?: string; permissionModeRevision?: number }): void {
+  const { mode, sessionId, permissionModeRevision } = msg;
   if (!_d || !mode || !MODE_LABELS[mode]) return;
-  if (typeof sessionId === 'string' && sessionId !== _d.sessionState.currentSessionId) {
-    updateCachedSession(sessionId, (snapshot) => { snapshot.mode = mode; });
-    return;
-  }
+  if (sessionId && permissionModeRevision !== undefined
+    && !rememberSessionPermissionMode(sessionId, mode, permissionModeRevision)) return;
+  const updateMode = (snapshot: { mode?: string; permissionModeRevision?: number }) => {
+    snapshot.mode = mode;
+    if (permissionModeRevision !== undefined) snapshot.permissionModeRevision = permissionModeRevision;
+  };
+  const currentId = _d.sessionState.currentSessionId;
+  const cacheId = sessionId || currentId;
+  if (cacheId) updateCachedSession(cacheId, updateMode);
+  if (sessionId && sessionId !== currentId) return;
   _d.sessionState.currentMode = mode;
   _d.modeSelect.value = mode;
-  if (_d.sessionState.currentAgent !== 'agy') {
-    localStorage.setItem(getAgentModeStorageKey(_d.sessionState.currentAgent), mode);
-  }
+  if (_d.sessionState.currentAgent !== 'agy') localStorage.setItem(getAgentModeStorageKey(_d.sessionState.currentAgent), mode);
   _d.updateAgentScopedUI();
-  if (_d.sessionState.currentSessionId) {
-    updateCachedSession(_d.sessionState.currentSessionId, (snapshot) => { snapshot.mode = mode; });
-  }
   _d.renderWorkspaceInsights();
 }
 
@@ -1876,7 +1883,8 @@ function handleGitResultMessage(msg: any): void {
 
 function handleSessionTruncatedForEditMessage(msg: any): void {
   if (!_d) return;
-  if (msg?.sessionId && _d.sessionState.currentSessionId && msg.sessionId !== _d.sessionState.currentSessionId) return;
+  const target = _d.sessionState.activeSessionLoad?.sessionId ?? _d.sessionState.currentSessionId;
+  if (msg?.sessionId && msg.sessionId !== target) return;
   _d.msgInput.value = typeof msg?.text === 'string' ? msg.text : '';
   _d.composeState.pendingAttachments = [];
   _d.renderPendingAttachments();
@@ -1989,6 +1997,10 @@ const SERVER_MESSAGE_HANDLERS: Record<string, (msg: any) => void | SnapshotAppli
     });
   },
   mode_changed: handleModeChangedMessage,
+  mode_change_rejected: (msg) => {
+    emitWsEvent('mode_change_rejected', msg);
+    if (msg.sessionId === _d?.sessionState.currentSessionId && msg.message) showToast(msg.message, msg.sessionId);
+  },
   model_changed: handleModelChangedMessage,
   reasoning_effort_changed: (msg) => { emitWsEvent('reasoning_effort_changed', msg); },
   codex_provider_changed: (msg) => { emitWsEvent('codex_provider_changed', msg); },

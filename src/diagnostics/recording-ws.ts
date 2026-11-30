@@ -10,7 +10,7 @@ const incoming = new Set(['pong', 'session_list', 'session_info', 'session_focus
   'session_event_correction', 'session_truncated_for_edit', 'session_history_chunk', 'session_renamed', 'text_delta',
   'assistant_completed', 'assistant_failed',
   'codex_turn_boundary', 'tool_start', 'tool_end', 'runtime_activity', 'cost', 'usage', 'done', 'system_message',
-  'mode_changed', 'model_changed', 'reasoning_effort_changed', 'codex_provider_changed', 'claude_provider_changed',
+  'mode_changed', 'mode_change_rejected', 'model_changed', 'reasoning_effort_changed', 'codex_provider_changed', 'claude_provider_changed',
   'resume_generating', 'steer_result', 'background_done', 'user_input_state', 'user_input_result']);
 
 /** 保留稳定会话身份；有序事件的身份位于 event 内，不能只看顶层。 */

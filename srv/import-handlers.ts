@@ -3,6 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { bindSessionView } from './session-view';
 
 export function setupImportHandlers(deps) {
   const {
@@ -212,7 +213,7 @@ export function setupImportHandlers(deps) {
   }
 
   function sendImportedSession(ws, session) {
-    wsSessionMap.set(ws, session.id);
+    bindSessionView(wsSessionMap, deps.activeProcesses, ws, session.id);
     wsSend(ws, {
       type: 'session_info',
       sessionId: session.id,

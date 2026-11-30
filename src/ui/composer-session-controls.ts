@@ -26,6 +26,7 @@ type SessionControlSession = {
   currentSessionId?: string | null;
   currentAgent?: string | null;
   currentMode?: string | null;
+  modeBlockedReason?: string;
   currentModel?: string | null;
   reasoningEffort?: string | null;
   agyOptionsResponse?: AgySessionOptionsMessage;
@@ -158,7 +159,8 @@ export function getComposerSessionControlState(
 
   return {
     mode: {
-      enabled: true,
+      enabled: !session?.modeBlockedReason,
+      reason: session?.modeBlockedReason || '',
       displayValue: modeDisplayValue,
       ariaLabel: modeAriaLabel,
       options: MODE_CONTROL_OPTIONS,
@@ -308,8 +310,8 @@ export function createComposerSessionControls(deps: ComposerControlDeps): Compos
       '权限模式',
       state.mode.options,
       state.mode.currentValue,
-      true,
-      '',
+      state.mode.enabled,
+      state.mode.reason,
       'data-mode-value',
       (mode) => deps.onModeChange(String(mode)),
     );

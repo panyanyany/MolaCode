@@ -52,6 +52,8 @@ import { waitForWsEvent, onWsEvent } from '../ws/events';
 import { handleServerMessage, rememberTerminalMessages, sessionSyncRecovery } from '../ws/handlers';
 import { recordCompletionScrollStage } from '../ui/chat/completion-scroll-debug';
 import { restoreScrollBookmark } from '../ui/chat/scrollbar';
+import { resolveSessionPermissionMode } from './session-permission-mode';
+import { createSessionViewState } from './session-view-state';
 import { runCachedSessionFocus } from './session-cached-focus';
 import { recordTraffic } from '../diagnostics/session-recorder';
 
@@ -112,6 +114,32 @@ function waitForCachedFocusAck(input: { sessionId: string; loadRequestId: string
 }
 
 
+const sessionView = createSessionViewState<WebSocket>(() => {
+  if (sessionState.currentAgent === 'agy') _updateAgentScopedUI?.();
+});
+
+/** 页面正文可先显示，权限操作须有当前连接的订阅回执。 */
+export function isSessionViewConfirmed(sessionId: string | null | undefined): boolean {
+  const socket = connectionState.ws;
+  return !!socket && socket.readyState === WebSocket.OPEN && sessionView.isConfirmed(sessionId, socket);
+}
+
+/** 断线可能清空加载提示，仍用用户选中的目标恢复实时订阅。 */
+export function getSessionViewTarget() {
+  return sessionView.target;
+}
+
+function trackSessionViewRequest(message: Record<string, unknown>): void {
+  const socket = connectionState.ws;
+  if (socket?.readyState === WebSocket.OPEN) sessionView.record(message, socket);
+}
+
+function sendSessionViewRequest(message: Record<string, unknown>): void {
+  if (message.sessionId !== sessionView.target) return;
+  trackSessionViewRequest(message);
+  send(message);
+}
+
 // 分批消息树尚未完成时，stale 快照也必须允许补齐渲染；按当前会话判定，避免别的会话遗留标记干扰。
 function hasIncompleteMessageRender(): boolean {
   return !isMessageRenderComplete(sessionState.currentSessionId || null);
@@ -150,8 +178,15 @@ export function setupSessionManager(handlers: {
 }): void {
   if (!timingAuthListenerInstalled) {
     timingAuthListenerInstalled = true;
-    subscribeAuthToken(() => { clearSessionLoading(undefined, undefined, 'credentials_changed'); sessionLoadTiming.reset(); });
-    onWsEvent('connection_disconnected', () => updateSessionLoadPhase('recovering_connection', 'connection_disconnected'));
+    subscribeAuthToken(() => { sessionView.invalidate(); clearSessionLoading(undefined, undefined, 'credentials_changed'); sessionLoadTiming.reset(); });
+    const confirm = (raw: unknown) => sessionView.confirm(raw, connectionState.ws);
+    onWsEvent('session_focused', confirm);
+    onWsEvent('session_info', confirm);
+    onWsEvent('mode_change_rejected', raw => sessionView.reject((raw as { sessionId?: string })?.sessionId));
+    onWsEvent('connection_disconnected', () => {
+      sessionView.invalidate();
+      updateSessionLoadPhase('recovering_connection', 'connection_disconnected');
+    });
     onWsEvent('connection_recovery_failed', () => {
       const active = sessionState.activeSessionLoad;
       if (!active || getActiveHttpSessionDownload(active.sessionId, connectionState.authToken)) return;
@@ -326,6 +361,14 @@ export function restoreInitialSession(agent?: string): void {
 // ============================================================
 
 export function resetChatView(agent?: string): void {
+  const leaving = new Set([sessionState.currentSessionId, sessionView.target]);
+  sessionView.select(null);
+  if (connectionState.ws?.readyState === WebSocket.OPEN) {
+    // 切换未确认时服务端可能仍绑定原会话，也可能已切到目标；两者均按身份退出。
+    for (const sessionId of leaving) {
+      if (sessionId) send({ type: 'detach_view', sessionId });
+    }
+  }
   const selectedAgent = _getSelectedAgent?.() || 'claude';
   const baseAgent = String(agent || selectedAgent);
   logSessionFlow('reset-chat-view', {
@@ -470,10 +513,11 @@ export function applySessionSnapshot(snapshot: any, options: any = {}): void {
   sessionState.currentCwd = nextGitCwd;
   if (gitCwdChanged) resetGitState(nextGitCwd ? { cwd: nextGitCwd } : {});
   _updateCwdBadge?.();
-  if (snapshot.mode) {
-    sessionState.currentMode = snapshot.mode;
-    if (modeSelect) modeSelect.value = snapshot.mode;
-    localStorage.setItem(getAgentModeStorageKey(sessionState.currentAgent), snapshot.mode);
+  if (snapshot.mode || sessionState.currentAgent === 'agy') {
+    const { mode } = resolveSessionPermissionMode(snapshot);
+    sessionState.currentMode = mode;
+    if (modeSelect) modeSelect.value = mode;
+    if (sessionState.currentAgent !== 'agy') localStorage.setItem(getAgentModeStorageKey(sessionState.currentAgent), mode);
   }
   // 所有快照（HTTP、有序事件和缓存）在这里应用设置，不能依赖仅 legacy 通知触发的旁路。
   sessionState.currentModel = snapshot.model || '';
@@ -757,14 +801,18 @@ function beginSessionSwitch(sessionId: string, options: any = {}): void {
   });
   sessionSyncRecovery.start(sessionId);
   const requestToken = connectionState.authToken;
+  const requestViewGeneration = sessionView.generation;
+  const ownsView = () => requestViewGeneration === sessionView.generation && requestToken === connectionState.authToken;
   const cachedAtRequest = sessionState.sessionCache.get(sessionId)?.snapshot;
   /** 同一身份的各个降级入口共享发送终态，避免丢包后继续等待。 */
   const fallback = (message: Record<string, unknown>): void => {
+    if (!ownsView()) return;
     if (!sessionSyncRecovery.needsSnapshot(sessionId)) {
-      send(message);
+      sendSessionViewRequest(message);
       return;
     }
     if (sessionState.activeSessionLoad?.loadRequestId !== loadRequestId) return;
+    if (message.type === 'load_session') trackSessionViewRequest(message);
     if (sendSessionLoad(message) === 'exhausted') {
       finishConnectionRecoveryFailure(sessionId, loadRequestId);
     }
@@ -774,7 +822,10 @@ function beginSessionSwitch(sessionId: string, options: any = {}): void {
     loadRequestId,
     reason,
     authToken: connectionState.authToken,
-    sendFocus: send,
+    // HTTP 可能先结束正文绘制；旧导航的 focus 重试仍不得把服务端切回旧会话。
+    sendFocus: (message) => {
+      if (ownsView()) sendSessionViewRequest(message);
+    },
     waitForFocusAck: (input) => waitForWsEvent('session_focused', {
       timeoutMs: input.timeoutMs,
       predicate: (payload: any) => payload?.sessionId === input.sessionId
@@ -841,7 +892,7 @@ function beginSessionSwitch(sessionId: string, options: any = {}): void {
   const isCurrent = () => connectionState.authToken === requestToken && sessionState.currentSessionId === sessionId
     && sessionState.activeSessionLoad?.loadRequestId === loadRequestId;
   void runCachedSessionFocus({ sessionId, loadRequestId, updated: cached.updated, eventSequence: cached.eventSequence,
-    isCurrent, send, wait: waitForCachedFocusAck,
+    isCurrent, send: sendSessionViewRequest, wait: waitForCachedFocusAck,
     onCancelled: () => { clearSessionLoading(sessionId, loadRequestId, 'cancelled'); sessionLoadTiming.cancel(sessionId, loadRequestId); },
     log: (event, payload) => logSessionLoadDebug(event, { ...sessionLoadTiming.describe(sessionId, loadRequestId), ...payload }),
     canReuse: () => !sessionSyncRecovery.needsSnapshot(sessionId) && getSessionContentAuthority(sessionId) === 'authoritative'
@@ -907,15 +958,10 @@ function showCachedSession(
         ...getSessionScrollContentKey(messagesDiv),
       });
     }
-    logSessionFlow('show-cached:detach-previous-view', {
-      previousSessionId: sessionState.currentSessionId,
-      nextSessionId: sessionId,
-    });
-    send({ type: 'detach_view' });
   }
   clearSessionLoading();
   touchSessionCache(sessionId);
-  // detach 和清理旧加载完成后立即发起下载；缓存同步绘制期间 JS 响应回调尚不会执行。
+  // 旧加载清理后立即发起同步；服务端在聚焦新会话时一起解除旧订阅。
   startBackgroundLoad?.();
   const cachedView = buildCachedSessionSnapshot(sessionId);
   if (!cachedView) throw new Error(`Session cache disappeared during open: ${sessionId}`);
@@ -962,6 +1008,13 @@ let sessionOpenIntent = 0;
 /** 内存无权威正文时先查本地；导航、登出或删除发生后，旧读取不能再切换视图。 */
 export function openSession(sessionId: string, options: any = {}): void {
   if (!sessionId) return;
+  // 旧会话仍可见时，完成/校正/恢复事件可能按画面身份发起同步。
+  const selectedTarget = sessionView.target;
+  const automaticSync = options.forceSync && options.context?.reason && !isUserInitiatedSessionNavigation(options);
+  const stillOwnsView = selectedTarget && (selectedTarget === sessionState.activeSessionLoad?.sessionId
+    || selectedTarget === sessionState.currentSessionId);
+  if (automaticSync && stillOwnsView && selectedTarget !== sessionId) return;
+  sessionView.select(sessionId);
   const abandonedSessionId = sessionState.activeSessionLoad?.sessionId || sessionState.currentSessionId;
   if (abandonedSessionId && abandonedSessionId !== sessionId) sessionLoadTiming.cancel(abandonedSessionId);
   // 仅用户导航作为回放动作；自动完成同步与重连由既有事件链触发。
@@ -969,7 +1022,7 @@ export function openSession(sessionId: string, options: any = {}): void {
   const intent = ++sessionOpenIntent;
   const previousLoad = sessionState.activeSessionLoad;
   // 切向另一会话时同时取消旧校验；迟到 304 的直接应用回调不能把用户带回旧视图。
-  if (previousLoad && previousLoad.sessionId !== sessionId) cancelHttpSessionSnapshot(previousLoad.sessionId);
+  if (abandonedSessionId && abandonedSessionId !== sessionId) cancelHttpSessionSnapshot(abandonedSessionId);
   if (previousLoad?.loadRequestId?.startsWith('local-')) clearSessionLoading(previousLoad.sessionId, previousLoad.loadRequestId);
   const alreadyCurrent = !options.force && sessionId === sessionState.currentSessionId && !sessionState.activeSessionLoad;
   if (options.forceSync || alreadyCurrent || !canRestoreSessionCache() || getSessionContentAuthority(sessionId) === 'authoritative') {
@@ -1027,7 +1080,8 @@ function openSessionFromMemory(sessionId: string, options: any = {}): void {
     });
     return;
   }
-  if (!options.force && sessionId === sessionState.currentSessionId && !sessionState.activeSessionLoad) {
+  if (!options.force && sessionId === sessionState.currentSessionId && !sessionState.activeSessionLoad
+    && (isSessionViewConfirmed(sessionId) || connectionState.ws?.readyState !== WebSocket.OPEN)) {
     consumeSidebarCloseIntent(options);
     return;
   }
@@ -1092,9 +1146,9 @@ function openSessionFromMemory(sessionId: string, options: any = {}): void {
   if (disposition === 'strong') {
     // 强缓存恢复保持原语义；只有弱缓存“先预览、后权威同步”才补刷新上下文。
     showCachedSession(sessionId, options);
-    // 旧历史仍可分页；只复用已知版本的最新窗口，同时确认 viewer 和服务器版本。
+    // 缓存完整度只决定正文复用；完整缓存也要确认当前连接的 viewer 与版本。
     const cached = sessionState.sessionCache.get(sessionId)?.snapshot;
-    if (cached?.authoritative && !cached.complete) {
+    if (cached && !isSessionViewConfirmed(sessionId)) {
       const intent = sessionOpenIntent, token = connectionState.authToken;
       const epoch = getSessionCacheEpoch();
       const loadRequestId = sessionLoadTiming.begin(sessionId, 'active_session_refresh', { scope: token, transport: 'ws' });
@@ -1104,7 +1158,7 @@ function openSessionFromMemory(sessionId: string, options: any = {}): void {
         && sessionState.sessionCache.has(sessionId) && sessionState.activeSessionLoad?.loadRequestId === loadRequestId;
       void runCachedSessionFocus({ sessionId, loadRequestId, updated: cached.updated, eventSequence: cached.eventSequence,
         onCancelled: () => { clearSessionLoading(sessionId, loadRequestId, 'cancelled'); sessionLoadTiming.cancel(sessionId, loadRequestId); },
-        isCurrent, send, wait: waitForCachedFocusAck,
+        isCurrent, send: sendSessionViewRequest, wait: waitForCachedFocusAck,
         log: logSessionLoadDebug,
         canReuse: () => !sessionSyncRecovery.needsSnapshot(sessionId) && getSessionCacheDisposition(sessionId) === 'strong',
         onRefresh: () => {
@@ -1164,7 +1218,7 @@ function openSessionFromMemory(sessionId: string, options: any = {}): void {
   }
   beginSessionSwitch(sessionId, {
     blocking: effectiveBlocking,
-    force: options.force === true,
+    force: options.force === true || sessionId === sessionState.currentSessionId,
     label: options.label,
     context: {
       ...(options.context || {}),

@@ -19,6 +19,7 @@ import { setupGeneratedImageHttpRoutes } from './srv/http-generated-image-routes
 import { setupModelConfig } from './srv/model-config';
 import { setupNotify } from './srv/notify';
 import { setupProjects } from './srv/projects';
+import { detachSessionView } from './srv/session-view';
 import { setupSessions } from './srv/sessions';
 import { setupGitHandlers } from './srv/git-handlers';
 import { setupImportHandlers } from './srv/import-handlers';
@@ -531,6 +532,7 @@ const sessionModelApi = setupSessionModel({
 const { handleSetSessionModel } = sessionModelApi;
 
 const importApi = setupImportHandlers({
+  activeProcesses,
   // 回调在请求到达时执行，此时 processRunnerApi 已装配完成。
   isSessionClearing: (id: string) => processRunnerApi.isSessionClearing(id),
   claudeProjectsDir: path.join(process.env.HOME || process.env.USERPROFILE || '', '.claude', 'projects'),
@@ -597,7 +599,7 @@ const processRunnerApi = setupProcessRunner({
   sessionEventStore,
 });
 
-const { addViewer, handleAbort, handleMessage, handleRetryFailedSession, handleSteer, recoverProcesses, removeViewer, startProcessMonitor } = processRunnerApi;
+const { addViewer, handleAbort, handleMessage, handleRetryFailedSession, handleSteer, recoverProcesses, startProcessMonitor } = processRunnerApi;
 
 const httpApi = setupHttpHandlers({
   port: PORT,
@@ -995,10 +997,7 @@ wss.on('connection', (ws: HeartbeatSocket, req) => {
   ws.on('close', () => {
     // 关闭连接时同步释放尚未执行的侧边栏预加载。
     dispatchWsMessage.dispose(ws);
-    wsSessionMap.delete(ws);
-    for (const entry of activeProcesses.values()) {
-      removeViewer(entry, ws);
-    }
+    detachSessionView(wsSessionMap, activeProcesses, ws);
     plog('INFO', 'ws_disconnect', { wsId, heartbeatTimedOut: ws.heartbeatTimedOut === true });
   });
 });

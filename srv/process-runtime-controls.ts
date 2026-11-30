@@ -7,6 +7,7 @@ import { buildManualRetryPrompt } from './codex-carryover';
 import { classifyCodexTurnError } from './codex-turn-error';
 import { createMessageId } from './message-identity';
 import { requestProcessStop } from './process-stop';
+import type { MessageSubmissionResult } from './message-submission';
 import type { PlogFn, RuntimeEntryLike, SessionLike, ViewerLike, WsSendFn } from './process-runner-types';
 
 type RuntimeControlsDeps = {
@@ -24,10 +25,10 @@ type RuntimeControlsDeps = {
   addViewer: (entry: RuntimeEntryLike, viewer: ViewerLike) => void;
   logCodexSteeringDebug: (entry: RuntimeEntryLike, event: string, payload?: Record<string, any>) => void;
   logCodexSteeringDebugForSocket: (viewer: ViewerLike, sessionId: string | null, event: string, payload?: Record<string, any>) => void;
-  sendSessionList: (viewer: ViewerLike, options?: Record<string, any>) => void;
+  sendSessionList: (viewer: ViewerLike, options?: Record<string, any>) => MessageSubmissionResult | void;
   broadcastSessionSnapshot: (session: SessionLike, entry: RuntimeEntryLike | null, overrides?: Record<string, any>) => boolean | void;
-  broadcastSessionListForSession: (sessionId: string, entry?: RuntimeEntryLike | null, options?: Record<string, any>) => void;
-  handleMessage: (viewer: ViewerLike, message: Record<string, any>, options?: Record<string, any>) => void;
+  broadcastSessionListForSession: (sessionId: string, entry?: RuntimeEntryLike | null, options?: Record<string, any>) => MessageSubmissionResult | void;
+  handleMessage: (viewer: ViewerLike, message: Record<string, any>, options?: Record<string, any>) => MessageSubmissionResult | void;
 };
 
 export function createRuntimeControls(deps: RuntimeControlsDeps) {
@@ -155,17 +156,21 @@ export function createRuntimeControls(deps: RuntimeControlsDeps) {
         current.messages.push({ role: 'system', content: '已清空 Codex 原生线程，正在携带去工具化历史消息重试 1 次。', timestamp: target.usedAt });
       },
       publish(current) {
-        wsSessionMap.set(ws, sessionId);
         const synchronized = broadcastSessionSnapshot(current, null, { authoritative: true, replaceMessages: true });
         sendSessionList(ws, { forceRefresh: true });
         wsSend(ws, { type: 'system_message', message: current.messages[current.messages.length - 1]?.content, sessionId });
         return synchronized;
       },
       resume(current) {
-        handleMessage(ws, { type: 'message', sessionId,
+        // 等待退出时页面可能已离开，内部重试仍可运行，输出交给目标会话的 viewer。
+        const viewer = wsSessionMap.get(ws) === sessionId ? ws : { sessionEventAcks: new Map() };
+        const result = handleMessage(viewer, { type: 'message', sessionId,
           text: buildManualRetryPrompt(current),
           mode: current.permissionMode || 'yolo',
-        }, { hideInHistory: true });
+        }, { hideInHistory: true, requireExistingSession: true, subscribeToSession: viewer === ws });
+        if (viewer !== ws && result && result.accepted === false) {
+          wsSend(ws, { type: 'error', sessionId, message: result.reason });
+        }
       },
     }).then(result => {
       if (!result.synchronized) wsSend(ws, { type: 'error', sessionId, message: '重试已提交，但实时同步失败，请重新载入会话。' });

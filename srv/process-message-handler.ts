@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import { normalizeServerAgent } from './agent-registry';
 import type { MessageSubmissionResult } from './message-submission';
 import type { CodexTurnRequest } from './codex-turn-input';
+import { bindSessionView, detachSessionView } from './session-view';
 import { createMessageId } from './message-identity';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -122,6 +123,7 @@ export function createProcessMessageHandler(deps: MessageHandlerDeps) {
     msg: Record<string, any>,
     options: {
       requireExistingSession?: boolean;
+      subscribeToSession?: boolean;
       hideInHistory?: boolean;
       forceThreadCarryover?: boolean;
       threadResetReason?: string | null;
@@ -294,7 +296,7 @@ export function createProcessMessageHandler(deps: MessageHandlerDeps) {
     session.updated = now;
     saveSession(session);
     persisted = !hideInHistory;
-    wsSessionMap.set(ws, session.id);
+    if (options.subscribeToSession !== false) bindSessionView(wsSessionMap, activeProcesses, ws, session.id);
     logReplyHistoryServer('session_saved', {
       sessionId: session.id.slice(0, 8),
       agent: getSessionAgent(session),
@@ -563,7 +565,7 @@ export function createProcessMessageHandler(deps: MessageHandlerDeps) {
   function submitMessage(msg: { sessionId: string; text: string; clientMessageId: string }): MessageSubmissionResult {
     const viewer: ViewerLike = { sessionEventAcks: new Map() };
     try { return handleMessage(viewer, msg, { requireExistingSession: true }); }
-    finally { wsSessionMap.delete(viewer); }
+    finally { detachSessionView(wsSessionMap, activeProcesses, viewer, msg.sessionId); }
   }
 
   return {

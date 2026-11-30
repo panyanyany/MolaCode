@@ -29,6 +29,7 @@ export function buildSessionSettingsMeta(session: SessionLike, agent: string) {
     claudeProviderOverride: normalizeSessionProvider(session?.claudeProviderOverride),
     // 错误示范：省略档位字段会被前端按 null 应用，OpenCode Max 也必须按对应 Agent 归一。
     reasoningEffort: normalizeReasoningEffort(session?.reasoningEffort, agent),
+    ...(agent === 'agy' ? { permissionModeRevision: session.permissionModeRevision ?? 0 } : {}),
   };
 }
 

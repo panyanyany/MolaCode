@@ -4,7 +4,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { getVersionedCssAssetVersion, renderVersionedCssImports } from './css-assets';
-import { attachmentMetaPath, loadAttachmentMeta, resolveAttachmentStoragePath } from './attachment-store';
+import { attachmentMetaPath, attachmentThumbPath, loadAttachmentMeta, resolveAttachmentStoragePath } from './attachment-store';
+import { buildImageCacheControl, computeImageEtag, getOrCreateDiskThumbnail } from './image-thumbnails';
 
 export function setupHttpHandlers(deps) {
   const {
@@ -115,7 +116,11 @@ export function setupHttpHandlers(deps) {
     const metaPath = attachmentMetaPath(attachmentsDir, id);
     // 存储路径经统一入口归一：存量相对路径与新写入的绝对路径都能正确删除。
     const meta = loadAttachmentMeta(attachmentsDir, id);
-    const targets = [metaPath, resolveAttachmentStoragePath(rootDir, meta)].filter(Boolean);
+    const targets = [
+      metaPath,
+      attachmentThumbPath(attachmentsDir, id),
+      resolveAttachmentStoragePath(rootDir, meta),
+    ].filter(Boolean);
     for (const target of targets) {
       try { if (fs.existsSync(target)) fs.unlinkSync(target); } catch {}
     }
@@ -235,6 +240,93 @@ export function setupHttpHandlers(deps) {
       req.on('error', () => {
         if (!res.headersSent) writeJson(res, 500, { ok: false, message: '上传过程中断' });
       });
+      return;
+    }
+
+    if (req.method === 'GET' && url.pathname.startsWith('/api/attachments/')) {
+      const sendError = (status, message) => {
+        writeHeadWithSecurity(res, status, {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Cache-Control': 'no-store',
+        });
+        res.end(JSON.stringify({ ok: false, message }));
+      };
+      const token = extractBearerToken(req);
+      if (!token || !hasActiveToken(token)) {
+        return sendError(401, 'Not authenticated');
+      }
+      const match = url.pathname.match(/^\/api\/attachments\/([a-zA-Z0-9-]{1,128})$/);
+      if (!match) {
+        return sendError(400, '附件 ID 无效');
+      }
+      const rawVariant = url.searchParams.get('variant');
+      if (rawVariant !== null && rawVariant !== 'full' && rawVariant !== 'thumb') {
+        return sendError(400, '不支持的图片规格');
+      }
+      const id = match[1];
+      const meta = loadAttachmentMeta(attachmentsDir, id);
+      if (!meta) {
+        return sendError(404, '图片附件不存在');
+      }
+      const expiresAtMs = meta?.expiresAt ? new Date(meta.expiresAt).getTime() : 0;
+      if (expiresAtMs && Date.now() > expiresAtMs) {
+        removeAttachmentById(id);
+        return sendError(410, '图片已超过 7 天保留期');
+      }
+      const storagePath = resolveAttachmentStoragePath(rootDir, meta);
+      if (!storagePath || !fs.existsSync(storagePath)) {
+        return sendError(404, '图片附件文件不存在');
+      }
+      void (async () => {
+        try {
+          const payload = rawVariant === 'thumb'
+            ? await getOrCreateDiskThumbnail(
+              attachmentThumbPath(attachmentsDir, id),
+              () => fs.promises.readFile(storagePath),
+              {
+                onError: (stage, error) => {
+                  const err = error as Error;
+                  deps.plog?.('WARN', 'attachment_thumb_cache_error', { id, stage, message: err?.message || String(error), stack: err?.stack });
+                },
+              },
+            )
+            : await (async () => {
+              const original = await fs.promises.readFile(storagePath);
+              const mime = detectMimeFromMagic(original) || meta.mime || 'application/octet-stream';
+              return { data: original, mime };
+            })();
+          if (res.destroyed || res.writableEnded) return;
+          const etag = computeImageEtag(payload.data);
+          const cacheHeaders = {
+            ETag: etag,
+            'Cache-Control': buildImageCacheControl(expiresAtMs || undefined),
+            Vary: 'Authorization',
+            'X-Content-Type-Options': 'nosniff',
+            ...(expiresAtMs ? { 'X-Image-Expires-At': String(Math.trunc(expiresAtMs)) } : {}),
+          };
+          if (req.headers['if-none-match'] === etag) {
+            writeHeadWithSecurity(res, 304, cacheHeaders);
+            res.end();
+            return;
+          }
+          writeHeadWithSecurity(res, 200, {
+            'Content-Type': payload.mime,
+            'Content-Length': payload.data.length,
+            ...cacheHeaders,
+          });
+          res.end(payload.data);
+        } catch (error) {
+          const err = error as Error;
+          if (deps.plog) {
+            deps.plog('ERROR', 'attachment_read_failed', { id, variant: rawVariant || 'full', message: err?.message || String(error), stack: err?.stack, cause: err?.cause });
+          } else {
+            console.error('[attachment_read_failed]', { id, variant: rawVariant || 'full' }, error);
+          }
+          if (!res.destroyed && !res.writableEnded) {
+            sendError(500, '读取图片附件失败');
+          }
+        }
+      })();
       return;
     }
 

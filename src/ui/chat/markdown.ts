@@ -1,4 +1,5 @@
 import { openMermaidFullscreen } from './mermaid-fullscreen';
+import { openImageLightbox } from './image-lightbox';
 import { setupMermaidRendering } from './mermaid';
 import { isClosedMermaidFence } from './mermaid-runtime';
 import { extractFileLocation } from '../files/paths';
@@ -74,7 +75,7 @@ function createMarkdownRenderer() {
     const safeHref = normalizeSafeHref(href, { externalOnly: false, allowRelative: false, allowDataImage: true });
     if (!safeHref) return '';
     const safeTitle = title ? ` title="${escapeHtml(title)}"` : '';
-    return `<img src="${escapeHtml(safeHref)}" alt="${escapeHtml(text || '')}"${safeTitle}>`;
+    return `<img class="md-inline-image" loading="lazy" decoding="async" src="${escapeHtml(safeHref)}" alt="${escapeHtml(text || '')}"${safeTitle}>`;
   };
   renderer.code = function (code: string, language: string) {
     const pendingMermaid = language === 'mermaid-pending';
@@ -197,6 +198,22 @@ export function setupMarkdownRendering(): void {
   marked.setOptions({ renderer: createMarkdownRenderer(), breaks: true, gfm: true });
   installMarkdownGlobals();
   setupMermaidRendering();
+  if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+    // Markdown 外链图片点击直接打开页内灯箱，若图片外层本身是链接则保持原跳转行为。
+    document.addEventListener('click', (event) => {
+      const target = event.target as HTMLElement | null;
+      if (!target || !target.matches?.('img.md-inline-image')) return;
+      if (target.closest('a')) return;
+      const img = target as HTMLImageElement;
+      if (!img.src) return;
+      openImageLightbox({
+        title: img.alt || '查看图片',
+        alt: img.alt || '图片预览',
+        fullUrl: img.src,
+        triggerEl: img,
+      });
+    });
+  }
 }
 
 export function clearPreviewCode(): void {

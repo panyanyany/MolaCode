@@ -1,11 +1,13 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { createHttpApiResponder, readBearerToken, type WriteHeadWithSecurity } from './http-api-utils';
 import { FileError } from './file-paths';
+import type { ImageVariant, ReadGeneratedImageResult } from './generated-images';
+import { buildImageCacheControl, computeImageEtag } from './image-thumbnails';
 
 /** 图片与会话使用同一认证边界；禁止把服务器文件路径或 token 放进公开链接。 */
 export function setupGeneratedImageHttpRoutes(deps: {
   hasActiveToken(token: string): boolean;
-  read(sessionId: string, toolId: string): Promise<{ data: Buffer; mime: string }>;
+  read(sessionId: string, toolId: string, options?: { variant?: ImageVariant }): Promise<ReadGeneratedImageResult>;
   writeHeadWithSecurity: WriteHeadWithSecurity;
   plog(level: string, event: string, data: Record<string, unknown>): void;
 }) {
@@ -16,10 +18,31 @@ export function setupGeneratedImageHttpRoutes(deps: {
     if (req.method !== 'GET') throw new FileError(405, '请求方法不支持');
     const match = url.pathname.match(/^\/api\/generated-images\/([\w-]{1,128})\/([\w-]{1,128})$/);
     if (!match) throw new FileError(400, '图片身份无效');
-    const image = await deps.read(match[1], match[2]);
+    const rawVariant = url.searchParams.get('variant');
+    if (rawVariant !== null && rawVariant !== 'full' && rawVariant !== 'thumb') {
+      throw new FileError(400, '不支持的图片规格');
+    }
+    const variant: ImageVariant = rawVariant === 'thumb' ? 'thumb' : 'full';
+    const image = await deps.read(match[1], match[2], { variant });
     if (res.destroyed) return;
-    deps.writeHeadWithSecurity(res, 200, { 'Content-Type': image.mime, 'Content-Length': image.data.length,
-      'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
+    const etag = computeImageEtag(image.data);
+    const cacheHeaders: Record<string, string> = {
+      ETag: etag,
+      'Cache-Control': buildImageCacheControl(image.expiresAtMs),
+      Vary: 'Authorization',
+      'X-Content-Type-Options': 'nosniff',
+      ...(image.expiresAtMs ? { 'X-Image-Expires-At': String(Math.trunc(image.expiresAtMs)) } : {}),
+    };
+    if (req.headers['if-none-match'] === etag) {
+      deps.writeHeadWithSecurity(res, 304, cacheHeaders);
+      res.end();
+      return;
+    }
+    deps.writeHeadWithSecurity(res, 200, {
+      'Content-Type': image.mime,
+      'Content-Length': image.data.length,
+      ...cacheHeaders,
+    });
     res.end(image.data);
   }
   return {

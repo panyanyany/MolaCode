@@ -232,9 +232,250 @@
 /* 生图产物保持完整比例，不沿用工具日志的 250px 滚动窗。 */
 .tool-call[data-tool-kind="imageGeneration"], .tool-call[data-tool-kind="image_generation"] { opacity: 1; }
 .tool-call-content.generated-image { max-height: none; white-space: normal; }
-.generated-image img { display: block; width: auto; max-width: 100%; height: auto; margin: 0 auto 8px; }
+.generated-image img { display: block; width: auto; max-width: 100%; height: auto; margin: 0 auto 8px; border-radius: 6px; }
 .generated-image > a { display: block; }
-/* PC 端仅限制气泡预览，保留原图链接及手机端的容器宽度适配。 */
+.chat-image-trigger {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: zoom-in;
+  text-align: center;
+}
+.chat-image-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 2px;
+}
+.chat-image-action-btn,
+.chat-image-retry-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  border: 1px solid var(--line-strong, var(--line));
+  border-radius: 6px;
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  font-size: 12px;
+  cursor: pointer;
+}
+.chat-image-action-btn:hover,
+.chat-image-retry-btn:hover {
+  background: var(--surface-strong);
+}
+.chat-image-placeholder {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: min(100%, 360px);
+  aspect-ratio: 4 / 3;
+  min-height: 160px;
+  margin: 0 auto 6px;
+  border-radius: 8px;
+  background: var(--surface-strong);
+  color: var(--text-muted);
+  font-size: 12px;
+}
+.chat-image-expired {
+  display: inline-flex;
+  align-items: center;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: var(--surface-strong);
+  color: var(--text-muted);
+  font-size: 12px;
+}
+.chat-image-error {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: var(--surface-strong);
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+/* 用户上传附件缩略图网格 */
+.msg-attachments.has-thumbs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+.msg-attachment-card {
+  display: inline-flex;
+  align-items: center;
+}
+.msg-attachment-placeholder {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 120px;
+  height: 90px;
+  border: 1px solid var(--line-strong, var(--line));
+  border-radius: 8px;
+  background: var(--surface-strong);
+  color: var(--text-muted);
+  font-size: 11px;
+}
+.msg-attachment-thumb-btn {
+  display: block;
+  padding: 0;
+  border: 1px solid var(--line-strong, var(--line));
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--surface-strong);
+  cursor: zoom-in;
+  line-height: 0;
+}
+.msg-attachment-thumb-img {
+  display: block;
+  max-width: 180px;
+  max-height: 160px;
+  width: auto;
+  height: auto;
+  object-fit: cover;
+}
+.msg-attachment-error {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border: 1px solid var(--line-strong, var(--line));
+  border-radius: 6px;
+  background: var(--surface-strong);
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.md-inline-image {
+  max-width: 100%;
+  height: auto;
+  border-radius: 6px;
+  cursor: zoom-in;
+}
+/* 全屏图片灯箱（原生 dialog，桌面与移动端一致体验） */
+.image-lightbox {
+  width: min(96vw, 1280px);
+  height: min(94vh, 920px);
+  max-width: none;
+  max-height: none;
+  margin: auto;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 12px;
+  background: #141615;
+  color: #f2f5f2;
+  overflow: hidden;
+}
+.image-lightbox[open] {
+  display: flex;
+  flex-direction: column;
+}
+.image-lightbox::backdrop {
+  background: rgba(8, 10, 9, 0.82);
+  backdrop-filter: blur(4px);
+}
+.image-lightbox-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(20, 22, 21, 0.96);
+  flex-shrink: 0;
+}
+.image-lightbox-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.image-lightbox-title {
+  font-size: 13px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.image-lightbox-status {
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  color: #cdd6cf;
+  white-space: nowrap;
+}
+.image-lightbox-status:empty { display: none; }
+.image-lightbox-status.is-ready { background: rgba(65, 168, 95, 0.24); color: #b7f2c7; }
+.image-lightbox-status.is-error { background: rgba(220, 76, 76, 0.25); color: #ffb9b9; }
+.image-lightbox-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.image-lightbox-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 5px 10px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.08);
+  color: #f2f5f2;
+  font-size: 12px;
+  text-decoration: none;
+  cursor: pointer;
+}
+.image-lightbox-btn[hidden] { display: none; }
+.image-lightbox-btn:hover { background: rgba(255, 255, 255, 0.16); }
+.image-lightbox-viewport {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: auto;
+  padding: 16px;
+}
+.image-lightbox-img {
+  display: block;
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  border-radius: 4px;
+  cursor: zoom-in;
+  user-select: none;
+}
+.image-lightbox-img.is-zoomed {
+  max-width: none;
+  max-height: none;
+  margin: auto;
+  cursor: zoom-out;
+}
+@media (max-width: 768px) {
+  .image-lightbox {
+    width: 100vw;
+    height: 100dvh;
+    border: 0;
+    border-radius: 0;
+  }
+  .image-lightbox-toolbar {
+    flex-wrap: wrap;
+    padding: max(8px, env(safe-area-inset-top)) 10px 8px;
+  }
+  .image-lightbox-viewport {
+    padding: 8px 8px max(8px, var(--safe-bottom, env(safe-area-inset-bottom)));
+  }
+  .msg-attachment-thumb-img {
+    max-width: 144px;
+    max-height: 132px;
+  }
+}
+/* PC 端仅限制气泡预览，保留原图灯箱及手机端的容器宽度适配。 */
 @media (min-width: 769px) {
   .generated-image img { max-width: min(100%, 640px); max-height: 480px; object-fit: contain; }
 }

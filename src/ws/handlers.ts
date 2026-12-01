@@ -1,4 +1,5 @@
 import type { ChatMessage, ChatTextDelta } from '../ui/chat/types';
+import { chatImageCache } from '../ui/chat/generated-image-cache';
 import { beginCompletionScrollTrace, recordCompletionScrollStage } from '../ui/chat/completion-scroll-debug';
 // === Server Message Handlers ===
 // Dispatches WebSocket messages from the server to the correct handler.
@@ -2047,7 +2048,7 @@ export function handleServerMessage(msg: unknown): void | SnapshotApplicationRes
     && typeof m.token === 'string' && !!m.token && m.token === _d?.connectionState.authToken;
   if ((m?.type === 'auth_result' && !sameCredentialReconnect) || m?.type === 'force_logout'
     || (m?.type === 'password_changed' && m.success === true)) {
-    resetHttpSessionSnapshotCache(); previewQueue.reset();
+    resetHttpSessionSnapshotCache(); previewQueue.reset(); chatImageCache.clearAll();
   }
   // focus ack 不改变 UI；转成事件后供 HTTP loader 等待事件路由绑定结果。
   if (m?.type === 'session_focused') emitWsEvent('session_focused', m);

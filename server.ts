@@ -236,7 +236,7 @@ const readOpencodeEffortVariants = (sessionModel: string | null | undefined) => 
 
 const generatedImages = createGeneratedImageStore({ sessionsDir: SESSIONS_DIR,
   codexHome: process.env.CODEX_HOME || path.join(process.env.HOME || process.env.USERPROFILE || '', '.codex'),
-  loadSession: (id) => loadSession(id) });
+  loadSession: (id) => loadSession(id), plog });
 const runtimeServices = setupRuntimeServices({
   plog,
   agentRuntime: {
@@ -615,6 +615,7 @@ const httpApi = setupHttpHandlers({
   publicRoot: PUBLIC_ROOT,
   contentTypes: CONTENT_TYPES,
   writeHeadWithSecurity,
+  plog,
 });
 
 const { cleanupExpiredAttachments, getPublicAssetVersion, handleHttpRequest } = httpApi;
@@ -659,6 +660,13 @@ plog('INFO', 'runtime_dirs_resolved', {
   attachmentsDir: ATTACHMENTS_DIR,
 });
 cleanupExpiredAttachments();
+generatedImages.cleanupExpired();
+// 统一按 7 天 TTL 定时清理过期的用户附件与 AI 生成图片，.unref() 避免阻塞优雅退出。
+const IMAGE_CLEANUP_INTERVAL_MS = 6 * 60 * 60 * 1000;
+setInterval(() => {
+  cleanupExpiredAttachments();
+  generatedImages.cleanupExpired();
+}, IMAGE_CLEANUP_INTERVAL_MS).unref();
 
 function loadDotEnv(envPath: string): void {
   if (!fs.existsSync(envPath)) return;

@@ -24,6 +24,7 @@ import { agentSupportsReasoningEffort, normalizeReasoningEffort } from '../src/s
 import { setupSessionProvider } from './session-provider';
 import {
   attachmentMetaPath,
+  attachmentThumbPath,
   loadAttachmentMeta,
   isAttachmentAvailable,
   resolveAttachmentStoragePath,
@@ -840,7 +841,11 @@ finally:
     const session = loadSession(sessionId);
     for (const attachmentId of collectSessionAttachmentIds(session)) {
       const meta = loadAttachmentMeta(attachmentsDir, attachmentId);
-      for (const target of [attachmentMetaPath(attachmentsDir, attachmentId), resolveAttachmentStoragePath(rootDir, meta)].filter(Boolean)) {
+      for (const target of [
+        attachmentMetaPath(attachmentsDir, attachmentId),
+        attachmentThumbPath(attachmentsDir, attachmentId),
+        resolveAttachmentStoragePath(rootDir, meta),
+      ].filter(Boolean)) {
         try {
           if (fs.existsSync(target)) fs.unlinkSync(target);
         } catch {}

@@ -19,6 +19,10 @@ export function attachmentMetaPath(attachmentsDir: string, id: unknown): string 
   return path.join(attachmentsDir, `${sanitizeAttachmentId(id)}.json`);
 }
 
+export function attachmentThumbPath(attachmentsDir: string, id: unknown): string {
+  return path.join(attachmentsDir, `${sanitizeAttachmentId(id)}.thumb.webp`);
+}
+
 export function loadAttachmentMeta(attachmentsDir: string, id: unknown): any {
   try {
     return JSON.parse(fs.readFileSync(attachmentMetaPath(attachmentsDir, id), 'utf8'));

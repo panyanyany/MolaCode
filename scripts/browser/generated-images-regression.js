@@ -20,8 +20,15 @@ async (page) => {
     const rect = image.getBoundingClientRect(); return { width: rect.width, height: rect.height };
   });
   assert(desktop.width <= 640 && desktop.height <= 480, 'PC 图片预览超过 640×480');
-  assert(Math.abs(desktop.width / desktop.height - original.width / original.height) < 0.01, '图片比例失真');
-  assert(await page.locator('.generated-image > a').first().getAttribute('href') === original.url, '查看原图链接被缩略图替换');
+  assert(Math.abs(desktop.width / desktop.height - original.width / original.height) < 0.02, '图片比例失真');
+  assert(requests.some(request => request.url().includes('variant=thumb')), '气泡预览未请求缩略图规格');
+  // 点击气泡图片打开页内全屏灯箱并按需加载原图
+  await page.locator('.generated-image .chat-image-trigger').click();
+  await page.waitForSelector('.image-lightbox[open]');
+  await page.waitForFunction(() => document.querySelector('.image-lightbox-status')?.textContent === '原图');
+  assert(requests.some(request => !request.url().includes('variant=thumb')), '打开灯箱未按需加载原图');
+  await page.locator('.image-lightbox .image-lightbox-close').click();
+  const requestsAfterLightbox = requests.length;
   const portrait = await page.locator('.generated-image img').evaluate(async image => {
     const canvas = document.createElement('canvas'); canvas.width = 1000; canvas.height = 2000;
     const source = image.src; image.src = canvas.toDataURL(); await image.decode();
@@ -43,13 +50,13 @@ async (page) => {
   });
   assert(returning.image && !returning.loading, '切回会话仍先显示加载状态');
   await ready();
-  assert(requests.length === 1, '同一张图片切换会话时重复请求');
+  assert(requests.length === requestsAfterLightbox, '同一张图片切换会话时重复请求');
   assert(requests.every(request => request.headers().authorization === 'Bearer fixture-token'), '图片请求缺少认证');
   const unauthorized = await page.request.get(requests[0].url());
   assert(unauthorized.status() === 401, '匿名请求可读取图片');
   const requestsBeforeReload = requests.length;
   for (const source of ['segments', 'toolCalls']) {
-    // 每次重载模拟独立重连，避免同一运行恢复的去重机制吞掉下一种载荷。
+    // 每次重载模拟独立重连，验证 IndexedDB 持久缓存跨刷新复用缩略图。
     await page.reload(); await ready();
     await page.evaluate(source => {
       const {sessionId,toolId}=window.imageFixture; GeneratedImageSmoke.resume(sessionId,toolId,source);
@@ -57,5 +64,6 @@ async (page) => {
     await ready(); await check();
     assert(!await page.locator('.generated-image').textContent().then(text => text.includes('缺少图片所属会话或工具身份')), `${source} 恢复丢失图片身份`);
   }
+  assert(requests.length === requestsBeforeReload, '刷新页面后缩略图未命中 IndexedDB 持久缓存');
   return { naturalWidth: original.width, naturalHeight: original.height, desktop, portrait, requestsBeforeReload, opacity: 1, history: 'passed', streaming: 'passed', resumeSegments: 'passed', resumeToolCalls: 'passed', cacheReuse: 'passed', authentication: 'passed' };
 }

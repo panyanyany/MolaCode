@@ -1,20 +1,10 @@
 import { generatedImageUrl } from '../../shared/generated-images';
 import type { ToolCallSegment } from './types';
-import { GeneratedImageCache, type GeneratedImageAsset } from './generated-image-cache';
+import { chatImageCache, ImageExpiredError, type GeneratedImageAsset } from './generated-image-cache';
+import { openImageLightbox } from './image-lightbox';
+import { observeLazyImage, releaseDetachedImageViews, trackImageView } from './image-view-lifecycle';
 
-/** 视图离开时释放租约；缓存保留近期原图，避免每次切会话都下载和解码。 */
-const views = new Map<HTMLElement, () => void>();
-const imageCache = new GeneratedImageCache();
-let observer: MutationObserver | undefined;
-function releaseDetachedViews(): void {
-  for (const [element, release] of views) {
-    if (element.isConnected) continue;
-    release(); views.delete(element);
-  }
-  if (!views.size) { observer?.disconnect(); observer = undefined; }
-}
-
-/** 生图结果用认证请求读取，不经过 Markdown URL 过滤，也不把 token 写入 src。 */
+/** 生图结果用认证请求读取缩略图，点开灯箱按需加载原图；不把 token 写入 src。 */
 export function createGeneratedImageContent(tool: ToolCallSegment, options: {
   sessionId: string; token: string;
 }): HTMLElement {
@@ -29,33 +19,126 @@ export function createGeneratedImageContent(tool: ToolCallSegment, options: {
   }
   if (error || tool.meta?.status === 'failed') { host.textContent = error || '图片生成失败'; return host; }
   if (!options.sessionId || !tool.id) { host.textContent = '缺少图片所属会话或工具身份'; return host; }
-  host.textContent = '正在加载生成的图片…';
-  const lease = imageCache.acquire(generatedImageUrl(options.sessionId, tool.id), options.token);
+
+  const fullUrl = generatedImageUrl(options.sessionId, tool.id);
+  const thumbUrl = `${fullUrl}?variant=thumb`;
   let released = false;
-  views.set(host, () => { released = true; lease.release(); });
-  observer ??= new MutationObserver(releaseDetachedViews);
-  observer.observe(document.body, { childList: true, subtree: true });
-  const display = (asset: GeneratedImageAsset) => {
-    const fullSize = document.createElement('a');
-    fullSize.href = asset.url; fullSize.target = '_blank'; fullSize.rel = 'noopener noreferrer';
-    fullSize.title = '查看原图';
-    const image = document.createElement('img'); image.src = asset.url; image.alt = 'Codex 生成的图片';
-    image.onerror = () => { host.textContent = '生成图片解码失败'; };
-    fullSize.append(image);
-    const download = document.createElement('a'); download.href = asset.url;
-    const extension = asset.mime === 'image/jpeg' ? 'jpg' : asset.mime.slice('image/'.length);
-    download.download = `codex-${tool.id}.${extension}`; download.textContent = '保存图片';
-    host.replaceChildren(fullSize, download);
+  let activeLease: { release(): void } | null = null;
+  let cancelObserve: (() => void) | null = null;
+
+  const cleanup = () => {
+    released = true;
+    cancelObserve?.();
+    cancelObserve = null;
+    activeLease?.release();
+    activeLease = null;
   };
-  // 命中缓存时同步挂图，不先闪一次“正在加载”；构建中的节点尚未插入 DOM，不能在此检查 isConnected。
-  if (lease.image) { display(lease.image); return host; }
-  void lease.ready.then(asset => {
-    if (!host.isConnected) { releaseDetachedViews(); return; }
-    if (!released) display(asset);
-  }).catch(reason => {
+  trackImageView(host, cleanup);
+
+  const renderPlaceholder = () => {
+    const placeholder = document.createElement('div');
+    placeholder.className = 'chat-image-placeholder';
+    placeholder.textContent = '正在加载图片…';
+    host.replaceChildren(placeholder);
+  };
+
+  const renderExpired = (message: string) => {
+    const notice = document.createElement('div');
+    notice.className = 'chat-image-expired';
+    notice.textContent = message || '图片已超过 7 天保留期';
+    host.replaceChildren(notice);
+  };
+
+  const renderError = (message: string) => {
+    const box = document.createElement('div');
+    box.className = 'chat-image-error';
+    const text = document.createElement('span');
+    text.textContent = message || '图片加载失败';
+    const retry = document.createElement('button');
+    retry.type = 'button';
+    retry.className = 'chat-image-retry-btn';
+    retry.textContent = '重试';
+    retry.addEventListener('click', () => {
+      if (!released) startLoad();
+    });
+    box.append(text, retry);
+    host.replaceChildren(box);
+  };
+
+  const display = (asset: GeneratedImageAsset) => {
+    const trigger = document.createElement('button');
+    trigger.type = 'button';
+    trigger.className = 'chat-image-trigger';
+    trigger.title = '点击查看大图';
+    trigger.setAttribute('aria-label', '点击查看大图');
+    const image = document.createElement('img');
+    image.src = asset.url;
+    image.alt = 'Codex 生成的图片';
+    image.decoding = 'async';
+    image.onerror = () => {
+      // 解码失败时先失效缓存条目，确保点击重试时真正重新拉取而非复用坏 Blob。
+      activeLease?.release();
+      activeLease = null;
+      chatImageCache.invalidate(thumbUrl, options.token);
+      renderError('生成图片解码失败');
+    };
+    trigger.append(image);
+
+    const openLightbox = () => {
+      openImageLightbox({
+        title: '生成的图片',
+        alt: 'Codex 生成的图片',
+        thumbUrl: asset.url,
+        downloadName: `codex-${tool.id}`,
+        loadFull: () => chatImageCache.acquire(fullUrl, options.token, { variant: 'full' }),
+        triggerEl: trigger,
+      });
+    };
+    trigger.addEventListener('click', openLightbox);
+
+    const actions = document.createElement('div');
+    actions.className = 'chat-image-actions';
+    const viewBtn = document.createElement('button');
+    viewBtn.type = 'button';
+    viewBtn.className = 'chat-image-action-btn';
+    viewBtn.textContent = '查看原图';
+    viewBtn.addEventListener('click', openLightbox);
+    actions.append(viewBtn);
+
+    host.replaceChildren(trigger, actions);
+  };
+
+  const startLoad = () => {
     if (released) return;
-    if (host.isConnected) host.textContent = reason instanceof Error ? reason.message : String(reason);
-    releaseDetachedViews();
-  });
+    activeLease?.release();
+    const lease = chatImageCache.acquire(thumbUrl, options.token, { variant: 'thumb' });
+    activeLease = lease;
+    if (lease.image) {
+      display(lease.image);
+      return;
+    }
+    renderPlaceholder();
+    void lease.ready.then((asset) => {
+      if (!host.isConnected) { releaseDetachedImageViews(); return; }
+      if (!released && activeLease === lease) display(asset);
+    }).catch((reason) => {
+      if (released || activeLease !== lease) return;
+      if (reason instanceof DOMException && reason.name === 'AbortError') return;
+      if (host.isConnected) {
+        if (reason instanceof ImageExpiredError) renderExpired(reason.message);
+        else renderError(reason instanceof Error ? reason.message : String(reason));
+      }
+      activeLease?.release();
+      activeLease = null;
+    });
+  };
+
+  // 内存已命中时同步挂图，不先闪占位框；未命中则挂占位框并走视口懒加载。
+  if (chatImageCache.peek(thumbUrl, options.token)) {
+    startLoad();
+    return host;
+  }
+  renderPlaceholder();
+  cancelObserve = observeLazyImage(host, startLoad);
   return host;
 }

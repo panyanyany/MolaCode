@@ -11,6 +11,7 @@ import {
 } from './genericagent-event-normalizer.ts';
 import { emitRuntimeActivity } from './runtime-activity.ts';
 import { sendAgentRuntimeMessage } from './runtime-message-sender.ts';
+import { appendAttachmentPromptContext } from './attachment-prompt';
 
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -181,7 +182,7 @@ export function setupGenericAgentRuntime(deps) {
       : null;
     const runtimeId = currentState?.entry?.runtimeId || getRuntimeSessionId?.(session, { agent: 'genericagent' }) || null;
     const runtimeFingerprint = genericAgentRuntimeFingerprint();
-    const prompt = String(options.inputText || '');
+    const prompt = appendAttachmentPromptContext(String(options.inputText || ''), options.attachments || []);
     const input = `${JSON.stringify({ cwd, prompt, runtimeId })}\n`;
     return {
       command: process.execPath,

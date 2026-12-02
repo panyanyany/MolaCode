@@ -16,7 +16,7 @@ test('icon-only toolbar buttons preserve accessible names without visible labels
     ['quick-message-toggle', '快捷消息'],
     ['command-toggle', '指令'],
     ['voice-input-btn', '语音输入'],
-    ['attach-btn', '上传图片'],
+    ['attach-btn', '上传文件'],
   ]);
 
   for (const [id, label] of iconButtons) {

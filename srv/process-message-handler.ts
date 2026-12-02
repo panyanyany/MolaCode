@@ -21,6 +21,7 @@ import {
 } from './session-thread-carryover';
 import { buildThreadCarryoverNotice, buildThreadCarryoverPayload } from './codex-carryover';
 import { collectStoppedQuestionContext, prependStoppedQuestionContext } from './session-question-context';
+import { appendAttachmentPromptContext, partitionAttachmentsByKind } from './attachment-prompt';
 import type { PlogFn, RuntimeEntryLike, SessionLike, ViewerLike } from './process-runner-types';
 
 type MessageHandlerDeps = {
@@ -147,7 +148,7 @@ export function createProcessMessageHandler(deps: MessageHandlerDeps) {
     const attachments = Array.isArray(msg?.attachments) ? msg.attachments.slice(0, maxMessageAttachments) : [];
     const normalizedAttachments = normalizeMessageAttachments(attachments);
     if (attachments.length > 0 && normalizedAttachments.some((attachment) => attachment.storageState !== 'available')) {
-      return rejectMessage(ws, { type: 'error', message: '图片附件已过期或不可用，请重新上传后再试。', sessionId: String(msg?.sessionId || '').trim() || undefined });
+      return rejectMessage(ws, { type: 'error', message: '附件已过期或不可用，请重新上传后再试。', sessionId: String(msg?.sessionId || '').trim() || undefined });
     }
     const resolvedAttachments = resolveMessageAttachments(attachments);
     const normalizedText = textValue.trim();
@@ -172,9 +173,11 @@ export function createProcessMessageHandler(deps: MessageHandlerDeps) {
 
     if (!session && options.requireExistingSession) return rejectMessage(ws, { type: 'error', message: '会话不存在或已删除', sessionId });
     if (!session) {
+      const firstAttachment = resolvedAttachments[0];
+      const titlePrefix = firstAttachment?.kind === 'file' ? '文件' : '图片';
       const derivedTitle = normalizedText
         ? textValue.slice(0, 60).replace(/\n/g, ' ')
-        : `图片: ${resolvedAttachments[0]?.filename || 'image'}`;
+        : `${titlePrefix}: ${firstAttachment?.filename || (firstAttachment?.kind === 'file' ? 'file' : 'image')}`;
       const agent = normalizeServerAgent(msg?.agent);
       session = {
         id: crypto.randomUUID(),
@@ -275,7 +278,7 @@ export function createProcessMessageHandler(deps: MessageHandlerDeps) {
     const now = new Date().toISOString();
     const savedAttachments = resolvedAttachments.map((attachment) => ({
       id: attachment.id,
-      kind: 'image',
+      kind: attachment.kind === 'file' ? 'file' : 'image',
       filename: attachment.filename,
       mime: attachment.mime,
       size: attachment.size,
@@ -369,7 +372,12 @@ export function createProcessMessageHandler(deps: MessageHandlerDeps) {
       wsSend(ws, { type: 'system_message', message: buildThreadCarryoverNotice(threadCarryover), sessionId: session.id });
     }
     // 同线程 resume 也可能缺少被中断的工具调用；由已持久化的题目补上下文，不靠线程 ID 猜测。
-    const runtimeInputText = threadCarryover?.prompt || prependStoppedQuestionContext(textValue, stoppedQuestions);
+    const baseRuntimeInputText = threadCarryover?.prompt || prependStoppedQuestionContext(textValue, stoppedQuestions);
+    const { images: resolvedImages, files: resolvedFiles } = partitionAttachmentsByKind(resolvedAttachments);
+    // 图片继续走各 Agent 原生多模态通道；非图片附件统一把本地绝对路径注入提示词（genericagent/hermes 由各自 runtime 统一注入全部附件）。
+    const runtimeInputText = (sessionAgent === 'genericagent' || sessionAgent === 'hermes' || sessionAgent === 'relay')
+      ? baseRuntimeInputText
+      : appendAttachmentPromptContext(baseRuntimeInputText, resolvedFiles);
     if (runtimeConsumesPreparedInput(sessionAgent)) {
       spawnSpec = buildSpawnSpecForAgent(sessionAgent, session, runtimeInputText, resolvedAttachments);
       if (spawnSpec?.error) {
@@ -423,7 +431,7 @@ export function createProcessMessageHandler(deps: MessageHandlerDeps) {
     if (sessionAgent === 'codex'
       && (!isSystemCommand || normalizedText === '/compact')) {
       if (startCodexAppServerTurn(ws, session, spawnSpec, {
-        text: runtimeInputText, clientMessageId, attachments: resolvedAttachments,
+        text: runtimeInputText, clientMessageId, attachments: resolvedImages,
       }, acknowledgeCarryover)) return { accepted: true, sessionId: session.id };
     }
 
@@ -434,7 +442,7 @@ export function createProcessMessageHandler(deps: MessageHandlerDeps) {
 
     if (sessionAgent === 'agy' && deps.startAgyTurn) {
       try {
-        void deps.startAgyTurn(ws, session, { ...spawnSpec, cwd: spawnSpec.cwd }, runtimeInputText, acknowledgeCarryover, resolvedAttachments)
+        void deps.startAgyTurn(ws, session, { ...spawnSpec, cwd: spawnSpec.cwd }, runtimeInputText, acknowledgeCarryover, resolvedImages)
           .catch(error => plog?.('ERROR', 'agy_turn_finalize_failed', {
             sessionId: session.id, message: error instanceof Error ? error.message : String(error),
           }));
@@ -448,10 +456,10 @@ export function createProcessMessageHandler(deps: MessageHandlerDeps) {
     let proc;
     try {
       fs.mkdirSync(runDir(session.id), { recursive: true });
-      if (getSessionAgent(session) === 'claude' && resolvedAttachments.length > 0) {
+      if (getSessionAgent(session) === 'claude' && resolvedImages.length > 0) {
         const content = [];
         if (runtimeInputText) content.push({ type: 'text', text: runtimeInputText });
-        for (const attachment of resolvedAttachments) {
+        for (const attachment of resolvedImages) {
           const data = fs.readFileSync(attachment.path).toString('base64');
           content.push({
             type: 'image',

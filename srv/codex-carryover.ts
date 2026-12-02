@@ -6,6 +6,8 @@ import { TRUNCATE_EDIT_CARRYOVER_REASON } from './session-truncate-edit';
 import type { QuestionHistorySegment } from '../src/shared/question-history';
 import { formatQuestionHistoryContext, readSettledQuestionHistory, uniqueQuestionHistory } from './session-question-context';
 
+import { isImageAttachmentMeta } from './attachment-store';
+
 type MessageLike = Record<string, any>;
 
 /** 两条续接路径都先排除运行残留，再计算历史窗口。 */
@@ -36,11 +38,12 @@ export function formatCurrentInputForCarryover(text: unknown, attachments: unkno
   if (input) blocks.push(input);
   const list = Array.isArray(attachments) ? attachments : [];
   if (list.length > 0) {
+    const allImages = list.every((attachment: MessageLike) => isImageAttachmentMeta(attachment));
     const names = list
-      .map((attachment: MessageLike) => String(attachment?.filename || attachment?.id || 'image').trim())
+      .map((attachment: MessageLike) => String(attachment?.filename || attachment?.id || (allImages ? 'image' : 'file')).trim())
       .filter(Boolean)
-      .slice(0, 4);
-    blocks.push(`本次还附带图片: ${names.join(', ')}${list.length > names.length ? ` 等 ${list.length} 项` : ''}`);
+      .slice(0, 8);
+    blocks.push(`本次还附带${allImages ? '图片' : '附件'}: ${names.join(', ')}${list.length > names.length ? ` 等 ${list.length} 项` : ''}`);
   }
   if (blocks.length === 0) blocks.push('请继续处理当前会话中的下一步任务。');
   return blocks.join('\n');

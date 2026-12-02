@@ -240,7 +240,7 @@ export function bindComposerUi(options: ComposerBindingsOptions) {
   options.msgInput.addEventListener('paste', (e) => {
     const items = Array.from(e.clipboardData?.items || []);
     const files = items
-      .filter((item) => item.kind === 'file' && /^image\//.test(item.type || ''))
+      .filter((item) => item.kind === 'file')
       .map((item) => item.getAsFile())
       .filter(Boolean);
     if (files.length > 0) {
@@ -248,6 +248,48 @@ export function bindComposerUi(options: ComposerBindingsOptions) {
       options.handleSelectedImageFiles(files as File[]);
     }
   });
+
+  // 支持向输入区直接拖拽任意文件上传，同时拦截页面级默认文件导航避免误拖偏离开会话。
+  const dropZone = options.msgInput.closest('.input-area') || options.msgInput;
+  let dragDepth = 0;
+  const hasDraggedFiles = (dragEvent: DragEvent) => Array.from(dragEvent.dataTransfer?.types || []).includes('Files');
+  dropZone.addEventListener('dragenter', (e: Event) => {
+    const dragEvent = e as DragEvent;
+    if (!hasDraggedFiles(dragEvent)) return;
+    dragEvent.preventDefault();
+    dragDepth++;
+    dropZone.classList.add('is-dragover');
+  });
+  dropZone.addEventListener('dragover', (e: Event) => {
+    const dragEvent = e as DragEvent;
+    if (!hasDraggedFiles(dragEvent)) return;
+    dragEvent.preventDefault();
+    if (dragEvent.dataTransfer) dragEvent.dataTransfer.dropEffect = 'copy';
+  });
+  dropZone.addEventListener('dragleave', (e: Event) => {
+    const dragEvent = e as DragEvent;
+    if (!hasDraggedFiles(dragEvent)) return;
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0) dropZone.classList.remove('is-dragover');
+  });
+  dropZone.addEventListener('drop', (e: Event) => {
+    const dragEvent = e as DragEvent;
+    dragDepth = 0;
+    dropZone.classList.remove('is-dragover');
+    const files = Array.from(dragEvent.dataTransfer?.files || []);
+    if (files.length > 0) {
+      dragEvent.preventDefault();
+      options.handleSelectedImageFiles(files);
+    }
+  });
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('dragover', (e: DragEvent) => {
+      if (hasDraggedFiles(e)) e.preventDefault();
+    });
+    window.addEventListener('drop', (e: DragEvent) => {
+      if (hasDraggedFiles(e)) e.preventDefault();
+    });
+  }
 
   document.addEventListener('keydown', (e) => {
     // Escape 先交给调试面板的子菜单，再依次关闭其他工具栏面板。

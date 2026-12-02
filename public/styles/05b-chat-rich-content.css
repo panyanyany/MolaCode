@@ -350,6 +350,63 @@
   color: var(--text-secondary);
   font-size: 12px;
 }
+/* 用户上传非图片附件卡片 */
+.msg-attachment-file-card {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: min(100%, 280px);
+  padding: 6px 10px;
+  border: 1px solid var(--line-strong, var(--line));
+  border-radius: 8px;
+  background: var(--surface-strong);
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+}
+.msg-attachment-file-card:hover {
+  border-color: var(--accent, var(--line-strong));
+}
+.msg-attachment-file-card:disabled {
+  opacity: 0.7;
+  cursor: wait;
+}
+.msg-attachment-file-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 34px;
+  padding: 3px 5px;
+  border-radius: 5px;
+  background: var(--bg-secondary);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+.msg-attachment-file-info {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 1px;
+}
+.msg-attachment-file-name {
+  font-size: 12px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.msg-attachment-file-meta {
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+.input-area.is-dragover {
+  outline: 2px dashed var(--accent, var(--line-strong));
+  outline-offset: -3px;
+}
 .md-inline-image {
   max-width: 100%;
   height: auto;

@@ -44,3 +44,12 @@ export function isAttachmentAvailable(rootDir: string, meta: any, nowMs: number 
   if (meta?.expiresAt && new Date(meta.expiresAt).getTime() <= nowMs) return false;
   return true;
 }
+
+/** 判定附件是否为真实图片：兼容旧记录（缺 kind 时按 image/* 或空 mime 视为图片），新记录严格按 kind。 */
+export function isImageAttachmentMeta(meta: any): boolean {
+  if (!meta) return false;
+  if (meta.kind === 'image') return true;
+  if (meta.kind === 'file') return false;
+  const mime = String(meta.mime || '').trim().toLowerCase();
+  return !mime || mime.startsWith('image/');
+}

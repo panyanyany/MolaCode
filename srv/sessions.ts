@@ -25,6 +25,7 @@ import { setupSessionProvider } from './session-provider';
 import {
   attachmentMetaPath,
   attachmentThumbPath,
+  isImageAttachmentMeta,
   loadAttachmentMeta,
   isAttachmentAvailable,
   resolveAttachmentStoragePath,
@@ -172,10 +173,12 @@ finally:
         if (!id) return attachment;
         const meta = loadAttachmentMeta(attachmentsDir, id);
         const available = isAttachmentAvailable(rootDir, meta);
+        const isImage = isImageAttachmentMeta(meta || attachment);
         return {
           ...attachment,
-          filename: meta?.filename || attachment?.filename || 'image',
-          mime: meta?.mime || attachment?.mime || 'image/png',
+          kind: isImage ? 'image' : 'file',
+          filename: meta?.filename || attachment?.filename || (isImage ? 'image' : 'file'),
+          mime: meta?.mime || attachment?.mime || (isImage ? 'image/png' : 'application/octet-stream'),
           size: meta?.size || attachment?.size || 0,
           createdAt: meta?.createdAt || attachment?.createdAt || null,
           expiresAt: meta?.expiresAt || attachment?.expiresAt || null,

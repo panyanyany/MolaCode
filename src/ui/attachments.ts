@@ -45,7 +45,13 @@ export function createAttachmentsController(options: AttachmentsControllerOption
 
   async function compressImageFile(file: File) {
     if (!file || !/^image\/(png|jpeg|webp)$/i.test(file.type || '')) return file;
-    const img = await loadImageFromFile(file);
+    let img: HTMLImageElement;
+    try {
+      img = await loadImageFromFile(file);
+    } catch {
+      // 伪装或损坏图片无法被浏览器解码时回退原文件，交由服务端按魔数判定为普通文件。
+      return file;
+    }
     const maxDimension = 2000;
     const maxOriginalBytes = 2 * 1024 * 1024;
     const largestSide = Math.max(img.naturalWidth || img.width, img.naturalHeight || img.height);
@@ -86,7 +92,7 @@ export function createAttachmentsController(options: AttachmentsControllerOption
         return;
       }
       if (!authToken) {
-        reject(new Error('登录状态已失效，请重新登录后再上传图片。'));
+        reject(new Error('登录状态已失效，请重新登录后再上传文件。'));
         return;
       }
       const timeout = setTimeout(() => {
@@ -104,7 +110,7 @@ export function createAttachmentsController(options: AttachmentsControllerOption
       };
       const onFailed = () => {
         cleanup();
-        reject(new Error('登录状态已失效，请刷新页面后重新登录再上传图片。'));
+        reject(new Error('登录状态已失效，请刷新页面后重新登录再上传文件。'));
       };
 
       document.addEventListener('webcoding-auth-restored', onRestored);
@@ -135,8 +141,11 @@ export function createAttachmentsController(options: AttachmentsControllerOption
     if (!Array.isArray(attachments) || attachments.length === 0) return '';
     const labels = attachments.map((attachment) => {
       const stateSuffix = attachment.storageState === 'expired' ? '（已过期）' : '';
-      const name = options.escapeHtml(attachment.filename || 'image');
-      return `<span class="msg-attachment-label">图片: ${name}${stateSuffix}</span>`;
+      const mime = String(attachment.mime || '').trim().toLowerCase();
+      const isImage = attachment.kind === 'image' || (attachment.kind !== 'file' && (!mime || mime.startsWith('image/')));
+      const prefix = isImage ? '图片' : '文件';
+      const name = options.escapeHtml(attachment.filename || (isImage ? 'image' : 'file'));
+      return `<span class="msg-attachment-label">${prefix}: ${name}${stateSuffix}</span>`;
     }).join('');
     return `<div class="msg-attachments${renderOptions.compact ? ' compact' : ''}">${labels}</div>`;
   }
@@ -154,7 +163,7 @@ export function createAttachmentsController(options: AttachmentsControllerOption
     const uploadingHtml = options.composeState.uploadingAttachments.map((attachment) => `
       <div class="attachment-chip uploading">
         <div class="attachment-chip-meta">
-          <span class="attachment-chip-name">${options.escapeHtml(attachment.filename || 'image')}</span>
+          <span class="attachment-chip-name">${options.escapeHtml(attachment.filename || 'file')}</span>
           <span class="attachment-chip-note">上传中 · ${options.formatFileSize(attachment.size)}</span>
         </div>
       </div>
@@ -162,14 +171,14 @@ export function createAttachmentsController(options: AttachmentsControllerOption
     const readyHtml = options.composeState.pendingAttachments.map((attachment, index) => `
       <div class="attachment-chip" data-index="${index}">
         <div class="attachment-chip-meta">
-          <span class="attachment-chip-name">${options.escapeHtml(attachment.filename || 'image')}</span>
+          <span class="attachment-chip-name">${options.escapeHtml(attachment.filename || 'file')}</span>
           <span class="attachment-chip-note">${options.formatFileSize(attachment.size)} · 将随下一条消息发送</span>
         </div>
         <button class="attachment-chip-remove" type="button" data-index="${index}" title="移除">✕</button>
       </div>
     `).join('');
     const noteHtml = options.composeState.uploadingAttachments.length > 0
-      ? '<div class="attachment-tray-note">图片上传中，此时发送不会包含尚未完成的图片。</div>'
+      ? '<div class="attachment-tray-note">文件上传中，此时发送不会包含尚未完成的文件。</div>'
       : '';
 
     options.attachmentTray.innerHTML = `${uploadingHtml}${readyHtml}${noteHtml}`;
@@ -185,12 +194,15 @@ export function createAttachmentsController(options: AttachmentsControllerOption
     syncAttachmentActions();
   }
 
-  async function uploadImageFile(file: File) {
+  const MAX_ATTACHMENT_BYTES = 50 * 1024 * 1024;
+  const MAX_MESSAGE_ATTACHMENTS = 8;
+
+  async function uploadAttachmentFile(file: File) {
     const authToken = await ensureAuthenticatedWs();
     const headers = {
       Authorization: `Bearer ${authToken}`,
       'Content-Type': file.type || 'application/octet-stream',
-      'X-Filename': encodeURIComponent(file.name || 'image'),
+      'X-Filename': encodeURIComponent(file.name || 'file'),
     };
     const response = await fetch('/api/attachments', {
       method: 'POST',
@@ -205,10 +217,10 @@ export function createAttachmentsController(options: AttachmentsControllerOption
       data = null;
     }
     if (response.status === 401) {
-      throw new Error('登录状态已失效，请刷新页面后重新登录再上传图片。');
+      throw new Error('登录状态已失效，请刷新页面后重新登录再上传文件。');
     }
     if (response.status === 413) {
-      throw new Error('图片大小超过当前上传限制，请压缩到 10MB 以内后重试。');
+      throw new Error('文件大小超过 50MB 限制，请压缩或拆分后重试。');
     }
     if (!response.ok || !data?.ok) {
       throw new Error(data?.message || `上传失败 (${response.status})`);
@@ -217,16 +229,26 @@ export function createAttachmentsController(options: AttachmentsControllerOption
   }
 
   async function handleSelectedImageFiles(fileList: FileList | File[] | null | undefined) {
-    const files = Array.from(fileList || []).filter((file) => file && /^image\//.test(file.type || '')) as File[];
+    const files = Array.from(fileList || []).filter(Boolean) as File[];
     if (!files.length) return;
     const totalAttachments = options.composeState.pendingAttachments.length + options.composeState.uploadingAttachments.length + files.length;
-    if (totalAttachments > 4) {
-      options.appendError('单条消息最多附带 4 张图片。');
+    if (totalAttachments > MAX_MESSAGE_ATTACHMENTS) {
+      options.appendError(`单条消息最多附带 ${MAX_MESSAGE_ATTACHMENTS} 个文件。`);
+      return;
+    }
+    const emptyFile = files.find((file) => !file.size);
+    if (emptyFile) {
+      options.appendError(`文件“${emptyFile.name || 'file'}”内容为空，无法上传。`);
+      return;
+    }
+    const oversized = files.find((file) => !/^image\/(png|jpeg|webp)$/i.test(file.type || '') && file.size > MAX_ATTACHMENT_BYTES);
+    if (oversized) {
+      options.appendError(`文件“${oversized.name || 'file'}”超过 50MB 上限。`);
       return;
     }
     const batch = files.map((file, index) => ({
       id: options.nextLocalId(`upload-${index}`),
-      filename: file.name || 'image',
+      filename: file.name || 'file',
       size: file.size || 0,
     }));
     options.composeState.uploadingAttachments.push(...batch);
@@ -234,19 +256,22 @@ export function createAttachmentsController(options: AttachmentsControllerOption
     try {
       const results = await Promise.allSettled(files.map(async (file) => {
         const optimized = await compressImageFile(file);
-        return uploadImageFile(optimized);
+        if (optimized.size > MAX_ATTACHMENT_BYTES) {
+          throw new Error(`文件“${file.name || 'file'}”超过 50MB 上限。`);
+        }
+        return uploadAttachmentFile(optimized);
       }));
       const errors: string[] = [];
       for (const result of results) {
         if (result.status === 'fulfilled') {
           options.composeState.pendingAttachments.push(result.value);
         } else {
-          errors.push((result.reason as any)?.message || '图片上传失败');
+          errors.push((result.reason as any)?.message || '文件上传失败');
         }
       }
       if (errors.length > 0) options.appendError(errors[0]);
     } catch (err: any) {
-      options.appendError(err.message || '图片上传失败');
+      options.appendError(err.message || '文件上传失败');
     } finally {
       options.composeState.uploadingAttachments = options.composeState.uploadingAttachments.filter(
         (item) => !batch.some((entry) => entry.id === item.id),

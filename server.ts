@@ -95,8 +95,8 @@ const HISTORY_CHUNK_SIZE = 24;
 const HISTORY_CHUNK_BUFFER_LIMIT = 512 * 1024;
 const HISTORY_CHUNK_RETRY_MS = 16;
 const ATTACHMENT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
-const MAX_ATTACHMENT_SIZE = 10 * 1024 * 1024;
-const MAX_MESSAGE_ATTACHMENTS = 4;
+const MAX_ATTACHMENT_SIZE = 50 * 1024 * 1024;
+const MAX_MESSAGE_ATTACHMENTS = 8;
 const IMAGE_MIME_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
 const SECURITY_HEADERS = {
   'X-Content-Type-Options': 'nosniff',

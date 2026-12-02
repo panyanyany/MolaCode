@@ -4,7 +4,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { getVersionedCssAssetVersion, renderVersionedCssImports } from './css-assets';
-import { attachmentMetaPath, attachmentThumbPath, loadAttachmentMeta, resolveAttachmentStoragePath } from './attachment-store';
+import {
+  attachmentMetaPath,
+  attachmentThumbPath,
+  isImageAttachmentMeta,
+  loadAttachmentMeta,
+  resolveAttachmentStoragePath,
+} from './attachment-store';
 import { buildImageCacheControl, computeImageEtag, getOrCreateDiskThumbnail } from './image-thumbnails';
 
 export function setupHttpHandlers(deps) {
@@ -72,11 +78,30 @@ export function setupHttpHandlers(deps) {
   }
 
   function safeFilename(name) {
-    return String(name || 'image')
+    return String(name || 'file')
       .replace(/[\/\\?%*:|"<>]/g, '-')
+      .replace(/[\x00-\x1f\x7f]/g, '')
       .replace(/\s+/g, ' ')
       .trim()
-      .slice(0, 120) || 'image';
+      .slice(0, 120) || 'file';
+  }
+
+  function safeExtension(filename) {
+    const ext = path.extname(String(filename || '')).toLowerCase();
+    return /^\.[a-z0-9]{1,12}$/.test(ext) ? ext : '';
+  }
+
+  function normalizeMimeType(raw) {
+    const base = String(raw || '').split(';')[0].trim().toLowerCase();
+    return /^[a-z0-9!#$&^_.+-]{1,64}\/[a-z0-9!#$&^_.+-]{1,64}$/.test(base)
+      ? base
+      : 'application/octet-stream';
+  }
+
+  function buildAttachmentContentDisposition(filename) {
+    const cleaned = safeFilename(filename);
+    const asciiFallback = cleaned.replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '_') || 'file';
+    return `attachment; filename="${asciiFallback}"; filename*=UTF-8''${encodeURIComponent(cleaned)}`;
   }
 
   function extFromMime(mime) {
@@ -127,17 +152,28 @@ export function setupHttpHandlers(deps) {
   }
 
   function cleanupExpiredAttachments() {
-    let files = [];
+    let entries = [];
     try {
-      files = fs.readdirSync(attachmentsDir).filter((file) => file.endsWith('.json'));
+      entries = fs.readdirSync(attachmentsDir);
     } catch {
       return;
     }
-    for (const file of files) {
+    const staleTmpMs = 60 * 60 * 1000;
+    const nowMs = Date.now();
+    for (const file of entries) {
+      if (file.endsWith('.upload.tmp')) {
+        try {
+          const full = path.join(attachmentsDir, file);
+          const stat = fs.statSync(full);
+          if (stat.isFile() && stat.mtimeMs + staleTmpMs <= nowMs) fs.unlinkSync(full);
+        } catch {}
+        continue;
+      }
+      if (!file.endsWith('.json')) continue;
       try {
         const meta = JSON.parse(fs.readFileSync(path.join(attachmentsDir, file), 'utf8'));
         const expiresAtMs = new Date(meta?.expiresAt || 0).getTime();
-        if (expiresAtMs && Date.now() > expiresAtMs) removeAttachmentById(meta?.id || file.replace(/\.json$/i, ''));
+        if (expiresAtMs && nowMs > expiresAtMs) removeAttachmentById(meta?.id || file.replace(/\.json$/i, ''));
       } catch {}
     }
   }
@@ -167,48 +203,108 @@ export function setupHttpHandlers(deps) {
     }
 
     if (req.method === 'POST' && url.pathname === '/api/attachments') {
+      const sendUploadError = (status, message) => {
+        if (res.destroyed || res.writableEnded) return;
+        writeHeadWithSecurity(res, status, {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Cache-Control': 'no-store',
+        });
+        res.end(JSON.stringify({ ok: false, message }));
+      };
       const token = extractBearerToken(req);
       if (!token || !hasActiveToken(token)) {
-        return writeJson(res, 401, { ok: false, message: 'Not authenticated' });
+        return sendUploadError(401, 'Not authenticated');
       }
-      const mime = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
-      let rawName = 'image';
-      try { rawName = decodeURIComponent(String(req.headers['x-filename'] || 'image')); } catch {}
+      const declaredMime = normalizeMimeType(req.headers['content-type']);
+      let rawName = 'file';
+      try { rawName = decodeURIComponent(String(req.headers['x-filename'] || 'file')); } catch {}
       const filename = safeFilename(rawName);
-      if (!imageMimeTypes.has(mime)) {
-        return writeJson(res, 400, { ok: false, message: '仅支持 PNG/JPG/WEBP/GIF 图片' });
+      const id = crypto.randomUUID();
+      const tempPath = path.join(attachmentsDir, `.${id}.upload.tmp`);
+      try {
+        fs.mkdirSync(attachmentsDir, { recursive: true, mode: 0o700 });
+      } catch (error) {
+        deps.plog?.('ERROR', 'attachment_mkdir_failed', { message: error?.message || String(error), stack: error?.stack });
+        return sendUploadError(500, '保存附件失败，请稍后重试');
       }
 
-      const chunks = [];
+      // 流式写盘：实时累计字节数，仅缓存前 16 字节用于图片魔数探测，避免大文件撑爆内存。
+      const writeStream = fs.createWriteStream(tempPath, { mode: 0o600 });
+      const headerChunks = [];
+      let headerBytes = 0;
       let total = 0;
-      let aborted = false;
-      req.on('data', (chunk) => {
-        total += chunk.length;
-        if (total > maxAttachmentSize) {
-          aborted = true;
-          req.destroy();
+      let failed = false;
+
+      const cleanupTemp = () => {
+        try { if (fs.existsSync(tempPath)) fs.unlinkSync(tempPath); } catch {}
+      };
+      const failUpload = (status, message) => {
+        if (failed) return;
+        failed = true;
+        // 写流若已关闭直接清理并响应；仍在异步 open/写入中则等 close 后再删盘，避免临时文件残留或响应挂起。
+        if (writeStream.closed) {
+          cleanupTemp();
+          sendUploadError(status, message);
           return;
         }
-        chunks.push(chunk);
+        writeStream.once('close', () => {
+          cleanupTemp();
+          sendUploadError(status, message);
+        });
+        writeStream.destroy();
+      };
+
+      writeStream.on('error', (error) => {
+        deps.plog?.('ERROR', 'attachment_write_stream_failed', { id, message: error?.message || String(error), stack: error?.stack });
+        failUpload(500, '保存附件失败，请稍后重试');
       });
-      req.on('end', () => {
-        if (aborted) return writeJson(res, 413, { ok: false, message: '图片大小不能超过 10MB' });
-        const buffer = Buffer.concat(chunks);
-        if (buffer.length === 0) return writeJson(res, 400, { ok: false, message: '图片内容为空' });
-        const actualMime = detectMimeFromMagic(buffer);
-        if (!actualMime || actualMime !== mime) {
-          return writeJson(res, 400, { ok: false, message: '图片内容与声明类型不一致或文件已损坏' });
+
+      req.on('data', (chunk) => {
+        if (failed) return;
+        total += chunk.length;
+        if (total > maxAttachmentSize) {
+          const limitMb = Math.round(maxAttachmentSize / (1024 * 1024));
+          failUpload(413, `文件大小不能超过 ${limitMb}MB`);
+          req.resume();
+          return;
         }
-        const id = crypto.randomUUID();
-        const ext = extFromMime(mime) || path.extname(filename) || '';
+        if (headerBytes < 16) {
+          const slice = chunk.subarray(0, 16 - headerBytes);
+          headerChunks.push(slice);
+          headerBytes += slice.length;
+        }
+        if (!writeStream.write(chunk)) {
+          req.pause();
+          writeStream.once('drain', () => { if (!failed) req.resume(); });
+        }
+      });
+
+      req.on('end', () => {
+        if (failed) return;
+        writeStream.end();
+      });
+
+      writeStream.on('finish', () => {
+        if (failed) return;
+        if (total === 0) {
+          cleanupTemp();
+          return sendUploadError(400, '文件内容为空');
+        }
+        const headerBuffer = Buffer.concat(headerChunks);
+        const magicMime = detectMimeFromMagic(headerBuffer);
+        // 仅魔数命中受支持栅格图片时才标为 kind:'image'，防止伪装文件进入 sharp 或内联渲染。
+        const isRealImage = Boolean(magicMime && imageMimeTypes.has(magicMime));
+        const kind = isRealImage ? 'image' : 'file';
+        const mime = isRealImage ? magicMime : declaredMime;
+        const ext = isRealImage ? extFromMime(magicMime) : safeExtension(filename);
         const dataPath = attachmentDataPath(id, ext);
         const now = new Date();
         const meta = {
           id,
-          kind: 'image',
+          kind,
           filename,
           mime,
-          size: buffer.length,
+          size: total,
           createdAt: now.toISOString(),
           expiresAt: new Date(now.getTime() + attachmentTtlMs).toISOString(),
           // 新附件写入绝对路径；历史附件仍是相对仓库根的路径。两种格式都由 attachment-store 统一归一，
@@ -216,29 +312,37 @@ export function setupHttpHandlers(deps) {
           path: dataPath,
         };
         try {
-          fs.writeFileSync(dataPath, buffer);
+          fs.renameSync(tempPath, dataPath);
           writeJsonAtomic(attachmentMetaPath(attachmentsDir, id), meta);
           return writeJson(res, 200, {
             ok: true,
             attachment: {
               id,
-              kind: 'image',
+              kind,
               filename,
               mime,
-              size: buffer.length,
+              size: total,
               createdAt: meta.createdAt,
               expiresAt: meta.expiresAt,
               storageState: 'available',
             },
           });
-        } catch {
+        } catch (error) {
+          deps.plog?.('ERROR', 'attachment_finalize_failed', { id, message: error?.message || String(error), stack: error?.stack });
+          cleanupTemp();
           try { if (fs.existsSync(dataPath)) fs.unlinkSync(dataPath); } catch {}
           try { if (fs.existsSync(attachmentMetaPath(attachmentsDir, id))) fs.unlinkSync(attachmentMetaPath(attachmentsDir, id)); } catch {}
-          return writeJson(res, 500, { ok: false, message: '保存附件失败，请稍后重试' });
+          return sendUploadError(500, '保存附件失败，请稍后重试');
         }
       });
+
       req.on('error', () => {
-        if (!res.headersSent) writeJson(res, 500, { ok: false, message: '上传过程中断' });
+        failUpload(500, '上传过程中断');
+      });
+      req.on('close', () => {
+        if (!req.complete && !failed) {
+          failUpload(499, '上传已取消');
+        }
       });
       return;
     }
@@ -266,21 +370,27 @@ export function setupHttpHandlers(deps) {
       const id = match[1];
       const meta = loadAttachmentMeta(attachmentsDir, id);
       if (!meta) {
-        return sendError(404, '图片附件不存在');
+        return sendError(404, '附件不存在');
       }
       const expiresAtMs = meta?.expiresAt ? new Date(meta.expiresAt).getTime() : 0;
       if (expiresAtMs && Date.now() > expiresAtMs) {
         removeAttachmentById(id);
-        return sendError(410, '图片已超过 7 天保留期');
+        return sendError(410, '附件已超过 7 天保留期');
       }
       const storagePath = resolveAttachmentStoragePath(rootDir, meta);
       if (!storagePath || !fs.existsSync(storagePath)) {
-        return sendError(404, '图片附件文件不存在');
+        return sendError(404, '附件文件不存在');
       }
+      const isImage = isImageAttachmentMeta(meta);
+      if (rawVariant === 'thumb' && !isImage) {
+        return sendError(400, '非图片附件不支持缩略图');
+      }
+      const forceDownload = !isImage || url.searchParams.get('download') === '1';
+
       void (async () => {
         try {
-          const payload = rawVariant === 'thumb'
-            ? await getOrCreateDiskThumbnail(
+          if (rawVariant === 'thumb') {
+            const payload = await getOrCreateDiskThumbnail(
               attachmentThumbPath(attachmentsDir, id),
               () => fs.promises.readFile(storagePath),
               {
@@ -289,32 +399,62 @@ export function setupHttpHandlers(deps) {
                   deps.plog?.('WARN', 'attachment_thumb_cache_error', { id, stage, message: err?.message || String(error), stack: err?.stack });
                 },
               },
-            )
-            : await (async () => {
-              const original = await fs.promises.readFile(storagePath);
-              const mime = detectMimeFromMagic(original) || meta.mime || 'application/octet-stream';
-              return { data: original, mime };
-            })();
+            );
+            if (res.destroyed || res.writableEnded) return;
+            const etag = computeImageEtag(payload.data);
+            const cacheHeaders = {
+              ETag: etag,
+              'Cache-Control': buildImageCacheControl(expiresAtMs || undefined),
+              Vary: 'Authorization',
+              'X-Content-Type-Options': 'nosniff',
+              ...(expiresAtMs ? { 'X-Image-Expires-At': String(Math.trunc(expiresAtMs)) } : {}),
+            };
+            if (req.headers['if-none-match'] === etag) {
+              writeHeadWithSecurity(res, 304, cacheHeaders);
+              res.end();
+              return;
+            }
+            writeHeadWithSecurity(res, 200, {
+              'Content-Type': payload.mime,
+              'Content-Length': payload.data.length,
+              ...cacheHeaders,
+            });
+            res.end(payload.data);
+            return;
+          }
+
+          // 原文件与普通文件下载统一走流式传输，避免 50MB 附件全量读入内存。
+          const stat = await fs.promises.stat(storagePath);
           if (res.destroyed || res.writableEnded) return;
-          const etag = computeImageEtag(payload.data);
-          const cacheHeaders = {
+          const etag = `"${stat.size.toString(16)}-${Math.trunc(stat.mtimeMs).toString(16)}"`;
+          const responseHeaders = {
             ETag: etag,
             'Cache-Control': buildImageCacheControl(expiresAtMs || undefined),
             Vary: 'Authorization',
             'X-Content-Type-Options': 'nosniff',
             ...(expiresAtMs ? { 'X-Image-Expires-At': String(Math.trunc(expiresAtMs)) } : {}),
+            ...(forceDownload ? {
+              'Content-Disposition': buildAttachmentContentDisposition(meta.filename || 'file'),
+              'Content-Security-Policy': 'sandbox',
+            } : {}),
           };
           if (req.headers['if-none-match'] === etag) {
-            writeHeadWithSecurity(res, 304, cacheHeaders);
+            writeHeadWithSecurity(res, 304, responseHeaders);
             res.end();
             return;
           }
           writeHeadWithSecurity(res, 200, {
-            'Content-Type': payload.mime,
-            'Content-Length': payload.data.length,
-            ...cacheHeaders,
+            'Content-Type': normalizeMimeType(meta.mime),
+            'Content-Length': stat.size,
+            ...responseHeaders,
           });
-          res.end(payload.data);
+          const readStream = fs.createReadStream(storagePath);
+          readStream.on('error', (error) => {
+            deps.plog?.('ERROR', 'attachment_stream_failed', { id, message: error?.message || String(error), stack: error?.stack });
+            if (!res.destroyed) res.destroy();
+          });
+          res.on('close', () => { readStream.destroy(); });
+          readStream.pipe(res);
         } catch (error) {
           const err = error as Error;
           if (deps.plog) {
@@ -323,7 +463,7 @@ export function setupHttpHandlers(deps) {
             console.error('[attachment_read_failed]', { id, variant: rawVariant || 'full' }, error);
           }
           if (!res.destroyed && !res.writableEnded) {
-            sendError(500, '读取图片附件失败');
+            sendError(500, '读取附件失败');
           }
         }
       })();

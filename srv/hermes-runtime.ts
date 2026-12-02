@@ -3,6 +3,7 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { sendAgentRuntimeMessage } from './runtime-message-sender';
+import { appendAttachmentPromptContext } from './attachment-prompt';
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 
@@ -129,7 +130,7 @@ export function setupHermesRuntime(deps) {
     const runtimeId = currentState?.entry?.runtimeId || getRuntimeSessionId?.(session, { agent: 'hermes' }) || null;
     const payload = {
       cwd,
-      prompt: String(options.inputText || ''),
+      prompt: appendAttachmentPromptContext(String(options.inputText || ''), options.attachments || []),
       runtimeId,
       cols: 100,
       hermesRoot: HERMES_AGENT_ROOT,

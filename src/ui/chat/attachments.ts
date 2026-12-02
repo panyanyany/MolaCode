@@ -1,4 +1,5 @@
 import { connectionState } from '../../state';
+import { showToast } from '../toast';
 import { renderAttachmentLabels } from './context';
 import { chatImageCache, ImageExpiredError, type GeneratedImageAsset } from './generated-image-cache';
 import { openImageLightbox } from './image-lightbox';
@@ -8,8 +9,17 @@ interface MessageAttachment {
   id?: string;
   kind?: string;
   filename?: string;
+  mime?: string;
+  size?: number;
   storageState?: string;
   expiresAt?: string | null;
+}
+
+function isImageAttachment(attachment: MessageAttachment): boolean {
+  if (attachment.kind === 'image') return true;
+  if (attachment.kind === 'file') return false;
+  const mime = String(attachment.mime || '').trim().toLowerCase();
+  return !mime || mime.startsWith('image/');
 }
 
 function isAttachmentExpired(attachment: MessageAttachment): boolean {
@@ -21,11 +31,105 @@ function isAttachmentExpired(attachment: MessageAttachment): boolean {
   return false;
 }
 
-function createAttachmentLabel(name: string, expired: boolean): HTMLSpanElement {
+function formatAttachmentBytes(size: number | undefined): string {
+  const bytes = Number(size || 0);
+  if (!Number.isFinite(bytes) || bytes <= 0) return '';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function extractFileBadge(filename: string): string {
+  const match = String(filename || '').match(/\.([a-z0-9]{1,6})$/i);
+  return match ? match[1].toUpperCase() : 'FILE';
+}
+
+function createAttachmentLabel(name: string, expired: boolean, isFile: boolean): HTMLSpanElement {
   const label = document.createElement('span');
   label.className = 'msg-attachment-label';
-  label.textContent = `图片: ${name}${expired ? '（已过期）' : ''}`;
+  const prefix = isFile ? '文件' : '图片';
+  label.textContent = `${prefix}: ${name}${expired ? '（已过期）' : ''}`;
   return label;
+}
+
+function createAttachmentFileCard(attachment: MessageAttachment): HTMLElement {
+  const id = String(attachment.id || '').trim();
+  const name = String(attachment.filename || 'file');
+  const sizeLabel = formatAttachmentBytes(attachment.size);
+  const card = document.createElement('div');
+  card.className = 'msg-attachment-card msg-attachment-file-wrap';
+
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'msg-attachment-file-card';
+  button.title = `下载文件：${name}`;
+  button.setAttribute('aria-label', `下载文件：${name}`);
+
+  const badge = document.createElement('span');
+  badge.className = 'msg-attachment-file-badge';
+  badge.textContent = extractFileBadge(name);
+
+  const info = document.createElement('span');
+  info.className = 'msg-attachment-file-info';
+  const nameEl = document.createElement('span');
+  nameEl.className = 'msg-attachment-file-name';
+  nameEl.textContent = name;
+  const metaEl = document.createElement('span');
+  metaEl.className = 'msg-attachment-file-meta';
+  metaEl.textContent = sizeLabel ? `${sizeLabel} · 点击下载` : '点击下载';
+  info.appendChild(nameEl);
+  info.appendChild(metaEl);
+
+  button.appendChild(badge);
+  button.appendChild(info);
+  card.appendChild(button);
+
+  let downloading = false;
+  button.addEventListener('click', async () => {
+    if (downloading) return;
+    const activeToken = String(connectionState.authToken || '').trim();
+    if (!activeToken) {
+      showToast('登录状态已失效，请重新登录后再下载');
+      return;
+    }
+    downloading = true;
+    button.disabled = true;
+    const prevMeta = metaEl.textContent;
+    metaEl.textContent = '正在下载…';
+    try {
+      // 下载时动态读取最新认证 token，且不将 token 放入 URL。
+      const response = await fetch(`/api/attachments/${encodeURIComponent(id)}?download=1`, {
+        headers: { Authorization: `Bearer ${activeToken}` },
+      });
+      if (response.status === 410) {
+        card.classList.add('is-expired');
+        card.replaceChildren(createAttachmentLabel(name, true, true));
+        return;
+      }
+      if (!response.ok) {
+        throw new Error(`下载失败 (${response.status})`);
+      }
+      const blob = await response.blob();
+      const objectUrl = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = objectUrl;
+      link.download = name;
+      document.body?.appendChild(link);
+      if (typeof link.click === 'function') link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(objectUrl), 30_000);
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : '文件下载失败');
+    } finally {
+      downloading = false;
+      if (button.isConnected) {
+        button.disabled = false;
+        metaEl.textContent = prevMeta;
+      }
+    }
+  });
+
+  return card;
 }
 
 function createAttachmentThumbCard(attachment: MessageAttachment, token: string): HTMLElement {
@@ -58,7 +162,7 @@ function createAttachmentThumbCard(attachment: MessageAttachment, token: string)
 
   const renderExpired = () => {
     card.classList.add('is-expired');
-    card.replaceChildren(createAttachmentLabel(name, true));
+    card.replaceChildren(createAttachmentLabel(name, true, false));
   };
 
   const renderError = () => {
@@ -147,18 +251,20 @@ export function appendMessageAttachments(bubble: Element | null, attachments: un
   if (!bubble || !Array.isArray(attachments) || attachments.length === 0) return;
   const token = String(connectionState.authToken || '').trim();
   const items = attachments as MessageAttachment[];
-  const hasPreviewable = Boolean(token) && items.some((item) => item?.id && !isAttachmentExpired(item));
-  if (!hasPreviewable) {
+  const hasInteractive = Boolean(token) && items.some((item) => item?.id && !isAttachmentExpired(item));
+  if (!hasInteractive) {
     bubble.insertAdjacentHTML('beforeend', renderAttachmentLabels(attachments));
     return;
   }
   const container = document.createElement('div');
   container.className = 'msg-attachments has-thumbs';
   for (const item of items) {
-    if (item?.id && !isAttachmentExpired(item)) {
-      container.appendChild(createAttachmentThumbCard(item, token));
+    const expired = isAttachmentExpired(item);
+    const isImg = isImageAttachment(item);
+    if (item?.id && !expired) {
+      container.appendChild(isImg ? createAttachmentThumbCard(item, token) : createAttachmentFileCard(item));
     } else {
-      container.appendChild(createAttachmentLabel(String(item?.filename || 'image'), isAttachmentExpired(item)));
+      container.appendChild(createAttachmentLabel(String(item?.filename || (isImg ? 'image' : 'file')), expired, !isImg));
     }
   }
   bubble.appendChild(container);

@@ -161,6 +161,7 @@ function projectPreviewAttachments(value: unknown): unknown {
     const source = attachment as PreviewRecord;
     return {
       id: source.id ?? null,
+      kind: source.kind ?? null,
       filename: source.filename ?? source.name ?? null,
       mime: source.mime ?? null,
       size: source.size ?? null,

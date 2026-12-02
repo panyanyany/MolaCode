@@ -23,9 +23,11 @@ import { formatOpencodeRuntimeError } from './opencode-runtime-error';
 import {
   loadAttachmentMeta,
   isAttachmentAvailable,
+  isImageAttachmentMeta,
   resolveAttachmentStoragePath,
   sanitizeAttachmentId,
 } from './attachment-store';
+import { partitionAttachmentsByKind } from './attachment-prompt';
 import {
   buildCodexStreamingCheckpoint,
   removeCodexStreamingCheckpoint,
@@ -559,11 +561,13 @@ export function setupProcessRunner(deps) {
     const id = sanitizeAttachmentId(attachment?.id);
     if (!id) return null;
     const meta = loadAttachmentMeta(attachmentsDir, id);
+    const isImage = isImageAttachmentMeta(meta || attachment);
+    const kind = isImage ? 'image' : 'file';
     return {
       id,
-      kind: 'image',
-      filename: meta?.filename || attachment?.filename || 'image',
-      mime: meta?.mime || attachment?.mime || 'image/png',
+      kind,
+      filename: meta?.filename || attachment?.filename || (isImage ? 'image' : 'file'),
+      mime: meta?.mime || attachment?.mime || (isImage ? 'image/png' : 'application/octet-stream'),
       size: meta?.size || attachment?.size || 0,
       createdAt: meta?.createdAt || attachment?.createdAt || null,
       expiresAt: meta?.expiresAt || attachment?.expiresAt || null,
@@ -782,14 +786,15 @@ export function setupProcessRunner(deps) {
   }
 
   function buildSpawnSpecForAgent(agent, session, inputText, attachments) {
+    const { images } = partitionAttachmentsByKind(attachments || []);
     if (agent === 'claude') {
       return runtime.buildClaudeSpawnSpec(session, {
-        attachments,
+        attachments: images,
         // 会话级 Provider 的 settings 文件落在本会话 run 目录，随 cleanupRunDir 一起清理。
         providerSettingsPath: path.join(runDir(session.id), 'claude-provider-settings.json'),
       });
     }
-    if (agent === 'codex') return runtime.buildCodexSpawnSpec(session, { attachments });
+    if (agent === 'codex') return runtime.buildCodexSpawnSpec(session, { attachments: images });
     if (agent === 'genericagent') return runtime.buildGenericAgentSpawnSpec(session, { attachments, inputText });
     if (agent === 'relay') return runtime.buildRelaySpawnSpec(session, { attachments, inputText });
     if (agent === 'hermes') return runtime.buildHermesSpawnSpec(session, { attachments, inputText });
@@ -801,7 +806,7 @@ export function setupProcessRunner(deps) {
         resume: !!getRuntimeSessionId(session),
       };
     }
-    return runtime.buildOpenCodeSpawnSpec(session, { attachments, inputText });
+    return runtime.buildOpenCodeSpawnSpec(session, { attachments: images, inputText });
   }
 
   function runtimeConsumesPreparedInput(agent) {

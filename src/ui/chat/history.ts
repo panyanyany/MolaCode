@@ -1,7 +1,8 @@
 import { filterUnrenderedHistoryMessages } from '../../session/history-window-policy';
-import { countRenderedMessages, getMessagesDiv, listRenderedMessageIdentities } from './dom';
+import { getMessagesDiv, listRenderedMessageIdentities } from './dom';
 import { createMessageElementForRender } from './message-renderer';
 import { updateScrollbar } from './scrollbar';
+import { getActiveVirtualMessageList } from './virtual-list-registry';
 import type { ChatMessage, PrependHistoryOptions } from './types';
 
 export interface PrependHistoryResult {
@@ -18,25 +19,32 @@ export function prependHistoryMessages(
   const messagesDiv = getMessagesDiv();
   if (!messagesDiv) return { prependedCount: 0, skippedCount: 0 };
   if (!Array.isArray(messages) || messages.length === 0) return { prependedCount: 0, skippedCount: 0 };
-  // 分页锚点失效或会话在请求期间变化时，服务端返回的块可能与当前视口重叠；
-  // 按稳定身份去重后再插入，避免同一批历史在画面里出现两次。
+  const preserveScroll = options.preserveScroll !== false;
+  const skipScrollbar = options.skipScrollbar === true;
+  const virtualList = getActiveVirtualMessageList();
+  if (virtualList?.isActive()) {
+    const result = virtualList.prependMessages(messages, { preserveScroll });
+    // 历史块合入后失效旧快照指纹，并更新计数与身份属性供大纲观察器及时刷新。
+    if (result.prependedCount > 0) {
+      delete messagesDiv.dataset.renderSnapshotKey;
+    }
+    messagesDiv.dataset.renderMessageCount = String(virtualList.getMessageCount());
+    messagesDiv.dataset.renderLastIdentity = virtualList.getLastMessageIdentity();
+    if (!skipScrollbar) updateScrollbar();
+    return result;
+  }
+  // 降级路径（无虚拟列表的单测环境）：按稳定身份去重后直接插入 DOM。
   const filtered = filterUnrenderedHistoryMessages(messages, listRenderedMessageIdentities());
   if (filtered.messages.length === 0) {
     return { prependedCount: 0, skippedCount: filtered.skippedCount };
   }
-  const preserveScroll = options.preserveScroll !== false;
-  const skipScrollbar = options.skipScrollbar === true;
   const welcome = messagesDiv.querySelector('.welcome-msg');
   if (welcome) welcome.remove();
   const historyBanner = messagesDiv.querySelector('.history-banner');
   const insertBeforeNode = historyBanner?.nextSibling || messagesDiv.firstChild;
   const frag = document.createDocumentFragment();
-  const existingCount = countRenderedMessages();
-  const totalCountAfterPrepend = existingCount + filtered.messages.length;
-  // 错误示范：不要用 filtered 内部 index 判断是否靠尾；占位策略必须基于插入后的全局位置。
-  filtered.messages.forEach((m, index) => {
-    const globalIndex = existingCount + index;
-    frag.appendChild(createMessageElementForRender(m, globalIndex, totalCountAfterPrepend));
+  filtered.messages.forEach((m) => {
+    frag.appendChild(createMessageElementForRender(m));
   });
   if (!preserveScroll) {
     messagesDiv.insertBefore(frag, insertBeforeNode);

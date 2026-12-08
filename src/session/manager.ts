@@ -29,10 +29,12 @@ import { getSessionIdFromUrl, syncSessionToUrl } from './session-url';
 import type { SnapshotStreamingEnd } from '../ui/chat/streaming-diagnostics';
 import { streamingRenderScheduler } from '../ui/chat/streaming-render-scheduler';
 import { countRenderedMessages, isMessageRenderComplete, hasUnrenderedSnapshotUserMessages } from '../ui/chat/dom';
+import { getActiveVirtualMessageList } from '../ui/chat/virtual-list-registry';
 import { shouldPreserveStreamingSnapshot } from './session-snapshot-policy';
 import { renderComposerRunState } from '../ui/chat/composer-run-state';
+import { annotateTurnStartedAtMessages } from '../ui/message-meta-bar';
 import {
-  createMessageRenderFingerprint,
+  createMessageFingerprints,
   isEquivalentSnapshotRender,
 } from '../ui/chat/render-performance-policy';
 import { reportHistoryWindowDivergence } from './history-window-diagnostics';
@@ -73,12 +75,13 @@ export { shouldRestoreSessionScrollBookmark };
 // 记录消息区视口，定位快照重绘导致的滚动回退。
 function getMessageViewportDebug(): Record<string, number | null> {
   const messagesDiv = getMessagesDiv();
-  if (!messagesDiv) return { scrollTop: null, scrollHeight: null, clientHeight: null, childCount: null };
+  if (!messagesDiv) return { scrollTop: null, scrollHeight: null, clientHeight: null, childCount: null, renderedCount: null };
   return {
     scrollTop: Number(messagesDiv.scrollTop.toFixed(2)),
     scrollHeight: Number(messagesDiv.scrollHeight.toFixed(2)),
     clientHeight: Number(messagesDiv.clientHeight.toFixed(2)),
     childCount: messagesDiv.children.length,
+    renderedCount: countRenderedMessages(),
   };
 }
 let _ensureStreamingPlaceholderVisible: (() => void) | null = null;
@@ -416,10 +419,13 @@ export function resetChatView(agent?: string): void {
   if (chatTitle) chatTitle.textContent = '新会话';
   _updateCwdBadge?.();
   if (messagesDiv) {
+    getActiveVirtualMessageList()?.reset();
     messagesDiv.innerHTML = _buildWelcomeMarkup?.(baseAgent) || '';
     // 空视图不属于任何会话：必须同步清掉渲染归属与指纹，避免旧值被后续等价快照跳过误用。
     delete messagesDiv.dataset.renderSessionId;
     delete messagesDiv.dataset.renderSnapshotKey;
+    delete messagesDiv.dataset.renderMessageCount;
+    delete messagesDiv.dataset.renderLastIdentity;
   }
   _setStatsDisplay?.(null);
   _renderPendingAttachments?.();
@@ -532,7 +538,9 @@ export function applySessionSnapshot(snapshot: any, options: any = {}): void {
   // 重复全量重绘会作废已有进度，并在队列尾部成倍放大数据集（日志现场为连续两轮 57 批渲染）。
   const snapshotMessages: any[] = Array.isArray(snapshot.messages) ? snapshot.messages : [];
   rememberTerminalMessages(snapshot.sessionId, snapshotMessages);
-  const incomingRenderKey = createMessageRenderFingerprint(snapshotMessages);
+  // 先补齐缺失的 turnStartedAt 再做单次指纹计算，确保 manager、message-renderer 与虚拟列表共享同一份逐条与整表指纹。
+  annotateTurnStartedAtMessages(snapshotMessages);
+  const { snapshotKey: incomingRenderKey, itemFingerprints: incomingItemFingerprints } = createMessageFingerprints(snapshotMessages);
   const renderTargetDiv = getMessagesDiv();
   const equivalentSnapshotRender = !forceRender && isEquivalentSnapshotRender({
     isCurrentSession,
@@ -585,7 +593,7 @@ export function applySessionSnapshot(snapshot: any, options: any = {}): void {
         loadContext: options.loadContext || null,
         isCurrentSession,
         source: options.renderSource || 'session_snapshot',
-      }), forceRender });
+      }), forceRender, snapshotKey: incomingRenderKey, itemFingerprints: incomingItemFingerprints });
       logSessionLoadDebug('load:apply-snapshot:rendered', {
         sessionId: snapshot.sessionId || null,
         messageCount: Array.isArray(snapshot.messages) ? snapshot.messages.length : 0,

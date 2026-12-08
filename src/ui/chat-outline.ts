@@ -1,12 +1,18 @@
+import { getActiveVirtualMessageList } from './chat/virtual-list-registry';
+import { resolveLogicalMessageIdentity } from './chat/virtual-message-keys';
+
 interface ChatOutlineControllerOptions {
   button: HTMLElement | null;
   messages: HTMLElement | null;
+  /** 跳转到历史消息时通知外层暂停贴底跟随（避免反向依赖 state/scrollbar）。 */
+  onJumpToMessage?: () => void;
 }
 
 interface OutlineItem {
   id: string;
   text: string;
-  element: HTMLElement;
+  element: HTMLElement | null;
+  messageIndex?: number;
 }
 
 export interface OutlineViewportSnapshot {
@@ -74,6 +80,27 @@ function ensureOutlineId(element: HTMLElement): string {
 
 function collectUserMessages(messages: HTMLElement | null): OutlineItem[] {
   if (!messages) return [];
+  const virtualList = getActiveVirtualMessageList();
+  if (virtualList?.isActive()) {
+    const items: OutlineItem[] = [];
+    const logicalMessages = virtualList.getMessages();
+    logicalMessages.forEach((msg, messageIndex) => {
+      if (msg?.role !== 'user') return;
+      const text = String(msg.content || '').replace(/\s+/g, ' ').trim();
+      if (!text) return;
+      const identity = resolveLogicalMessageIdentity(msg);
+      const id = identity ? `chat-outline-message-${identity}-${messageIndex}` : `chat-outline-idx-${messageIndex}`;
+      items.push({ id, text, element: virtualList.getElementByIndex(messageIndex), messageIndex });
+    });
+    // 追加尾部常规流中的乐观用户消息（尚未进入虚拟列表快照）。
+    for (const child of Array.from(messages.children)) {
+      if (!(child instanceof HTMLElement) || !child.classList.contains('msg') || !child.classList.contains('user')) continue;
+      const text = getMessageText(child);
+      if (!text) continue;
+      items.push({ id: ensureOutlineId(child), text, element: child });
+    }
+    return items;
+  }
   return Array.from(messages.querySelectorAll<HTMLElement>('.msg.user'))
     .map((element) => ({ element, text: getMessageText(element), id: ensureOutlineId(element) }))
     .filter((item) => item.text.length > 0);
@@ -93,7 +120,7 @@ export function createChatOutlineController(options: ChatOutlineControllerOption
   let observer: MutationObserver | null = null;
   let pendingMutationFrame: number | null = null;
   let lastRenderedSignature = '';
-  const targetsByOutlineId = new Map<string, HTMLElement>();
+  const targetsByOutlineId = new Map<string, OutlineItem>();
 
   function isOpen(): boolean {
     return !panel.hidden;
@@ -136,19 +163,39 @@ export function createChatOutlineController(options: ChatOutlineControllerOption
     }
     lastRenderedSignature = nextSignature;
     targetsByOutlineId.clear();
-    items.forEach((item) => targetsByOutlineId.set(item.id, item.element));
+    items.forEach((item) => targetsByOutlineId.set(item.id, item));
 
     let activeIndex = items.length - 1;
     if (messages && items.length > 0) {
-      const containerRect = messages.getBoundingClientRect();
-      activeIndex = resolveOutlineFocusIndex({
-        scrollTop: messages.scrollTop,
-        scrollHeight: messages.scrollHeight,
-        clientHeight: messages.clientHeight,
-        containerTop: containerRect.top,
-        containerHeight: containerRect.height || messages.clientHeight,
-        itemTops: items.map((item) => item.element.getBoundingClientRect().top),
-      });
+      const virtualList = getActiveVirtualMessageList();
+      if (virtualList?.isActive()) {
+        const distanceFromBottom = messages.scrollHeight - messages.scrollTop - messages.clientHeight;
+        if (distanceFromBottom <= OUTLINE_BOTTOM_THRESHOLD_PX) {
+          activeIndex = items.length - 1;
+        } else {
+          const anchor = virtualList.getVisibleAnchor(messages);
+          const anchorMessageIndex = anchor?.index ?? 0;
+          activeIndex = 0;
+          for (let i = 0; i < items.length; i += 1) {
+            const msgIdx = items[i].messageIndex;
+            if (typeof msgIdx === 'number' && msgIdx <= anchorMessageIndex) {
+              activeIndex = i;
+            } else if (typeof msgIdx === 'number') {
+              break;
+            }
+          }
+        }
+      } else {
+        const containerRect = messages.getBoundingClientRect();
+        activeIndex = resolveOutlineFocusIndex({
+          scrollTop: messages.scrollTop,
+          scrollHeight: messages.scrollHeight,
+          clientHeight: messages.clientHeight,
+          containerTop: containerRect.top,
+          containerHeight: containerRect.height || messages.clientHeight,
+          itemTops: items.map((item) => item.element?.getBoundingClientRect().top ?? 0),
+        });
+      }
     }
 
     panel.innerHTML = '';
@@ -217,17 +264,34 @@ export function createChatOutlineController(options: ChatOutlineControllerOption
           }
         });
       });
-      observer.observe(messages, { childList: true });
+      // 虚拟化模式下增量快照与历史分页仅变更舞台内部子节点及 #messages 的 data-render-* 属性，因此需同时监听属性。
+      observer.observe(messages, {
+        childList: true,
+        attributes: true,
+        attributeFilter: ['data-render-snapshot-key', 'data-render-message-count', 'data-render-last-identity'],
+      });
     }
   }
 
-  function scrollToOutlineId(outlineId: string): void {
-    const target = targetsByOutlineId.get(outlineId) || null;
-    if (!target) return;
-    target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  function highlightOutlineTarget(target: HTMLElement): void {
     target.classList.remove('msg-outline-highlight');
     window.setTimeout(() => target.classList.add('msg-outline-highlight'), 20);
     window.setTimeout(() => target.classList.remove('msg-outline-highlight'), 1500);
+  }
+
+  function scrollToOutlineId(outlineId: string): void {
+    const item = targetsByOutlineId.get(outlineId) || null;
+    if (!item) return;
+    // 大纲显式跳转到指定历史消息时暂停贴底跟随，防止后续图片加载或快照把视口拽回末尾。
+    options.onJumpToMessage?.();
+    const virtualList = getActiveVirtualMessageList();
+    if (typeof item.messageIndex === 'number' && virtualList?.isActive()) {
+      virtualList.setFollowBottom(false);
+      virtualList.scrollToIndex(item.messageIndex, 'center', highlightOutlineTarget);
+    } else if (item.element) {
+      item.element.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      highlightOutlineTarget(item.element);
+    }
     close();
   }
 

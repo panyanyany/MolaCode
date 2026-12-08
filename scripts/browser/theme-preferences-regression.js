@@ -307,7 +307,7 @@ async (page) => {
       assert(await view.evaluate(() => {
         const chat = document.querySelector('.messages').getBoundingClientRect();
         const input = document.querySelector('.input-area').getBoundingClientRect();
-        const user = document.querySelector('.messages > .msg.user');
+        const user = document.querySelector('.messages .msg.user');
         const assistant = document.querySelector('#streaming-msg');
         const fillsRow = message => {
           const bubble = message.querySelector('.msg-bubble');

@@ -3,6 +3,7 @@ import { updateCachedSession } from '../session/cache';
 import { logCodexSteeringDebug } from './session-debug';
 import type { ChatMessage } from './chat/types';
 import type { appendUserMessage } from './chat/message-element';
+import { countRenderedMessages, getLastRenderedMessageIdentity } from './chat/dom';
 import { recordTraffic } from '../diagnostics/session-recorder';
 
 interface SteeringSnapshot {
@@ -78,9 +79,9 @@ export function sendRuntimeSteeringMessage(sessionId: string, text: string, opti
     clientMessageId,
     currentSessionRunning: !!sessionState.currentSessionRunning,
     isGenerating: !!composeState.isGenerating,
-    domMessageCount: document.querySelectorAll('#messages .msg').length,
+    domMessageCount: countRenderedMessages(),
     domAssistantCount: document.querySelectorAll('#messages .msg.assistant').length,
-    lastDomIdentity: document.querySelector('#messages .msg:last-child')?.getAttribute('data-message-identity') || null,
+    lastDomIdentity: getLastRenderedMessageIdentity(),
   });
   const cachedAfterSteer = sessionState.sessionCache.get(sessionId) as { snapshot?: SteeringSnapshot; version?: string } | undefined;
   const cachedAfterSteerMessages = Array.isArray(cachedAfterSteer?.snapshot?.messages)

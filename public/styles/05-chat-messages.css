@@ -17,6 +17,8 @@
   gap: 10px;
   -webkit-overflow-scrolling: touch;
   overscroll-behavior: contain;
+  /* 禁用浏览器原生滚动锚点，避免与虚拟列表/前置历史插入抢夺 scrollTop 导致视口骤跳。 */
+  overflow-anchor: none;
   -ms-overflow-style: none;
   scrollbar-width: none;
   transition: opacity 80ms ease;
@@ -26,6 +28,24 @@
   pointer-events: none;
 }
 .messages::-webkit-scrollbar { display: none; }
+/* 虚拟列表舞台与定位行：保持常规流尾部（#streaming-msg 等）不受虚拟卸载影响 */
+.messages-virtual-list {
+  position: relative;
+  width: 100%;
+  flex-shrink: 0;
+}
+.messages-virtual-item {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+}
+/* 虚拟行滚动进出视口时禁止重复播放 fadeIn，避免上下滑动闪烁 */
+.messages-virtual-item > .msg {
+  animation: none;
+}
 /* Custom scrollbar */
 .custom-scrollbar {
   position: absolute;
@@ -311,24 +331,6 @@
   max-width: 90%;
   min-width: 0;
   animation: fadeIn 0.25s ease;
-}
-.msg.msg-deferred {
-  align-self: stretch;
-  animation: none;
-}
-.msg-render-placeholder {
-  width: 100%;
-  min-height: var(--deferred-message-height, 160px);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border: 1px dashed var(--border);
-  border-radius: 12px;
-  color: var(--text-muted);
-  background: var(--bg-secondary);
-  font: 12px/1.4 var(--font-ui);
-  text-align: center;
-  padding: 12px;
 }
 @keyframes fadeIn {
   from { opacity: 0; transform: translateY(6px); }

@@ -266,7 +266,7 @@ html[data-theme="molacode-light"] .session-item.active .session-item-agent-icon[
 }
 
 /* === 暖浅羊皮纸对话流（仅覆写颜色，不覆盖 12f 响应式边距与内边距） === */
-html[data-theme="molacode-light"] .messages > :is(.msg.user, .msg.assistant)::before {
+html[data-theme="molacode-light"] :is(.messages, .messages-virtual-item) > :is(.msg.user, .msg.assistant)::before {
   background: linear-gradient(180deg, rgba(24, 44, 32, 0.14), rgba(24, 44, 32, 0.02));
 }
 html[data-theme="molacode-light"] .msg.user .msg-avatar {

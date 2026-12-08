@@ -1,6 +1,8 @@
 import {
   AUTO_SCROLL_THRESHOLD_PX,
+  countRenderedMessages,
   getMessagesDiv,
+  getRenderedMessageElementsInOrder,
   getScrollBottomBtn,
   getScrollbarEl,
   getScrollbarThumb,
@@ -15,6 +17,7 @@ import { sessionState } from '../../state';
 import { recordCompletionScrollStage } from './completion-scroll-debug';
 import { ProgressiveScrollFollow } from './progressive-scroll-follow';
 import { getRenderEpoch } from './render-epoch';
+import { getActiveVirtualMessageList } from './virtual-list-registry';
 
 let autoScrollPinned = true;
 let progressiveFollow: ProgressiveScrollFollow | null = null;
@@ -45,6 +48,7 @@ export function isAutoScrollPinned(): boolean {
 export function beginProgressiveScrollFollow(epoch: number, followBottom: boolean): ProgressiveScrollFollow {
   progressiveFollow = new ProgressiveScrollFollow(epoch, followBottom);
   autoScrollPinned = followBottom;
+  getActiveVirtualMessageList()?.setFollowBottom(followBottom);
   return progressiveFollow;
 }
 
@@ -53,13 +57,15 @@ function getProgressiveScrollFollow(): ProgressiveScrollFollow | null {
   return progressiveFollow?.epoch === getRenderEpoch() ? progressiveFollow : null;
 }
 
-/** 仅在晚到布局把仍在跟随的视口推离底部时校正。 */
-export function restoreProgressiveBottomAfterResize(root: HTMLElement, source: 'image' | 'hydration'): boolean {
+/** 仅在晚到图片等异步布局把仍在跟随的视口推离底部时校正。 */
+export function restoreProgressiveBottomAfterResize(root: HTMLElement, source: 'image' = 'image'): boolean {
   const follow = getProgressiveScrollFollow();
   if (!follow?.following) return false;
   const distanceBefore = root.scrollHeight - root.clientHeight - root.scrollTop;
   if (distanceBefore > 1) {
-    root.scrollTop = root.scrollHeight;
+    const virtualList = getActiveVirtualMessageList();
+    if (virtualList?.isActive()) virtualList.scrollToBottom('auto');
+    else root.scrollTop = root.scrollHeight;
     recordCompletionScrollStage(sessionState.currentSessionId, 'async-layout-bottom-restore', {
       epoch: follow.epoch, source, distanceBefore: Math.round(distanceBefore),
       distanceAfter: Math.round(root.scrollHeight - root.clientHeight - root.scrollTop),
@@ -69,18 +75,39 @@ export function restoreProgressiveBottomAfterResize(root: HTMLElement, source: '
   return true;
 }
 
+/** 显式暂停贴底跟随（如大纲跳转到历史消息时），避免后续异步布局把视口拉回底部。 */
+export function pauseFollowBottom(source: string): void {
+  const follow = getProgressiveScrollFollow();
+  if (follow) {
+    const previous = follow.following;
+    follow.setFollowing(false, source);
+    recordFollowChange(follow, previous);
+  } else {
+    autoScrollPinned = false;
+    getActiveVirtualMessageList()?.setFollowBottom(false);
+  }
+}
+
 /** 只在明确的视口意图改变跟随状态时记录摘要。 */
 function recordFollowChange(follow: ProgressiveScrollFollow, previous: boolean): void {
   if (previous === follow.following) return;
   autoScrollPinned = follow.following;
+  getActiveVirtualMessageList()?.setFollowBottom(follow.following);
   recordCompletionScrollStage(sessionState.currentSessionId, 'scroll-follow-intent', {
     epoch: follow.epoch, following: follow.following, source: follow.intentSource,
   }, true);
 }
 
-/** 缓存书签是明确的视口恢复，后续异步布局沿用书签落点的跟随状态。 */
+/** 缓存书签是明确的视口恢复，经由虚拟器定位并取消在途滚底命令，后续异步布局沿用书签落点的跟随状态。 */
 export function restoreScrollBookmark(root: HTMLElement, bottomOffset: number): void {
-  root.scrollTop = Math.max(0, root.scrollHeight - bottomOffset);
+  const target = Math.max(0, root.scrollHeight - bottomOffset);
+  const nearBottom = (root.scrollHeight - root.clientHeight - target) <= AUTO_SCROLL_THRESHOLD_PX;
+  const virtualList = getActiveVirtualMessageList();
+  if (virtualList?.isActive()) {
+    virtualList.scrollToOffset(target, { followBottom: nearBottom });
+  } else {
+    root.scrollTop = target;
+  }
   const follow = getProgressiveScrollFollow();
   if (follow) {
     const previous = follow.following;
@@ -99,10 +126,9 @@ function recordProgressiveUserScroll(root: HTMLElement, direction: 'up' | 'down'
 }
 
 /**
- * 延迟复核滚动落点（只观测，不改行为）：`.msg` 启用 content-visibility 后，视口外消息
- * 使用占位估值（160px），滚近视口时被实际尺寸替换，scrollHeight 随之变化；
- * 若写完 scrollTop 后 scrollHeight 继续增长，落点就会停在最新消息上方。
- * `tailHeights` 记录尾部 5 条消息的真实高度，用于对照占位估值定位偏差来源。
+ * 延迟复核滚动落点（只观测，不改行为）：虚拟列表中未测量行先以估算高度占位，
+ * 滚动进入视口后由 ResizeObserver 实测修正；若写完 scrollTop 后 scrollHeight 继续变化，
+ * 可通过 `scrollHeightDelta` 与按逻辑序采样的 `tailHeights` 定位落点偏差来源。
  */
 export function logScrollLandingDebug(
   phase: string,
@@ -120,16 +146,16 @@ export function logScrollLandingDebug(
   const report = () => {
     requestAnimationFrame(() => requestAnimationFrame(() => {
       const { scrollTop, scrollHeight, clientHeight } = messagesDiv;
-      const tail = Array.from(messagesDiv.querySelectorAll<HTMLElement>('.msg')).slice(-5);
+      const tail = getRenderedMessageElementsInOrder(messagesDiv).slice(-5);
       logScrollDebug('scroll-landing:check', {
         sessionId: sessionState.currentSessionId || null,
         phase,
         before,
         after: { scrollTop: Math.round(scrollTop), scrollHeight: Math.round(scrollHeight), clientHeight },
-        // 正值说明渲染临近内容时占位被实际尺寸替换，贴底/落点计算因此偏短。
+        // 正值说明临近行实测高度大于估算值或晚到媒体撑高了列表。
         scrollHeightDelta: Math.round(scrollHeight - before.scrollHeight),
         distanceFromBottom: Math.max(0, Math.round(scrollHeight - clientHeight - scrollTop)),
-        renderedCount: messagesDiv.querySelectorAll('.msg').length,
+        renderedCount: countRenderedMessages(),
         tailHeights: tail.map((el) => el.offsetHeight),
       });
     }));
@@ -154,7 +180,9 @@ export function scrollToBottom(force = false): void {
     const follow = getProgressiveScrollFollow();
     if (scheduledEpoch !== getRenderEpoch() || (wasFollowing && follow?.following === false)) return;
     const before = messagesDiv.scrollTop;
-    messagesDiv.scrollTop = messagesDiv.scrollHeight;
+    const virtualList = getActiveVirtualMessageList();
+    if (virtualList?.isActive()) virtualList.scrollToBottom('auto');
+    else messagesDiv.scrollTop = messagesDiv.scrollHeight;
     logSessionDebug('scroll-write:auto-bottom', {
       sessionId: sessionState.currentSessionId || null,
       before,
@@ -168,7 +196,7 @@ export function scrollToBottom(force = false): void {
     }
     autoScrollPinned = true;
     updateScrollbar();
-    // 贴底写入一帧后复核：若 content-visibility 占位被实际尺寸替换，这里能看到 scrollHeight 增量与残留距底。
+    // 贴底写入两帧后复核：若临近行实测高度或晚到图片修正了总高度，这里能看到 scrollHeight 增量与残留距底。
     logScrollLandingDebug('auto-bottom');
   });
 }
@@ -369,7 +397,7 @@ export function setupScrollbar(): void {
       recordFollowChange(follow, false);
     }
     autoScrollPinned = true;
-    // 只加观测：平滑滚动目标在点击瞬间计算，滚动途中占位高度被实际尺寸替换会让落点偏短。
+    // 只加观测：虚拟列表中途实测高度变化时由 virtualList.scrollToBottom('smooth') 持续收敛到底部。
     const clickState = {
       scrollTop: messagesDiv.scrollTop,
       scrollHeight: messagesDiv.scrollHeight,
@@ -389,7 +417,12 @@ export function setupScrollbar(): void {
     // scrollend 表示平滑滚动真正停止；超时兜底覆盖未支持 scrollend 或滚动时间过长的浏览器。
     messagesDiv.addEventListener('scrollend', reportSettle, { once: true });
     setTimeout(reportSettle, 1500);
-    messagesDiv.scrollTo({ top: messagesDiv.scrollHeight, behavior: 'smooth' });
+    const virtualList = getActiveVirtualMessageList();
+    if (virtualList?.isActive()) {
+      virtualList.scrollToBottom('smooth');
+    } else {
+      messagesDiv.scrollTo({ top: messagesDiv.scrollHeight, behavior: 'smooth' });
+    }
     updateScrollbar();
   });
   document.addEventListener('mousemove', onDragMove);

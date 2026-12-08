@@ -247,3 +247,35 @@ test('Antigravity 提前结束保留已收到的输出，补读已有终态，�
     unconfirmedToolCount: 1, nativeClose: 'closed', exitCode: 0, signal: null,
   }]);
 });
+
+test('终态广播成功时 done 与 background_done 附带已提交 eventSequence，广播失败时省略以保留客户端兜底同步', () => {
+  // 1) broadcastSessionSnapshot 成功提交 eventSequence = 17 时，done 和 background_done 必须附带 eventSequence: 17
+  const okHarness = createBase({}, {
+    broadcastSessionSnapshot: (targetSession: any) => {
+      targetSession.eventSequence = 17;
+      return true;
+    },
+    shouldSendTaskCompletionNotification: () => true,
+  });
+  okHarness.viewer.sent = [];
+  okHarness.finalizer.finalizeProcess(okHarness.entry, 0, null);
+  const doneOk = okHarness.viewer.sent.find((msg: any) => msg.type === 'done');
+  const bgDoneOk = okHarness.viewer.sent.find((msg: any) => msg.type === 'background_done');
+  assert.equal(doneOk?.eventSequence, 17, '终态快照广播成功时 done 必须附带 eventSequence');
+  assert.equal(bgDoneOk?.eventSequence, 17, '终态快照广播成功时 background_done 必须附带 eventSequence');
+
+  // 2) broadcastSessionSnapshot 返回 false 时，done 和 background_done 必须省略 eventSequence
+  const failHarness = createBase({}, {
+    broadcastSessionSnapshot: (targetSession: any) => {
+      targetSession.eventSequence = 18;
+      return false;
+    },
+    shouldSendTaskCompletionNotification: () => true,
+  });
+  failHarness.viewer.sent = [];
+  failHarness.finalizer.finalizeProcess(failHarness.entry, 0, null);
+  const doneFail = failHarness.viewer.sent.find((msg: any) => msg.type === 'done');
+  const bgDoneFail = failHarness.viewer.sent.find((msg: any) => msg.type === 'background_done');
+  assert.equal('eventSequence' in (doneFail || {}), false, '终态快照广播失败时 done 不得附带 eventSequence');
+  assert.equal('eventSequence' in (bgDoneFail || {}), false, '终态快照广播失败时 background_done 不得附带 eventSequence');
+});

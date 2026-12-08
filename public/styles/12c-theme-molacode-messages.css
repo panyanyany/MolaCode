@@ -3,7 +3,7 @@ html[data-theme^="molacode"] .messages {
   padding: 10px var(--molacode-gutter) 14px;
   gap: 10px;
 }
-html[data-theme^="molacode"] .messages > :is(.msg.user, .msg.assistant) {
+html[data-theme^="molacode"] :is(.messages, .messages-virtual-item) > :is(.msg.user, .msg.assistant) {
   position: relative;
   display: grid;
   grid-template-columns: 24px minmax(0, 1fr);
@@ -13,7 +13,7 @@ html[data-theme^="molacode"] .messages > :is(.msg.user, .msg.assistant) {
   max-width: var(--molacode-content-width);
   gap: 2px 10px;
 }
-html[data-theme^="molacode"] .messages > :is(.msg.user, .msg.assistant)::before {
+html[data-theme^="molacode"] :is(.messages, .messages-virtual-item) > :is(.msg.user, .msg.assistant)::before {
   content: '';
   position: absolute;
   inset: 26px auto 2px 11px;

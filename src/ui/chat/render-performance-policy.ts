@@ -160,8 +160,11 @@ export function isStreamingRenderDelayExcessive(
   return actualDelayMs - requestedDelayMs >= STREAMING_RENDER_DELAY_TOLERANCE_MS;
 }
 
-export function createMessageRenderFingerprint(messages: Array<{
+export interface FingerprintableMessage {
   role?: unknown;
+  status?: unknown;
+  format?: unknown;
+  messageId?: unknown;
   content?: unknown;
   clientMessageId?: unknown;
   timestamp?: unknown;
@@ -169,15 +172,16 @@ export function createMessageRenderFingerprint(messages: Array<{
   attachments?: unknown;
   toolCalls?: unknown;
   retryAction?: unknown;
+  turnStartedAt?: unknown;
   firstResponseAt?: unknown;
   lastAppendedAt?: unknown;
   model?: unknown;
   displayModel?: unknown;
   agent?: unknown;
-}>): string {
-  // 指纹只留在内存中，用于避免等价快照重复清空并重绘消息列表。
-  // 直接遍历结构而不是 JSON.stringify：巨型 tool log 每次 stringify 都会产生数 MB 临时字符串并阻塞主线程。
-  let hash = 2166136261;
+}
+
+function appendStructuredFnv(initialHash: number, value: unknown): number {
+  let hash = initialHash;
   const appendText = (text: string) => {
     for (let index = 0; index < text.length; index += 1) {
       hash ^= text.charCodeAt(index);
@@ -185,37 +189,37 @@ export function createMessageRenderFingerprint(messages: Array<{
     }
   };
   /** 带类型标记的结构化 FNV；类型/长度边界可避免 "a,b" 与 ["a,b"] 碰撞。 */
-  const appendValue = (value: unknown, depth = 0): void => {
-    if (value == null) {
-      appendText(value === null ? 'n' : 'u');
+  const appendValue = (current: unknown, depth = 0): void => {
+    if (current == null) {
+      appendText(current === null ? 'n' : 'u');
       return;
     }
-    if (typeof value === 'string') {
-      appendText(`s${value.length}:`);
-      appendText(value);
+    if (typeof current === 'string') {
+      appendText(`s${current.length}:`);
+      appendText(current);
       return;
     }
-    if (typeof value === 'number' || typeof value === 'boolean' || typeof value === 'bigint') {
-      appendText(`${typeof value}:${String(value)};`);
+    if (typeof current === 'number' || typeof current === 'boolean' || typeof current === 'bigint') {
+      appendText(`${typeof current}:${String(current)};`);
       return;
     }
     if (depth >= 8) {
       // 会话消息不会合法出现更深结构；兜底序列化只保护极端旧数据，正常路径不分配大字符串。
-      appendText(`deep:${JSON.stringify(value)}`);
+      appendText(`deep:${JSON.stringify(current)}`);
       return;
     }
-    if (Array.isArray(value)) {
-      appendText(`a${value.length}[`);
-      value.forEach((item) => appendValue(item, depth + 1));
+    if (Array.isArray(current)) {
+      appendText(`a${current.length}[`);
+      current.forEach((item) => appendValue(item, depth + 1));
       appendText(']');
       return;
     }
-    if (typeof value !== 'object') {
-      appendText(`x${String(value)};`);
+    if (typeof current !== 'object') {
+      appendText(`x${String(current)};`);
       return;
     }
     // 错误示范：localeCompare 会受 ICU/locale 影响；指纹排序必须跨环境稳定。
-    const entries = Object.entries(value as Record<string, unknown>).sort(([left], [right]) => (
+    const entries = Object.entries(current as Record<string, unknown>).sort(([left], [right]) => (
       left < right ? -1 : left > right ? 1 : 0
     ));
     appendText(`o${entries.length}{`);
@@ -225,19 +229,55 @@ export function createMessageRenderFingerprint(messages: Array<{
     });
     appendText('}');
   };
-  messages.forEach((message) => {
-    appendValue(message.role);
-    appendValue(message.clientMessageId || message.timestamp);
-    appendValue(message.content);
-    appendValue(message.segments || []);
-    appendValue(message.attachments || []);
-    appendValue(message.toolCalls || []);
-    appendValue(message.retryAction || null);
-    appendValue(message.firstResponseAt);
-    appendValue(message.lastAppendedAt);
-    appendValue(message.model);
-    appendValue(message.displayModel);
-    appendValue(message.agent);
-  });
-  return `${messages.length}:${hash >>> 0}`;
+  appendValue(value, 0);
+  return hash;
+}
+
+/** 计算单条消息的结构化 FNV 指纹（含 status/messageId/turnStartedAt/format，避免终态切换被误判等价）。 */
+export function createSingleMessageFingerprint(message: FingerprintableMessage): string {
+  let hash = 2166136261;
+  hash = appendStructuredFnv(hash, message.role);
+  hash = appendStructuredFnv(hash, message.status);
+  hash = appendStructuredFnv(hash, message.format);
+  hash = appendStructuredFnv(hash, message.messageId);
+  hash = appendStructuredFnv(hash, message.clientMessageId || message.timestamp);
+  hash = appendStructuredFnv(hash, message.content);
+  hash = appendStructuredFnv(hash, message.segments || []);
+  hash = appendStructuredFnv(hash, message.attachments || []);
+  hash = appendStructuredFnv(hash, message.toolCalls || []);
+  hash = appendStructuredFnv(hash, message.retryAction || null);
+  hash = appendStructuredFnv(hash, message.turnStartedAt);
+  hash = appendStructuredFnv(hash, message.firstResponseAt);
+  hash = appendStructuredFnv(hash, message.lastAppendedAt);
+  hash = appendStructuredFnv(hash, message.model);
+  hash = appendStructuredFnv(hash, message.displayModel);
+  hash = appendStructuredFnv(hash, message.agent);
+  return String(hash >>> 0);
+}
+
+/** 由单条消息指纹 O(N) 聚合整表快照指纹，避免调用链多次重算大工具正文。 */
+export function combineMessageFingerprints(itemFingerprints: readonly string[]): string {
+  let hash = 2166136261;
+  for (let i = 0; i < itemFingerprints.length; i += 1) {
+    hash = appendStructuredFnv(hash, itemFingerprints[i]);
+  }
+  return `${itemFingerprints.length}:${hash >>> 0}`;
+}
+
+/** 单次遍历同时产出逐条指纹与整表快照指纹，供 manager -> message-renderer -> VirtualMessageList 共享复用。 */
+export function createMessageFingerprints(messages: readonly FingerprintableMessage[]): {
+  snapshotKey: string;
+  itemFingerprints: string[];
+} {
+  const itemFingerprints = messages.map((message) => createSingleMessageFingerprint(message));
+  return {
+    snapshotKey: combineMessageFingerprints(itemFingerprints),
+    itemFingerprints,
+  };
+}
+
+export function createMessageRenderFingerprint(messages: readonly FingerprintableMessage[]): string {
+  // 指纹只留在内存中，用于避免等价快照重复清空并重绘消息列表。
+  // 直接遍历结构而不是 JSON.stringify：巨型 tool log 每次 stringify 都会产生数 MB 临时字符串并阻塞主线程。
+  return createMessageFingerprints(messages).snapshotKey;
 }

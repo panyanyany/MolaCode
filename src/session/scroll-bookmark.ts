@@ -7,17 +7,21 @@ export type SessionScrollBookmark = {
   lastIdentity: string;
 };
 
-/** 从 DOM 提取轻量内容指纹：渲染指纹 + 消息数量 + 最后一条消息稳定 ID。 */
+/** 从 DOM 提取轻量内容指纹：优先读虚拟列表逻辑计数与末条身份，单测裸 DOM 回退读子节点。 */
 export function getSessionScrollContentKey(element: Element): {
   renderSnapshotKey: string;
   childCount: number;
   lastIdentity: string;
 } {
   const lastChild = element.lastElementChild;
+  const virtualCountAttr = element.getAttribute('data-render-message-count');
+  const virtualLastIdentityAttr = element.getAttribute('data-render-last-identity');
   return {
     renderSnapshotKey: element.getAttribute('data-render-snapshot-key') || '',
-    childCount: element.children.length,
-    lastIdentity: lastChild?.getAttribute('data-message-identity') || '',
+    childCount: virtualCountAttr !== null ? Number(virtualCountAttr) || 0 : element.children.length,
+    lastIdentity: virtualLastIdentityAttr !== null
+      ? virtualLastIdentityAttr
+      : (lastChild?.getAttribute('data-message-identity') || ''),
   };
 }
 

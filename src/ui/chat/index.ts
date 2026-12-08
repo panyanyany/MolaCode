@@ -32,4 +32,5 @@ export { prependHistoryMessages } from './history';
 export { appendToolCall, updateToolCall } from './tool-calls';
 export { appendUserMessage } from './message-element';
 export { appendSystemMessage, appendError } from './errors';
-export { scrollToBottom, updateScrollbar, setupScrollbar } from './scrollbar';
+export { scrollToBottom, updateScrollbar, setupScrollbar, pauseFollowBottom } from './scrollbar';
+export { countRenderedMessages, getLastRenderedMessageIdentity } from './dom';

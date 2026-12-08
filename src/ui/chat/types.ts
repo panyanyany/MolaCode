@@ -46,6 +46,10 @@ export interface RenderMessagesOptions {
   historyPending?: boolean;
   source?: string;
   loadContextReason?: string | null;
+  /** 调用方预计算好的整表指纹（避免 manager 与 renderer 重复遍历大工具日志）。 */
+  snapshotKey?: string;
+  /** 调用方预计算好的逐条指纹（透传给虚拟列表复用）。 */
+  itemFingerprints?: readonly string[];
   [key: string]: unknown;
 }
 

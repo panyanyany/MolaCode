@@ -1,5 +1,6 @@
 import { getDebugSettings, logScrollDebug } from '../session-debug';
 import { AUTO_SCROLL_THRESHOLD_PX, getMessagesDiv } from './dom';
+import { getActiveVirtualMessageList } from './virtual-list-registry';
 
 type Stage = { phase: string; elapsedMs: number; detail?: Record<string, unknown>; viewport?: ReturnType<typeof readCompletionViewport> };
 type BatchViewport = {
@@ -17,9 +18,24 @@ const LIMITED_STAGES = new Set(['message-hydration', 'scroll-follow-intent', 'as
 
 let trace: Trace | null = null;
 
-/** 顺序布局按可见上缘二分，避免大会话逐条读取布局。 */
+/** 顺序布局按可见上缘二分，虚拟化时直接读取已挂载虚拟窗口有序锚点，避免大会话逐条读取布局。 */
 export function readCompletionViewport(root: HTMLElement | null) {
   if (!root || typeof root.getBoundingClientRect !== 'function') return null;
+  const { scrollTop, scrollHeight, clientHeight } = root;
+  const distanceFromBottom = Math.max(0, scrollHeight - clientHeight - scrollTop);
+  const virtualList = getActiveVirtualMessageList();
+  if (virtualList?.isActive() && root === getMessagesDiv()
+    && (!root.dataset.renderSessionId || root.dataset.renderSessionId === virtualList.getSessionId())) {
+    const anchor = virtualList.getVisibleAnchor(root);
+    return {
+      scrollTop: Math.round(scrollTop), scrollHeight, clientHeight, distanceFromBottom: Math.round(distanceFromBottom),
+      pageScrollTop: document.scrollingElement?.scrollTop ?? null,
+      nearBottom: distanceFromBottom <= AUTO_SCROLL_THRESHOLD_PX, renderedCount: virtualList.getMessageCount(),
+      mountedCount: virtualList.getMountedItemCount(),
+      anchorId: anchor ? anchor.element.dataset.messageIdentity || anchor.element.dataset.assistantMessageId || null : null,
+      anchorOffset: anchor ? anchor.offsetTop : null,
+    };
+  }
   const top = root.getBoundingClientRect().top + root.clientTop;
   let low = 0;
   let high = root.children.length;
@@ -30,8 +46,6 @@ export function readCompletionViewport(root: HTMLElement | null) {
   }
   const anchor = root.children[low] as HTMLElement | undefined;
   const box = anchor?.getBoundingClientRect();
-  const { scrollTop, scrollHeight, clientHeight } = root;
-  const distanceFromBottom = Math.max(0, scrollHeight - clientHeight - scrollTop);
   const visible = box && box.top < top + clientHeight;
   return {
     scrollTop: Math.round(scrollTop), scrollHeight, clientHeight, distanceFromBottom: Math.round(distanceFromBottom),

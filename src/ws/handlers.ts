@@ -1,6 +1,7 @@
 import type { ChatMessage, ChatTextDelta } from '../ui/chat/types';
 import { chatImageCache } from '../ui/chat/generated-image-cache';
 import { beginCompletionScrollTrace, recordCompletionScrollStage } from '../ui/chat/completion-scroll-debug';
+import { getRenderedMessageElementsInOrder } from '../ui/chat/dom';
 // === Server Message Handlers ===
 // Dispatches WebSocket messages from the server to the correct handler.
 import {
@@ -1382,15 +1383,17 @@ function handleTextDeltaMessage(msg: ChatTextDelta): void {
   const phase = msg.phase === 'process' ? 'process' : msg.phase === 'final' ? 'final' : undefined;
   // 开关关闭时不构造 DOM 顺序摘要，避免高频文字增量拖慢流式渲染。
   if (_d!.sessionState.currentAgent === 'codex' && isCodexBubbleDebugEnabled()) {
+    const orderedDomMessages = getRenderedMessageElementsInOrder();
+    const streamingEl = document.getElementById('streaming-msg');
     logCodexBubbleDebug('text-delta-received', {
       sessionId: msg.sessionId || _d!.sessionState.currentSessionId || null,
       textLength: String(msg.text || '').length,
       phase: phase || 'default',
-      assistantCount: document.querySelectorAll('#messages .msg.assistant').length,
-      streamingMessageIndex: Array.from(document.querySelectorAll('#messages .msg')).indexOf(document.getElementById('streaming-msg')),
+      assistantCount: orderedDomMessages.filter((item) => item.classList.contains('assistant')).length,
+      streamingMessageIndex: streamingEl ? orderedDomMessages.indexOf(streamingEl) : -1,
       pendingTextLength: _d!.composeState.pendingText.length,
-      activeBubbleId: document.getElementById('streaming-msg')?.getAttribute('data-bubble-id') || null,
-      domMessageOrder: Array.from(document.querySelectorAll('#messages .msg')).slice(-12).map((item) => ({
+      activeBubbleId: streamingEl?.getAttribute('data-bubble-id') || null,
+      domMessageOrder: orderedDomMessages.slice(-12).map((item) => ({
         role: item.classList.contains('assistant') ? 'assistant' : item.classList.contains('user') ? 'user' : 'system',
         identity: item.getAttribute('data-message-identity') || null,
         bubbleId: item.getAttribute('data-bubble-id') || null,
@@ -1720,6 +1723,19 @@ function handleErrorMessage(msg: any): void {
   }
 }
 
+/** 判断本轮终态有序事件是否已在当前客户端完整落地，避免 done/background_done 重复发起强制 HTTP 拉取。 */
+function hasAppliedTerminalSequence(sessionId: string | null | undefined, eventSequence: unknown): boolean {
+  if (!sessionId || typeof eventSequence !== 'number' || !Number.isSafeInteger(eventSequence) || eventSequence <= 0) {
+    return false;
+  }
+  if (sessionSynchronizer.needsSnapshot(sessionId) || sessionSynchronizer.getStatus(sessionId) !== 'synced') {
+    return false;
+  }
+  if (sessionSynchronizer.getLastAppliedSeq(sessionId) < eventSequence) return false;
+  const cached = _d?.sessionState.sessionCache.get(sessionId)?.snapshot;
+  return !!cached && cached.isRunning === false;
+}
+
 function handleBackgroundDoneMessage(msg: any): void {
   recordCompletionScrollStage(msg.sessionId, 'background-done', {
     activeLoadRequestId: _d!.sessionState.activeSessionLoad?.loadRequestId ?? null,
@@ -1752,14 +1768,26 @@ function handleBackgroundDoneMessage(msg: any): void {
     } else {
       _d!.setCurrentSessionRunningState(false);
     }
+    const alreadyApplied = hasAppliedTerminalSequence(msg.sessionId, msg.eventSequence);
+    const completionSyncInFlight = _d!.sessionState.activeSessionLoad?.sessionId === msg.sessionId
+      && _d!.sessionState.activeSessionLoad?.context?.reason === 'completion_sync';
     updateCachedSession(msg.sessionId, (snapshot) => {
       snapshot.isRunning = false;
     });
-    _d!.openSession(msg.sessionId, {
-      forceSync: true,
-      blocking: false,
-      context: createSessionLoadContext('background_task_sync'),
-    });
+    if (alreadyApplied || completionSyncInFlight) {
+      logSessionFlow('background-done:skip-redundant-sync', {
+        sessionId: msg.sessionId || null,
+        eventSequence: msg.eventSequence ?? null,
+        lastAppliedSeq: sessionSynchronizer.getLastAppliedSeq(msg.sessionId),
+        reason: alreadyApplied ? 'terminal_event_already_applied' : 'completion_sync_in_flight',
+      });
+    } else {
+      _d!.openSession(msg.sessionId, {
+        forceSync: true,
+        blocking: false,
+        context: createSessionLoadContext('background_task_sync'),
+      });
+    }
   }
   // 非当前会话完成时，服务端已完成广播会带来权威列表；再请求一次只会造成重复 preload 和无效主线程开销。
   else {
@@ -1943,6 +1971,7 @@ const SERVER_MESSAGE_HANDLERS: Record<string, (msg: any) => void | SnapshotAppli
   done: (msg) => {
     const sessionId = msg.sessionId || _d!.sessionState.currentSessionId;
     recordCompletionScrollStage(sessionId, 'done');
+    const alreadyApplied = hasAppliedTerminalSequence(msg.sessionId, msg.eventSequence);
     // 终态只更新运行状态。用增量入口会在失败系统消息后造出新的空白 assistant。
     if (sessionId && _d!.sessionState.sessionCache.get(sessionId)?.snapshot.isRunning) {
       updateCachedSession(sessionId, snapshot => { snapshot.isRunning = false; });
@@ -1966,7 +1995,13 @@ const SERVER_MESSAGE_HANDLERS: Record<string, (msg: any) => void | SnapshotAppli
     if (sessionId) streamingReconciler.clear(String(sessionId).trim());
     if (isActiveSessionScopedMessage(msg)) {
       _d!.finishGenerating(msg.sessionId, 'done');
-      if (msg.sessionId) {
+      if (msg.sessionId && alreadyApplied) {
+        logSessionFlow('ws:done:skip-redundant-completion-sync', {
+          sessionId: msg.sessionId,
+          eventSequence: msg.eventSequence ?? null,
+          lastAppliedSeq: sessionSynchronizer.getLastAppliedSeq(msg.sessionId),
+        });
+      } else if (msg.sessionId) {
         logSessionFlow('ws:done:request-completion-sync', {
           sessionId: msg.sessionId,
           label: '正在同步最终回复…',

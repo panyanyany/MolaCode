@@ -6,6 +6,7 @@ import { createUserInputPanel, type InlineQuestionMount } from './user-input-pan
 import { createQuestionHistoryElement } from './user-input-card';
 import { questionHistorySegmentSchema } from '../shared/question-history';
 import { userInputStateSchema, userInputResultSchema, type UserInputRequest } from '../shared/user-input';
+import { getActiveVirtualMessageList } from './chat/virtual-list-registry';
 
 let panel: ReturnType<typeof createUserInputPanel> | null = null;
 const questionMountSelector = '.msg.assistant, .msg-bubble, [data-question-batch-id], [data-live-question-batch-id]';
@@ -103,8 +104,20 @@ export function setupSessionUserInput(): void {
       }
     },
   });
+  const pinnedBySession = new Map<string, string[]>();
+  const syncPinnedQuestionBubbles = () => {
+    const currentId = sessionState.currentSessionId || '';
+    const ids = currentId ? (pinnedBySession.get(currentId) ?? []) : [];
+    getActiveVirtualMessageList()?.setPinnedAssistantMessageIds(ids);
+  };
   onWsEvent('user_input_state', raw => {
     const message = userInputStateSchema.parse(raw);
+    const activeIds = message.requests
+      .filter(req => (req.status === 'pending' || req.status === 'stopping') && typeof req.assistantMessageId === 'string' && req.assistantMessageId)
+      .map(req => req.assistantMessageId as string);
+    if (activeIds.length > 0) pinnedBySession.set(message.sessionId, activeIds);
+    else pinnedBySession.delete(message.sessionId);
+    syncPinnedQuestionBubbles();
     panel?.receive(message.sessionId, message.requests);
   });
   onWsEvent('user_input_result', raw => {
@@ -135,8 +148,8 @@ export function setupSessionUserInput(): void {
     observer.observe(messages, { childList: true, subtree: true, attributes: true,
       attributeFilter: ['data-assistant-message-id', 'data-session-id', 'data-render-session-id'] });
   }
-  subscribeAuthToken(() => panel?.reset());
-  subscribeWorkspaceContext(() => panel?.activate(sessionState.currentSessionId));
+  subscribeAuthToken(() => { pinnedBySession.clear(); syncPinnedQuestionBubbles(); panel?.reset(); });
+  subscribeWorkspaceContext(() => { syncPinnedQuestionBubbles(); panel?.activate(sessionState.currentSessionId); });
   panel.activate(sessionState.currentSessionId);
   panel.connection(!!connectionState.authToken && connectionState.ws?.readyState === WebSocket.OPEN);
 }

@@ -25,7 +25,7 @@ export type ProcessFinalizerDeps = {
   sendNotification?: (title: string, body: string) => void;
   shouldSendTaskCompletionNotification?: (context: Record<string, any>) => boolean;
   plog?: PlogFn;
-  broadcastSessionSnapshot: (session: SessionLike, entry: RuntimeEntryLike | null, overrides?: Record<string, unknown>, options?: { turnTerminal: boolean }) => void;
+  broadcastSessionSnapshot: (session: SessionLike, entry: RuntimeEntryLike | null, overrides?: Record<string, unknown>, options?: { turnTerminal: boolean }) => boolean | void;
   broadcastPrebuiltSessionList: (input: Record<string, any>) => { uniqueClientCount: number };
   buildCodexTurnAssistantMessages: (entry: RuntimeEntryLike, now: string) => RuntimeEntryLike[];
   clearCodexRuntimeForCarryover: (session: SessionLike, reason: string, entry?: RuntimeEntryLike | null) => string | null;
@@ -323,7 +323,11 @@ export function createProcessFinalizer(deps: ProcessFinalizerDeps) {
         lastAssistantToolCallCount: lastMessage?.role === 'assistant' && Array.isArray(lastMessage.toolCalls) ? lastMessage.toolCalls.length : null,
       });
     }
-    broadcastSessionSnapshot(session, entry, {}, { turnTerminal: true });
+    const terminalBroadcastOk = broadcastSessionSnapshot(session, entry, {}, { turnTerminal: true });
+    // 只有终态有序事件实际提交并广播成功时，才把 eventSequence 附到 done/background_done 供客户端去重。
+    const terminalEventSequence = terminalBroadcastOk !== false && Number.isSafeInteger(session.eventSequence) && session.eventSequence > 0
+      ? session.eventSequence
+      : null;
 
     plog?.(hasNonZeroExit ? 'WARN' : 'INFO', 'process_complete', {
       sessionId: sessionId.slice(0, 8),
@@ -399,6 +403,7 @@ export function createProcessFinalizer(deps: ProcessFinalizerDeps) {
       sessionId,
       totalCost: session.totalCost || 0,
       totalUsage: session.totalUsage || null,
+      ...(terminalEventSequence !== null ? { eventSequence: terminalEventSequence } : {}),
     });
     // 会话列表只构建一次再分发给所有人：forceRefresh 会绕过 TTL 缓存，按客户端逐个重建会成倍占用事件循环。
     const listBuildStartedAt = Date.now();
@@ -445,6 +450,7 @@ export function createProcessFinalizer(deps: ProcessFinalizerDeps) {
           error: completionError || null,
           costUsd: entry.lastCost ?? null,
           responseLen: String(entry.fullText || '').length,
+          ...(terminalEventSequence !== null ? { eventSequence: terminalEventSequence } : {}),
         });
       }
       const notifyTitle = runtimeFailed ? 'webcoding 任务失败' : 'webcoding 任务完成';

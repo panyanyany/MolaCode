@@ -20,7 +20,7 @@ import {
 import type { StreamingDebugTarget } from './streaming-debug';
 import { streamingRenderScheduler } from './streaming-render-scheduler';
 import { copyText } from './clipboard';
-import { getAbortBtn, getMessagesDiv, getMsgInput, getSendBtn } from './dom';
+import { getAbortBtn, getMessagesDiv, getMsgInput, getRenderedMessageElementsInOrder, getSendBtn } from './dom';
 import { renderComposerRunState } from './composer-run-state';
 import { renderMarkdown } from './markdown';
 import { createMsgElement, createTextSegmentElement } from './message-element';
@@ -34,6 +34,7 @@ import {
 } from './render-performance-policy';
 import { isAutoScrollPinned, scrollToBottom } from './scrollbar';
 import { createStreamingDiagnostics } from './streaming-diagnostics';
+import { getActiveVirtualMessageList } from './virtual-list-registry';
 import type { AssistantSegment, ChatMessage } from './types';
 
 let streamingBubbleSequence = 0;
@@ -75,7 +76,7 @@ export const recordStreamingDeltaMetrics = streamingDiagnostics.recordDelta;
 
 function summarizeDomMessages(messagesDiv: HTMLElement | null): unknown[] {
   if (!messagesDiv) return [];
-  return Array.from(messagesDiv.querySelectorAll('.msg')).slice(-12).map((message, index) => ({
+  return getRenderedMessageElementsInOrder(messagesDiv).slice(-12).map((message, index) => ({
     index,
     role: message.classList.contains('assistant') ? 'assistant' : message.classList.contains('user') ? 'user' : 'system',
     identity: message.getAttribute('data-message-identity') || null,
@@ -142,16 +143,34 @@ function appendNewStreamingMessage(messagesDiv: HTMLElement, assistantMessageId?
 }
 
 function adoptLastAssistantAsStreaming(messagesDiv: HTMLElement): boolean {
-  if (!(messagesDiv.lastElementChild instanceof HTMLElement) || !messagesDiv.lastElementChild.classList.contains('assistant')) {
-    return false;
+  let target: HTMLElement | null = null;
+  const lastChild = messagesDiv.lastElementChild;
+  if (lastChild instanceof HTMLElement && lastChild.classList.contains('assistant')) {
+    target = lastChild;
+  } else if (lastChild instanceof HTMLElement && lastChild.classList.contains('messages-virtual-list')) {
+    // 仅当 #messages 末尾就是虚拟舞台（其后没有新发的用户气泡等常规流节点）时，
+    // 才允许把虚拟列表尾部运行中的助手消息移出至尾部常规流作为 #streaming-msg，避免重复气泡。
+    const virtualList = getActiveVirtualMessageList();
+    if (virtualList?.isActive()) {
+      const detached = virtualList.detachTailAssistantToLiveFlow(sessionState.currentSessionId || null);
+      if (detached) {
+        messagesDiv.appendChild(detached);
+        // 尾部流式气泡已移出虚拟舞台，必须失效旧快照指纹，确保终态快照到来时按最新状态重新收敛进虚拟列表。
+        delete messagesDiv.dataset.renderSnapshotKey;
+        messagesDiv.dataset.renderMessageCount = String(virtualList.getMessageCount());
+        messagesDiv.dataset.renderLastIdentity = virtualList.getLastMessageIdentity();
+        target = detached;
+      }
+    }
   }
-  messagesDiv.lastElementChild.id = 'streaming-msg';
-  delete messagesDiv.lastElementChild.dataset.freshStreamingPlaceholder;
-  if (!messagesDiv.lastElementChild.dataset.bubbleId) {
-    messagesDiv.lastElementChild.dataset.bubbleId = `bubble-${++streamingBubbleSequence}`;
+  if (!target) return false;
+  target.id = 'streaming-msg';
+  delete target.dataset.freshStreamingPlaceholder;
+  if (!target.dataset.bubbleId) {
+    target.dataset.bubbleId = `bubble-${++streamingBubbleSequence}`;
   }
-  if (sessionState.currentSessionId) messagesDiv.lastElementChild.dataset.sessionId = sessionState.currentSessionId;
-  ensureBubbleHasPlaceholder(messagesDiv.lastElementChild.querySelector('.msg-bubble'));
+  if (sessionState.currentSessionId) target.dataset.sessionId = sessionState.currentSessionId;
+  ensureBubbleHasPlaceholder(target.querySelector('.msg-bubble'));
   return true;
 }
 
@@ -204,8 +223,10 @@ export function startGenerating(source = 'unknown'): void {
       domMessages: summarizeDomMessages(messagesDiv),
     });
   }
-  if (!activeStreaming && messagesDiv?.lastElementChild instanceof HTMLElement && messagesDiv.lastElementChild.classList.contains('assistant')) {
-    adoptLastAssistantAsStreaming(messagesDiv);
+  // 用户刚发送新消息启动的新回合绝不能接管历史助手气泡，必须在新用户气泡之后新建 #streaming-msg。
+  const allowAdoptTail = source !== 'user_send';
+  if (!activeStreaming && messagesDiv && allowAdoptTail && adoptLastAssistantAsStreaming(messagesDiv)) {
+    // 已复用尾部运行中助手消息（含从虚拟列表移出至常规流）作为 #streaming-msg。
   } else if (!activeStreaming) {
     if (messagesDiv) appendNewStreamingMessage(messagesDiv);
   }

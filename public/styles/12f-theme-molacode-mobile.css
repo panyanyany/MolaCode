@@ -94,11 +94,11 @@
     padding: 8px max(6px, env(safe-area-inset-right)) 10px max(6px, env(safe-area-inset-left));
     gap: 8px;
   }
-  html[data-theme^="molacode"] .messages > :is(.msg.user, .msg.assistant) {
+  html[data-theme^="molacode"] :is(.messages, .messages-virtual-item) > :is(.msg.user, .msg.assistant) {
     grid-template-columns: 22px minmax(0, 1fr) 22px;
     gap: 3px 6px;
   }
-  html[data-theme^="molacode"] .messages > :is(.msg.user, .msg.assistant)::before { content: none; }
+  html[data-theme^="molacode"] :is(.messages, .messages-virtual-item) > :is(.msg.user, .msg.assistant)::before { content: none; }
   html[data-theme^="molacode"] :is(.msg.user, .msg.assistant) .msg-avatar {
     width: 22px;
     height: 22px;

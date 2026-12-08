@@ -83,7 +83,8 @@ import {
   renderMessages, prependHistoryMessages,
   appendToolCall, updateToolCall,
   appendSystemMessage, appendError, appendUserMessage,
-  scrollToBottom, updateScrollbar,
+  scrollToBottom, updateScrollbar, pauseFollowBottom,
+  countRenderedMessages, getLastRenderedMessageIdentity,
   incrementRenderEpoch, clearPreviewCode,
 } from './ui/chat';
 import {
@@ -541,6 +542,7 @@ const sessionExportController = createSessionExportController({
 createChatOutlineController({
   button: chatOutlineBtn,
   messages: document.getElementById('messages'),
+  onJumpToMessage: () => pauseFollowBottom('outline_jump'),
 });
 const quickMessagesController = createQuickMessagesController({
   storageKey: QUICK_MESSAGE_STORAGE_KEY,
@@ -576,7 +578,7 @@ const workspaceUiController = createWorkspaceUiController({
   getSessionMeta: (sessionId) => getSessionMeta(sessionId),
   findBestProjectForSession,
   buildCachedSessionSnapshot,
-  getMessageDomCount: () => document.getElementById('messages') ? document.getElementById('messages').querySelectorAll('.msg').length : 0,
+  getMessageDomCount: () => countRenderedMessages(),
   getUsageText: () => costDisplay?.textContent || '',
   getSelectedAgent: () => selectedAgent,
   getCurrentAgent: () => sessionState.currentAgent,
@@ -1117,9 +1119,9 @@ function sendMessage() {
       clientMessageId,
       currentSessionRunning: !!sessionState.currentSessionRunning,
       isGenerating: !!composeState.isGenerating,
-      domMessageCount: document.querySelectorAll('#messages .msg').length,
+      domMessageCount: countRenderedMessages(),
       domAssistantCount: document.querySelectorAll('#messages .msg.assistant').length,
-      lastDomIdentity: document.querySelector('#messages .msg:last-child')?.getAttribute('data-message-identity') || null,
+      lastDomIdentity: getLastRenderedMessageIdentity(),
     });
   }
   if (sessionState.currentSessionId) {

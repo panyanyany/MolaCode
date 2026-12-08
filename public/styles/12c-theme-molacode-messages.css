@@ -166,8 +166,9 @@ html[data-theme^="molacode"] .msg.user .msg-meta-btn:disabled {
     pointer-events: none;
   }
   html[data-theme^="molacode"] .msg.user:hover .msg-meta-bar,
-  html[data-theme^="molacode"] .msg.user:focus-within .msg-meta-bar {
-    opacity: 0.95;
+  html[data-theme^="molacode"] .msg.user:focus-within .msg-meta-bar,
+  html[data-theme^="molacode"] .msg.user:has(.msg-meta-menu:not([hidden])) .msg-meta-bar {
+    opacity: 1;
     pointer-events: auto;
   }
 }

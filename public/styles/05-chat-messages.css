@@ -42,6 +42,13 @@
   display: flex;
   flex-direction: column;
 }
+/* 虚拟行使用 transform 定位会建立独立层叠上下文；行内操作菜单展开或行聚焦时抬高层级，避免被下方相邻消息行遮挡。 */
+.messages-virtual-item:focus-within {
+  z-index: 10;
+}
+.messages-virtual-item:has(.msg-meta-menu:not([hidden])) {
+  z-index: 30;
+}
 /* 虚拟行滚动进出视口时禁止重复播放 fadeIn，避免上下滑动闪烁 */
 .messages-virtual-item > .msg {
   animation: none;

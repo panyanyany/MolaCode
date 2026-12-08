@@ -136,6 +136,37 @@ async (page) => {
     return element.scrollHeight - element.clientHeight - element.scrollTop <= 4;
   });
 
+  // 回归：虚拟行使用 transform 定位会创建独立层叠上下文，展开用户消息「⋯」操作菜单时必须浮在下方助手消息之上不被遮挡。
+  const menuHitResult = await page.evaluate(() => {
+    const messages = document.getElementById('messages');
+    const userRows = Array.from(document.querySelectorAll('.messages-virtual-item'))
+      .filter(row => row.querySelector('.msg.user .msg-meta-menu-trigger'))
+      .sort((a, b) => Number(a.dataset.index || 0) - Number(b.dataset.index || 0));
+    const targetRow = userRows.at(-1);
+    if (!targetRow || !messages) return { ok: false, reason: 'no_user_row' };
+    // 把目标用户行滚入视口上部，让其下方的助手消息紧贴下方并覆盖菜单纵向范围，真实检验层叠顺序。
+    const rowTop = Number.parseFloat((targetRow.style.transform || '').replace(/[^\d.-]/g, '')) || 0;
+    messages.scrollTop = Math.max(0, rowTop - 40);
+    const trigger = targetRow.querySelector('.msg-meta-menu-trigger');
+    const menu = targetRow.querySelector('.msg-meta-menu');
+    trigger.click();
+    const rect = menu.getBoundingClientRect();
+    const hitBottom = document.elementFromPoint(rect.left + rect.width / 2, rect.bottom - 6);
+    const hitTop = document.elementFromPoint(rect.left + rect.width / 2, rect.top + 6);
+    const rowZ = getComputedStyle(targetRow).zIndex;
+    const ok = !menu.hidden && rowZ === '30' && !!hitTop && menu.contains(hitTop) && !!hitBottom && menu.contains(hitBottom);
+    trigger.click();
+    return {
+      ok,
+      rowZ,
+      menuTop: Math.round(rect.top),
+      menuBottom: Math.round(rect.bottom),
+      hitTopClass: hitTop?.className || null,
+      hitBottomClass: hitBottom?.className || null,
+    };
+  });
+  assert(menuHitResult.ok, `虚拟行操作菜单被下方消息遮挡：${JSON.stringify(menuHitResult)}`);
+
   if (!logs.some(summary => summary.eventId === 'fixture-terminal-2')) {
     await page.waitForEvent('console', { predicate: message => message.text().includes('completion-scroll:summary ')
       && message.text().includes('fixture-terminal-2'), timeout: 8000 });

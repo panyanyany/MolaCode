@@ -216,6 +216,8 @@ export function setupOpenCodeRuntime(deps) {
       });
       entry.fullText += `\n\n${message}`;
       appendEntryTextSegment(entry, `\n\n${message}`);
+      // 原地写入重复工具终止提示时推进 streamSeq，避免后续快照对账误判内容未变。
+      entry.bumpStreamSeq?.();
       wsSend(entry.ws, { type: 'system_message', sessionId, message });
       // 终止策略与用户点「停止」共用同一实现；不要再在这里手写 SIGTERM/升级判定。
       requestProcessStop(entry, {
@@ -316,7 +318,7 @@ export function setupOpenCodeRuntime(deps) {
           input: tool.input,
           kind: tool.kind,
           meta: tool.meta,
-        });
+        }, (socket, payload) => wsSend(socket, payload));
       }
       if (tool.done) {
         const target = existing || tool;
@@ -335,7 +337,7 @@ export function setupOpenCodeRuntime(deps) {
           result: tool.result,
           kind: tool.kind,
           meta: tool.meta,
-        });
+        }, (socket, payload) => wsSend(socket, payload));
       }
       return;
     }

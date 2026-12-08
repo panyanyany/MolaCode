@@ -1,4 +1,5 @@
 import { projectTurnModel } from './turn-model';
+import { buildRunningAssistantMessage } from './running-assistant-projection';
 // 会话广播 adapter：集中维护 ordered event、旧式 session_info 回退和 viewer 去重。
 
 import { projectMessageToolDetails } from './session-tool-details';
@@ -8,7 +9,6 @@ import { broadcastPrebuiltSessionList } from './session-list-broadcast';
 import { shouldSendLegacySessionSnapshot } from './session-event-transport';
 import { traceTerminalEventSend } from './session-terminal-delivery';
 import { resolveSessionModelMeta } from './session-model-meta';
-import { turnStartedAtIso } from './turn-timing';
 import { buildSessionSettingsMeta } from './session-snapshot-builder';
 import { SNAPSHOT_PROJECTIONS } from '../src/session/snapshot-projection';
 import type { PlogFn, RuntimeEntryLike, SessionLike, ViewerLike, WsSendFn } from './process-runner-types';
@@ -98,21 +98,7 @@ export function createSessionBroadcast(deps: SessionBroadcastDeps) {
     activeEntry: RuntimeEntryLike | undefined,
     overrides: JsonRecord,
   ) {
-    return {
-      messageId: activeEntry?.assistantMessageId || null,
-      assistantItemId: activeEntry?.assistantItemId || null,
-      turnId: activeEntry?.codexTurnId || null,
-      status: 'streaming',
-      role: 'assistant',
-      content: overrides.fullText || '',
-      toolCalls: Array.isArray(overrides.toolCalls) ? overrides.toolCalls : [],
-      segments: Array.isArray(overrides.segments) ? overrides.segments : [],
-      ...projectTurnModel(activeEntry),
-      timestamp: overrides.firstResponseAt || overrides.lastAppendedAt || null,
-      firstResponseAt: overrides.firstResponseAt || null,
-      lastAppendedAt: overrides.lastAppendedAt || null,
-      turnStartedAt: turnStartedAtIso(activeEntry),
-    };
+    return buildRunningAssistantMessage(activeEntry, overrides);
   }
 
   function sendSessionSnapshot(ws: ViewerLike, session: SessionLike, overrides: JsonRecord = {}) {

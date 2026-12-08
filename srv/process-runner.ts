@@ -618,6 +618,8 @@ export function setupProcessRunner(deps) {
       sessionId: session.id,
       startedAtMs: Date.now(),
       runtimeId: crypto.randomUUID(),
+      // 运行态单调流式游标：每条增量事件和无增量原地更新递增 1，供快照/恢复对账去重。
+      streamSeq: 0,
       agent: getSessionAgent(session),
       cwd: spawnSpec.cwd,
       runtimeChannelKey: spawnSpec.channelKey || null,
@@ -682,13 +684,24 @@ export function setupProcessRunner(deps) {
     });
     entry.assistantMessageId = assistantStarted.messageId;
     entry.assistantItemId = `${entry.runtimeId}:assistant`;
-    // 身份补齐只在此处实现；runtime-message-sender.ts 和各 runtime 模块仅路由到此 helper。
-    entry.sendRuntimeMessage = (message: any) => wsSend(entry.ws, {
-      ...message,
-      messageId: entry.assistantMessageId,
-      assistantItemId: entry.assistantItemId,
-      turnId: entry.codexTurnId || null,
-    });
+    // 所有绕过增量发送的原地更新（如工具中间输出、问题历史插入）也通过同一入口推进游标。
+    entry.bumpStreamSeq = () => {
+      entry.streamSeq = (Number.isFinite(entry.streamSeq) ? entry.streamSeq : 0) + 1;
+      return entry.streamSeq;
+    };
+    const streamSeqEventTypes = new Set(['text_delta', 'tool_start', 'tool_end', 'runtime_activity']);
+    // 身份与流式游标补齐只在此处实现；runtime-message-sender.ts 和各 runtime 模块仅路由到此 helper。
+    entry.sendRuntimeMessage = (message: any) => {
+      const nextStreamSeq = streamSeqEventTypes.has(message?.type) ? entry.bumpStreamSeq() : undefined;
+      return wsSend(entry.ws, {
+        ...message,
+        messageId: entry.assistantMessageId,
+        assistantItemId: entry.assistantItemId,
+        turnId: entry.codexTurnId || null,
+        runtimeId: entry.runtimeId,
+        ...(nextStreamSeq !== undefined ? { streamSeq: nextStreamSeq } : {}),
+      });
+    };
     if (assistantStarted.startedEvent) wsSend(entry.ws, assistantStarted.startedEvent);
     entry.addViewer = (viewer) => addViewer(entry, viewer);
     entry.removeViewer = (viewer) => removeViewer(entry, viewer);

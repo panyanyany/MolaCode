@@ -22,6 +22,9 @@ import { emitWsEvent, onWsEvent } from './events';
 import { getAuthStartedAt, getWsConnectionId, send } from './connection';
 import { getSessionInfoFrameBytes } from './frame-size';
 import { reconcileStreamingQuestions } from '../session/streaming-question-history';
+import { StreamingTurnReconciler, type StreamingCursor } from '../session/streaming-reconciler';
+import { reconcileRunningAssistantState } from '../session/streaming-recovery-applier';
+import { streamingRenderScheduler } from '../ui/chat/streaming-render-scheduler';
 import { showToast, showBrowserNotification } from '../ui/toast';
 import { CUSTOM_MODEL_OPTION_VALUE, MODE_LABELS } from '../constants';
 import {
@@ -168,8 +171,7 @@ export interface MessageHandlerDeps {
 let _d: MessageHandlerDeps | null = null;
 const previewQueue = createSessionPreviewQueue();
 let previewAuthListenerInstalled = false;
-const resumedRuntimeIds = new Map<string, string>();
-const resumedSessionIds = new Set<string>();
+const streamingReconciler = new StreamingTurnReconciler();
 const terminalAssistantKeys = new Set<string>();
 const assistantKey = (sessionId: string, messageId: string): string => `${sessionId}\0${messageId}`;
 const sessionSynchronizer = new SessionSynchronizer();
@@ -181,21 +183,26 @@ export const sessionSyncRecovery = createSessionSyncRecovery(sessionSynchronizer
   notifyRetry: sessionId => showToast('会话同步需要重试，当前内容已保留。', sessionId),
 });
 
-/** 录制检查点保留同步器和恢复去重信息，供隔离回放初始化。 */
+/** 录制检查点保留同步器和流式对账游标，供隔离回放初始化。 */
 export function captureMessageHandlerCheckpoint() {
   return { synchronization: sessionSynchronizer.captureCheckpoint(),
-    resumedRuntimeIds: [...resumedRuntimeIds], resumedSessionIds: [...resumedSessionIds],
+    streamingCursors: streamingReconciler.capture(),
     terminalAssistantKeys: [...terminalAssistantKeys],
     previewVersions: previewQueue.capture(), ...previewQueue.checkpoint() };
 }
 
-/** 此入口只供隔离回放恢复初态，不接收服务器诊断动作。 */
-export function restoreMessageHandlerCheckpoint(checkpoint: ReturnType<typeof captureMessageHandlerCheckpoint>): void {
+/** 此入口只供隔离回放恢复初态，不接收服务器诊断动作；兼容旧录制缺少 streamingCursors。 */
+export function restoreMessageHandlerCheckpoint(
+  checkpoint: Omit<ReturnType<typeof captureMessageHandlerCheckpoint>, 'streamingCursors'> & {
+    streamingCursors?: Array<[string, StreamingCursor]>;
+    resumedRuntimeIds?: unknown;
+    resumedSessionIds?: unknown;
+  },
+): void {
   previewQueue.restore(checkpoint.previewVersions ?? [], checkpoint.preloadingSessionIds, checkpoint.activePreloadBatch,
     checkpoint.previewFallbacks, getPreviewQueueOptions());
   sessionSynchronizer.restoreCheckpoint(checkpoint.synchronization);
-  resumedRuntimeIds.clear(); for (const [id, runtime] of checkpoint.resumedRuntimeIds) resumedRuntimeIds.set(id, runtime);
-  resumedSessionIds.clear(); for (const id of checkpoint.resumedSessionIds) resumedSessionIds.add(id);
+  streamingReconciler.restore(checkpoint.streamingCursors);
   terminalAssistantKeys.clear(); for (const key of checkpoint.terminalAssistantKeys ?? []) terminalAssistantKeys.add(key);
 }
 
@@ -406,7 +413,13 @@ export function setupMessageHandlers(deps: MessageHandlerDeps): void {
   _d = deps;
   if (!previewAuthListenerInstalled) {
     previewAuthListenerInstalled = true;
-    subscribeAuthToken(() => { retainSessionPermissionModes(); previewQueue.reset(); sessionSynchronizer.restoreCheckpoint([]); terminalAssistantKeys.clear(); });
+    subscribeAuthToken(() => {
+      retainSessionPermissionModes();
+      previewQueue.reset();
+      sessionSynchronizer.restoreCheckpoint([]);
+      terminalAssistantKeys.clear();
+      streamingReconciler.clearAll();
+    });
     onWsEvent('connection_disconnected', () => previewQueue.disconnected());
   }
 }
@@ -792,7 +805,10 @@ function applySessionInfoMessage(msg: any, isSnapshotRecovery = false): Snapshot
 
   if (!shouldApplyToView) {
     // 后台 session_info 也可能只是小窗口，不能覆盖目标会话已有的较大历史缓存。
-    if (!isStaleSnapshot) rememberTerminalMessages(msg.sessionId, snapshot.messages);
+    if (!isStaleSnapshot) {
+      rememberTerminalMessages(msg.sessionId, snapshot.messages);
+      if (msg.isRunning === false) streamingReconciler.clear(snapshot.sessionId);
+    }
     cacheSessionSnapshot(mergeSnapshotMetadataPreservingMessages(snapshot));
     _d!.updateSessionItemLoadedMessageCount?.(snapshot.sessionId);
     logSessionLoadDebug('ws:session-info:cached-without-apply:cache-state', {
@@ -901,6 +917,9 @@ function applySessionInfoMessage(msg: any, isSnapshotRecovery = false): Snapshot
       historyTotal: Number.isFinite(viewSnapshot.historyTotal) ? viewSnapshot.historyTotal : null,
     });
   }
+  if (msg.isRunning === false && !isStaleSnapshot) {
+    streamingReconciler.clear(snapshot.sessionId);
+  }
   _d!.applySessionSnapshot(viewSnapshot, {
     immediate: _d!.isBlockingSessionLoad(msg.sessionId),
     progressive: _d!.isBlockingSessionLoad(msg.sessionId),
@@ -915,20 +934,42 @@ function applySessionInfoMessage(msg: any, isSnapshotRecovery = false): Snapshot
     forceRender: recoverMissingUserMessages,
     loadContext,
   });
-  // 问答挂载消费实际通过归属检查并已应用的正文；旧事件继续供快照观察者使用。
-  if (!isStaleSnapshot && shouldReplaceMessages && (msg.orderedEvent === true || snapshot.authoritative === true)) {
-    // 同步监听器先校验新占位的会话和唯一身份，首次快照即可参与分段合并。
-    document.dispatchEvent(new CustomEvent('webcoding-session-snapshot-applied', { detail: viewSnapshot }));
-    if (preserveStreaming) {
-      const stream = document.getElementById('streaming-msg');
-      const mountedId = stream?.dataset.sessionId === snapshot.sessionId ? stream?.dataset.assistantMessageId : undefined;
-      const source = messages[messages.length - 1];
-      const segments = reconcileStreamingQuestions(snapshot.sessionId, source, mountedId);
-      if (_d && segments && mountedId && mountedId === source?.messageId) {
-        // 本地分段已经包含待刷新的增量，全量渲染后不能再次追加同一批文字。
-        _d.composeState.pendingText = '';
-        _d.renderStreamingSegments(segments);
+  // 问答挂载与运行态流式对账共用通过归属检查的正文，避免 preserveStreaming 吞掉服务端运行态进展。
+  if (!isStaleSnapshot && shouldReplaceMessages) {
+    const isAuthoritativeSnapshot = msg.orderedEvent === true || snapshot.authoritative === true;
+    if (isAuthoritativeSnapshot) {
+      // 同步监听器先校验新占位的会话和唯一身份，首次快照即可参与分段合并。
+      document.dispatchEvent(new CustomEvent('webcoding-session-snapshot-applied', { detail: viewSnapshot }));
+    }
+    const tailMessage = messages[messages.length - 1];
+    const runningAssistant = tailMessage?.role === 'assistant' && tailMessage?.status === 'streaming'
+      ? tailMessage
+      : null;
+    const hasSnapshotCursor = Boolean(
+      (typeof runningAssistant?.runtimeId === 'string' && runningAssistant.runtimeId.trim())
+      || (typeof runningAssistant?.streamSeq === 'number' && Number.isFinite(runningAssistant.streamSeq)),
+    );
+    if (preserveStreaming && runningAssistant && msg.sessionId === _d!.sessionState.currentSessionId) {
+      // 仅当服务端快照携带显式单调游标 (runtimeId / streamSeq) 时执行运行态原地对账；
+      // 缺游标的旧快照无法证明领先于本地实时增量，必须退回只读保留 + 问答分段安全合并。
+      const reconciled = hasSnapshotCursor
+        ? reconcileRunningAssistant(snapshot.sessionId, runningAssistant, 'snapshot')
+        : false;
+      if (!reconciled && isAuthoritativeSnapshot) {
+        // 本地流式游标已领先快照时保留本地新增量，只把快照里迟到的权威问答段落插回原位。
+        const stream = document.getElementById('streaming-msg');
+        const mountedId = stream?.dataset.sessionId === snapshot.sessionId ? stream?.dataset.assistantMessageId : undefined;
+        const segments = reconcileStreamingQuestions(snapshot.sessionId, runningAssistant, mountedId);
+        if (_d && segments && mountedId && mountedId === runningAssistant?.messageId) {
+          streamingRenderScheduler.cancel();
+          _d.composeState.pendingText = '';
+          _d.renderStreamingSegments(segments);
+        }
       }
+    } else if (!preserveStreaming && runningAssistant && hasSnapshotCursor && msg.isRunning === true
+      && msg.sessionId === _d!.sessionState.currentSessionId) {
+      // 冷打开运行中会话时记录快照游标，阻挡后续迟到的旧增量帧重复拼接。
+      streamingReconciler.recordCursor(snapshot.sessionId, runningAssistant.runtimeId, runningAssistant.streamSeq);
     }
   }
   if (!preserveStreaming) cacheSessionSnapshot(viewSnapshot);
@@ -1310,8 +1351,29 @@ function isTerminalAssistantFrame(msg: { sessionId?: string; messageId?: string 
   return true;
 }
 
+/** 检查实时增量帧是否早于当前单调游标；非过期帧会同步推进游标。 */
+function shouldIgnoreStreamingDelta(
+  msg: { type?: string; sessionId?: string; runtimeId?: string | null; streamSeq?: number | null },
+  fallbackType: string,
+): boolean {
+  const sessionId = String(msg.sessionId || _d!.sessionState.currentSessionId || '').trim();
+  const decision = streamingReconciler.decideDelta(sessionId, msg);
+  if (decision.action === 'ignore') {
+    logSessionFlow('ws:streaming-delta-stale-ignored', {
+      sessionId: sessionId || null,
+      type: msg.type || fallbackType,
+      runtimeId: msg.runtimeId || null,
+      streamSeq: msg.streamSeq ?? null,
+      localCursor: streamingReconciler.getCursor(sessionId),
+    });
+    return true;
+  }
+  return false;
+}
+
 function handleTextDeltaMessage(msg: ChatTextDelta): void {
   if (!isActiveSessionScopedMessage(msg) || isTerminalAssistantFrame(msg)) return;
+  if (shouldIgnoreStreamingDelta(msg, 'text_delta')) return;
   if (!_d!.composeState.isGenerating) {
     _d!.startGenerating('text_delta');
     stampStreamingAssistantIdentity(msg);
@@ -1371,12 +1433,17 @@ function handleCodexTurnBoundaryMessage(msg: any): void {
     isGenerating: !!_d!.composeState.isGenerating,
     assistantCount: document.querySelectorAll('#messages .msg.assistant').length,
   });
-  if (sessionId) startNextCachedStreamingTurn(sessionId);
+  if (sessionId) {
+    // 记录多子回合切分起点，保证后续同 runtimeId 快照或 resume_generating 只对账当前子回合。
+    streamingReconciler.markTurnBoundary(sessionId, msg.runtimeId, msg.turnSegmentStart);
+    startNextCachedStreamingTurn(sessionId);
+  }
   _d!.startNextStreamingTurn();
 }
 
 function handleToolStartMessage(msg: any): void {
   if (!isActiveSessionScopedMessage(msg) || isTerminalAssistantFrame(msg)) return;
+  if (shouldIgnoreStreamingDelta(msg, 'tool_start')) return;
   if (!_d!.composeState.isGenerating) _d!.startGenerating('tool_start');
   if (_d!.composeState.pendingText) _d!.flushRender();
   _d!.markStreamingProcessTextSegments();
@@ -1402,6 +1469,7 @@ function handleToolStartMessage(msg: any): void {
 
 function handleToolEndMessage(msg: any): void {
   if (!isActiveSessionScopedMessage(msg) || isTerminalAssistantFrame(msg)) return;
+  if (shouldIgnoreStreamingDelta(msg, 'tool_end')) return;
   if (_d!.composeState.activeToolCalls.has(msg.toolUseId)) {
     _d!.composeState.activeToolCalls.get(msg.toolUseId).done = true;
     if (msg.kind) _d!.composeState.activeToolCalls.get(msg.toolUseId).kind = msg.kind;
@@ -1426,6 +1494,7 @@ function handleToolEndMessage(msg: any): void {
 
 function handleRuntimeActivityStreamMessage(msg: any): void {
   if (!isActiveSessionScopedMessage(msg) || isTerminalAssistantFrame(msg)) return;
+  if (shouldIgnoreStreamingDelta(msg, 'runtime_activity')) return;
   if (!_d!.composeState.isGenerating) {
     logSessionDebug('stop-debug:activity-starts-generating', {
       sessionId: msg.sessionId || _d!.sessionState.currentSessionId || null,
@@ -1574,123 +1643,36 @@ function handleModelListMessage(msg: any): void {
   }
 }
 
+/** 通过独立流式恢复应用层执行 HTTP 快照与 WS resume_generating 共用的单调原地对账。 */
+function reconcileRunningAssistant(
+  sessionId: string,
+  payload: any,
+  source: 'snapshot' | 'resume_generating',
+): boolean {
+  return reconcileRunningAssistantState({
+    reconciler: streamingReconciler,
+    sessionState: _d!.sessionState,
+    composeState: _d!.composeState,
+    sendBtn: _d!.sendBtn,
+    abortBtn: _d!.abortBtn,
+    setCurrentSessionRunningState: _d!.setCurrentSessionRunningState,
+    startGenerating: _d!.startGenerating,
+    renderComposerRunState: _d!.renderComposerRunState,
+    renderStreamingSegments: _d!.renderStreamingSegments,
+    flushRender: _d!.flushRender,
+    appendToolCall: _d!.appendToolCall,
+    updateToolCall: _d!.updateToolCall,
+    stampStreamingAssistantIdentity,
+    syncCachedStreamingState,
+    logSessionFlow,
+    logSessionDebug,
+  }, sessionId, payload, source);
+}
+
 function handleResumeGeneratingMessage(msg: any): void {
   if (!isActiveSessionScopedMessage(msg)) return;
   const sessionId = String(msg.sessionId || _d!.sessionState.currentSessionId || '').trim();
-  const runtimeId = String(msg.runtimeId || '').trim();
-  if (sessionId && resumedSessionIds.has(sessionId)) {
-    logSessionFlow('ws:resume-generating-duplicate-ignored', {
-      sessionId,
-      runtimeId,
-      previousRuntimeId: resumedRuntimeIds.get(sessionId) || null,
-      isGenerating: !!_d!.composeState.isGenerating,
-      hasStreamingMessage: !!document.getElementById('streaming-msg'),
-    });
-    return;
-  }
-  if (sessionId) resumedSessionIds.add(sessionId);
-  if (sessionId && runtimeId) resumedRuntimeIds.set(sessionId, runtimeId);
-  logSessionFlow('ws:resume-generating', {
-    sessionId: sessionId || null,
-    runtimeId: runtimeId || null,
-    currentSessionId: _d!.sessionState.currentSessionId || null,
-    textLength: typeof msg.text === 'string' ? msg.text.length : 0,
-    toolCallCount: Array.isArray(msg.toolCalls) ? msg.toolCalls.length : 0,
-    segmentCount: Array.isArray(msg.segments) ? msg.segments.length : 0,
-  });
-  _d!.setCurrentSessionRunningState(true);
-  syncCachedStreamingState(msg.sessionId || _d!.sessionState.currentSessionId, (snapshot, message) => {
-    snapshot.isRunning = true;
-    snapshot.complete = false;
-    if (!message.firstResponseAt && (msg.firstResponseAt || msg.timestamp)) {
-      message.firstResponseAt = msg.firstResponseAt || msg.timestamp;
-    }
-    // 服务端恢复载荷带 turnStartedAt 时用它校正起点（更早的值才覆盖，避免等待时长被算短）。
-    const resumedTurnStartedAt = String(msg.turnStartedAt || '').trim();
-    if (resumedTurnStartedAt) markStreamingAssistantMessage(message, resumedTurnStartedAt);
-    if (msg.lastAppendedAt) {
-      message.lastAppendedAt = msg.lastAppendedAt;
-    } else if (!message.lastAppendedAt) {
-      message.lastAppendedAt = message.firstResponseAt || message.timestamp || new Date().toISOString();
-    }
-    if (Array.isArray(msg.segments) && msg.segments.length > 0) {
-      message.segments = deepClone(msg.segments);
-    } else {
-      const segments = [];
-      if (msg.text) segments.push({ type: 'text', text: msg.text });
-      if (Array.isArray(msg.toolCalls)) {
-        for (const toolCall of msg.toolCalls) {
-          segments.push({
-            type: 'tool_call',
-            id: toolCall.id,
-            name: toolCall.name,
-            input: deepClone(toolCall.input),
-            result: deepClone(toolCall.result),
-            kind: toolCall.kind || null,
-            meta: toolCall.meta ? deepClone(toolCall.meta) : null,
-            done: toolCall.done !== false,
-          });
-        }
-      }
-      message.segments = segments;
-    }
-  }, true);
-  if (!_d!.composeState.isGenerating || !document.getElementById('streaming-msg')) {
-    logSessionDebug('stop-debug:resume-streaming-start', {
-      sessionId: msg.sessionId || _d!.sessionState.currentSessionId || null,
-      isGenerating: !!_d!.composeState.isGenerating,
-      hasStreamingMessage: !!document.getElementById('streaming-msg'),
-    });
-    _d!.startGenerating('resume_streaming');
-  } else {
-    _d!.renderComposerRunState(true);
-    _d!.composeState.activeToolCalls.clear();
-    logSessionDebug('stop-debug:resume-streaming-reuse', {
-      sessionId: msg.sessionId || _d!.sessionState.currentSessionId || null,
-      isGenerating: !!_d!.composeState.isGenerating,
-      sendHidden: !!_d!.sendBtn.hidden,
-      abortHidden: !!_d!.abortBtn.hidden,
-    });
-    const bubble = document.querySelector('#streaming-msg .msg-bubble');
-    if (bubble) (bubble as HTMLElement).innerHTML = '';
-  }
-  stampStreamingAssistantIdentity(msg);
-  const resumedSegments = Array.isArray(msg.segments) && msg.segments.length > 0 ? msg.segments : null;
-  if (resumedSegments) {
-    _d!.renderStreamingSegments(resumedSegments);
-    for (const segment of resumedSegments) {
-      if (segment?.type !== 'tool_call' || !segment.id) continue;
-      _d!.composeState.activeToolCalls.set(segment.id, {
-        id: segment.id,
-        name: segment.name,
-        input: segment.input,
-        result: segment.result,
-        kind: segment.kind || null,
-        meta: segment.meta || null,
-        done: segment.done !== false,
-      });
-    }
-    _d!.composeState.pendingText = '';
-    return;
-  }
-  _d!.composeState.pendingText = msg.text || '';
-  _d!.flushRender();
-  if (!(msg.toolCalls && msg.toolCalls.length > 0)) return;
-  for (const tc of msg.toolCalls) {
-    _d!.composeState.activeToolCalls.set(tc.id, {
-      id: tc.id,
-      name: tc.name,
-      input: tc.input,
-      result: tc.result,
-      kind: tc.kind || null,
-      meta: tc.meta || null,
-      done: tc.done,
-    });
-    _d!.appendToolCall(tc.id, tc.name, tc.input, tc.done, tc.kind || null, tc.meta || null);
-    if (tc.done && tc.result) {
-      _d!.updateToolCall(tc.id, tc.result);
-    }
-  }
+  reconcileRunningAssistant(sessionId, msg, 'resume_generating');
 }
 
 function handleErrorMessage(msg: any): void {
@@ -1715,17 +1697,27 @@ function handleErrorMessage(msg: any): void {
     _d!.onProjectsGitStatusUnsupported?.();
     return;
   }
-  if (!isActiveSessionScopedMessage(msg)) return;
+  if (!isActiveSessionScopedMessage(msg)) {
+    // 非当前会话的致命/运行级错误同样清理流式游标，防止后续切回会话时残留旧游标。
+    if (msg?.sessionId && !msg.loadRequestId) streamingReconciler.clear(String(msg.sessionId).trim());
+    return;
+  }
   const errorMsg = msg.message || '发生未知错误';
   _d!.appendError(errorMsg);
   if (msg.critical || msg.fatal) {
     showToast(`错误: ${errorMsg}`, null);
   }
   _d!.clearSessionLoading();
+  const errorSessionId = String(msg.sessionId || _d!.sessionState.currentSessionId || '').trim();
   if (!_d!.composeState.isGenerating && _d!.sessionState.currentSessionId) {
-    _d!.setCurrentSessionRunningState(!!getSessionMeta(_d!.sessionState.currentSessionId)?.isRunning);
+    const stillRunning = !!getSessionMeta(_d!.sessionState.currentSessionId)?.isRunning;
+    _d!.setCurrentSessionRunningState(stillRunning);
+    if (!stillRunning && errorSessionId) streamingReconciler.clear(errorSessionId);
   }
-  if (_d!.composeState.isGenerating) _d!.finishGenerating(undefined, 'error');
+  if (_d!.composeState.isGenerating) {
+    if (errorSessionId) streamingReconciler.clear(errorSessionId);
+    _d!.finishGenerating(undefined, 'error');
+  }
 }
 
 function handleBackgroundDoneMessage(msg: any): void {
@@ -1740,6 +1732,7 @@ function handleBackgroundDoneMessage(msg: any): void {
     error: msg.error || null,
   });
   const failed = msg.status === 'failed';
+  if (msg.sessionId) streamingReconciler.clear(String(msg.sessionId).trim());
   showToast(failed ? '后台任务失败' : '后台任务已完成', msg.sessionId);
   const project = (_d!.getProjects() || []).find((item: any) => String(item?.id || '') === String(msg.projectId || ''));
   showBrowserNotification(msg.title, {
@@ -1921,6 +1914,7 @@ const SERVER_MESSAGE_HANDLERS: Record<string, (msg: any) => void | SnapshotAppli
   },
   session_cleared: (msg) => {
     // 错误示范：只重绘空消息会留下旧 IDB 正文与在途 HTTP，切回会话时旧记录会复活。
+    if (msg.sessionId) streamingReconciler.clear(String(msg.sessionId).trim());
     previewQueue.invalidate(msg.sessionId);
     invalidateSessionCache(msg.sessionId);
     clearHistoryTask(msg.sessionId);
@@ -1968,9 +1962,9 @@ const SERVER_MESSAGE_HANDLERS: Record<string, (msg: any) => void | SnapshotAppli
       totalUsage: msg.totalUsage || null,
       isActiveSessionMessage: isActiveSessionScopedMessage(msg),
     });
+    // 无论当前是否停留在目标会话（含缺省回退到当前会话），回合结束都必须清理运行态流式游标。
+    if (sessionId) streamingReconciler.clear(String(sessionId).trim());
     if (isActiveSessionScopedMessage(msg)) {
-      resumedSessionIds.delete(String(msg.sessionId || '').trim());
-      resumedRuntimeIds.delete(String(msg.sessionId || '').trim());
       _d!.finishGenerating(msg.sessionId, 'done');
       if (msg.sessionId) {
         logSessionFlow('ws:done:request-completion-sync', {
@@ -2048,7 +2042,7 @@ export function handleServerMessage(msg: unknown): void | SnapshotApplicationRes
     && typeof m.token === 'string' && !!m.token && m.token === _d?.connectionState.authToken;
   if ((m?.type === 'auth_result' && !sameCredentialReconnect) || m?.type === 'force_logout'
     || (m?.type === 'password_changed' && m.success === true)) {
-    resetHttpSessionSnapshotCache(); previewQueue.reset(); chatImageCache.clearAll();
+    resetHttpSessionSnapshotCache(); previewQueue.reset(); chatImageCache.clearAll(); streamingReconciler.clearAll();
   }
   // focus ack 不改变 UI；转成事件后供 HTTP loader 等待事件路由绑定结果。
   if (m?.type === 'session_focused') emitWsEvent('session_focused', m);

@@ -1,10 +1,10 @@
 import { projectTurnModel } from './turn-model';
+import { buildRunningAssistantMessage } from './running-assistant-projection';
 // 会话快照构建器：让 WebSocket 权威加载与后续 HTTP 快照共用同一条构建路径。
 import { buildSessionMessageWindow } from './session-message-window';
 import { buildSessionTransportWindow } from './session-transport-window';
 import { normalizeReasoningEffort } from './session-reasoning-effort';
 import { normalizeSessionProvider } from './codex-session-runtime';
-import { turnStartedAtIso } from './turn-timing';
 
 type SessionLike = Record<string, any> | null | undefined;
 type RuntimeEntry = Record<string, any>;
@@ -75,28 +75,7 @@ function buildRunningAssistant(entry: unknown) {
   const hasToolCalls = Array.isArray(runtimeEntry.toolCalls) && runtimeEntry.toolCalls.length > 0;
   if (!hasText && !hasSegments && !hasToolCalls) return null;
 
-  return {
-    // HTTP 与 WS 必须携带同一运行态身份，不能让权威加载退化为按文本猜测气泡。
-    messageId: runtimeEntry.assistantMessageId || null,
-    assistantItemId: runtimeEntry.assistantItemId || null,
-    turnId: runtimeEntry.codexTurnId || null,
-    role: 'assistant',
-    content: runtimeEntry.fullText || '',
-    toolCalls: Array.isArray(runtimeEntry.toolCalls)
-      ? runtimeEntry.toolCalls
-      : [],
-    segments: Array.isArray(runtimeEntry.segments)
-      ? runtimeEntry.segments
-      : [],
-    ...projectTurnModel(runtimeEntry),
-    // 运行态身份字段必须与 session-broadcast 的运行投影保持一致，否则同一会话在 HTTP 快照里
-    // 显示「更新 / 等待子代理」、在 WS 广播里显示「完成」。
-    status: 'streaming',
-    timestamp: runtimeEntry.firstResponseAt || runtimeEntry.lastAppendedAt || null,
-    firstResponseAt: runtimeEntry.firstResponseAt || null,
-    lastAppendedAt: runtimeEntry.lastAppendedAt || null,
-    turnStartedAt: turnStartedAtIso(runtimeEntry),
-  };
+  return buildRunningAssistantMessage(runtimeEntry);
 }
 
 /** 创建与 transport 无关的快照构建 API；WebSocket 与 HTTP 都从这里取网络窗口。 */

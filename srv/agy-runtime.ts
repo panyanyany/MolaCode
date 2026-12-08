@@ -44,11 +44,14 @@ export function projectAgyRuntimeEvent(entry: RuntimeEntryLike, event: Record<st
   if (tool.done) return;
   const rawResult = update.rawOutput ?? update.content;
   const segment = entry.segments.find((item: { type: string; id?: string }) => item.type === 'tool_call' && item.id === id);
+  const isTerminalUpdate = update.status === 'completed' || update.status === 'failed';
   if (rawResult != null) {
     tool.result = typeof rawResult === 'string' ? rawResult : JSON.stringify(rawResult);
     if (segment) segment.result = tool.result;
+    // 仅在不会紧随发送 tool_end 的中间状态更新时单独推进 streamSeq，避免单次完成事件双重跳号。
+    if (!isTerminalUpdate) entry.bumpStreamSeq?.();
   }
-  if (update.status !== 'completed' && update.status !== 'failed') return;
+  if (!isTerminalUpdate) return;
   tool.done = true;
   tool.result ??= '';
   if (segment) Object.assign(segment, { done: true, result: tool.result });

@@ -17,7 +17,7 @@ import { bindSessionToProject } from './session-project-assignment';
 import { createSessionSnapshotBuilder } from './session-snapshot-builder';
 import { readClaudeProviderProfiles } from './claude-provider-profiles';
 import { sessionProviderOverrideField } from '../src/shared/provider-directory';
-import { turnStartedAtIso } from './turn-timing';
+import { buildResumeGeneratingPayload } from './running-assistant-projection';
 import { projectSessionPreviewPayload } from './session-preview-payload';
 import { setupSessionReasoningEffort } from './session-reasoning-effort';
 import { agentSupportsReasoningEffort, normalizeReasoningEffort } from '../src/shared/reasoning-effort';
@@ -734,22 +734,7 @@ finally:
       durationMs: Date.now() - startedAt,
     });
     if (activeEntry) {
-      wsSend(ws, {
-        type: 'resume_generating',
-        sessionId,
-        messageId: activeEntry.assistantMessageId || null,
-        assistantItemId: activeEntry.assistantItemId || null,
-        turnId: activeEntry.codexTurnId || null,
-        runtimeId: activeEntry.runtimeId || null,
-        text: activeEntry.fullText || '',
-        toolCalls: Array.isArray(activeEntry.toolCalls) ? activeEntry.toolCalls : [],
-        segments: Array.isArray(activeEntry.segments) ? activeEntry.segments : [],
-        status: 'streaming',
-        timestamp: activeEntry.firstResponseAt || activeEntry.lastAppendedAt || null,
-        firstResponseAt: activeEntry.firstResponseAt || null,
-        lastAppendedAt: activeEntry.lastAppendedAt || null,
-        turnStartedAt: turnStartedAtIso(activeEntry),
-      });
+      wsSend(ws, buildResumeGeneratingPayload(sessionId, activeEntry));
     }
   }
 

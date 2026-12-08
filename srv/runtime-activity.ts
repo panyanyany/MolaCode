@@ -60,14 +60,21 @@ export function buildRuntimeActivity(payload: any = {}) {
 }
 
 export function emitRuntimeActivity(wsSend: any, entry: any, payload: any = {}) {
-  if (typeof wsSend !== 'function' || !entry?.ws) return null;
+  if (!entry) return null;
+  const hasUnifiedSender = typeof entry.sendRuntimeMessage === 'function';
+  if (!hasUnifiedSender && (typeof wsSend !== 'function' || !entry.ws)) return null;
   const message = buildRuntimeActivity({
     sessionId: payload.sessionId || entry.sessionId,
     agent: payload.agent || entry.agent,
     ...payload,
   });
   if (!message) return null;
-  wsSend(entry.ws, message);
+  // 优先走统一 sendRuntimeMessage，确保全部 Agent 的运行活动帧共享助手身份与单调 streamSeq。
+  if (hasUnifiedSender) {
+    entry.sendRuntimeMessage(message);
+  } else {
+    wsSend(entry.ws, message);
+  }
   return message;
 }
 

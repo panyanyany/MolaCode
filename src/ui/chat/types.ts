@@ -34,6 +34,8 @@ export interface ChatMessage {
   };
   firstResponseAt?: unknown;
   lastAppendedAt?: unknown;
+  runtimeId?: string | null;
+  streamSeq?: number;
   [key: string]: unknown;
 }
 
@@ -71,6 +73,8 @@ export interface TextSegment {
 export interface ChatTextDelta {
   sessionId?: string;
   messageId?: string;
+  runtimeId?: string | null;
+  streamSeq?: number;
   text: string;
   phase?: 'process' | 'final';
   separateTextSegment?: true;

@@ -26,6 +26,10 @@ export type SessionLike = {
 
 export type RuntimeEntryLike = Partial<TurnModel> & {
   sessionId: string;
+  runtimeId?: string | null;
+  /** 单调递增的流式游标，每产生一次运行态内容更新或增量广播递增 1，用于前后端幂等对账。 */
+  streamSeq?: number;
+  bumpStreamSeq?: () => number;
   agent?: string;
   ws?: ViewerLike;
   viewers?: Set<ViewerLike>;

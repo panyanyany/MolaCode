@@ -66,6 +66,8 @@ export function projectBlockingQuestionHistory(entry: RuntimeEntryLike, requests
     else segments.push(segment);
     changed = true;
   }
+  // 阻塞问答段落插入或状态变更时推进 streamSeq，保证快照对账立刻同步最新问答卡片。
+  if (changed) entry.bumpStreamSeq?.();
   return changed;
 }
 

@@ -413,6 +413,37 @@
   border-radius: 6px;
   cursor: zoom-in;
 }
+/* 气泡内联本地图片预览（支持 Markdown 本地图片与图片后缀 file:// 链接自动展开） */
+.chat-local-image {
+  display: block;
+  margin: 8px 0;
+  max-width: 100%;
+}
+.chat-local-image[hidden] {
+  display: none;
+}
+.chat-local-image-trigger {
+  width: auto;
+  max-width: 100%;
+  text-align: left;
+}
+.chat-local-image img {
+  display: block;
+  width: auto;
+  max-width: 100%;
+  height: auto;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+}
+.chat-local-image-placeholder {
+  margin: 0;
+  background: var(--bg-secondary);
+  border: 1px solid var(--line);
+}
+.chat-local-image .chat-image-error {
+  background: var(--bg-secondary);
+  border: 1px solid var(--line);
+}
 /* 全屏图片灯箱（原生 dialog，桌面与移动端一致体验） */
 .image-lightbox {
   width: min(96vw, 1280px);
@@ -534,7 +565,8 @@
 }
 /* PC 端仅限制气泡预览，保留原图灯箱及手机端的容器宽度适配。 */
 @media (min-width: 769px) {
-  .generated-image img { max-width: min(100%, 640px); max-height: 480px; object-fit: contain; }
+  .generated-image img,
+  .chat-local-image img { max-width: min(100%, 640px); max-height: 480px; object-fit: contain; }
 }
 .tool-call-content.command,
 .tool-call-content.file-change {

@@ -4,7 +4,8 @@ import type { FileProject } from '../src/shared/files';
 import { MAX_FILE_TEXT_BYTES } from '../src/shared/files';
 import { createHttpApiResponder, readBearerToken, type WriteHeadWithSecurity } from './http-api-utils';
 import { FileError, resolveFilePath } from './file-paths';
-import { listFiles, readFileDocument, readFileMetadata, readFileImage, searchFiles } from './file-read';
+import { listFiles, readFileDocument, readFileMetadata, readFileImage, readFileImageThumbnail, searchFiles } from './file-read';
+import { getOrCreateMemoryThumbnail } from './image-thumbnails';
 import { FILE_CONTENT_COOKIE, FILE_CONTENT_PREFIX, readFileContentCookie, streamFileContent } from './file-content';
 import { createFileEntry, deleteFileEntry, renameFileEntry, saveFile } from './file-mutations';
 
@@ -100,10 +101,14 @@ export function setupFileHttpRoutes(deps: FileHttpDependencies) {
       try { json(res, 200, { ok: true, ...await searchFiles(path, text(input.q ?? '', '查询'), hidden, controller.signal) }); }
       finally { req.off('aborted', abort); res.off('close', abort); }
     } else if (action === 'image') {
-      const image = await readFileImage(path);
+      const rawVariant = input.variant === undefined ? '' : text(input.variant, '图片规格').trim();
+      if (rawVariant && rawVariant !== 'thumb') throw new FileError(400, '不支持的图片规格');
+      const output = rawVariant === 'thumb'
+        ? await readFileImageThumbnail(path, (cacheKey, loadOriginal) => getOrCreateMemoryThumbnail(cacheKey, loadOriginal))
+        : await readFileImage(path);
       if (res.destroyed || res.writableEnded) return;
-      deps.writeHeadWithSecurity(res, 200, { 'Cache-Control': 'no-store', 'Content-Type': image.mime, 'X-Content-Type-Options': 'nosniff', 'Content-Length': image.data.length });
-      res.end(image.data);
+      deps.writeHeadWithSecurity(res, 200, { 'Cache-Control': 'no-store', 'Content-Type': output.mime, 'X-Content-Type-Options': 'nosniff', 'Content-Length': output.data.length });
+      res.end(output.data);
     } else if (action === 'save') {
       json(res, 200, { ok: true, file: await saveFile(path, text(input.content, '文件正文'), text(input.version, '文件版本')) });
     } else if (action === 'create') {

@@ -9,8 +9,8 @@ function escapeMarkup(text: string): string {
   return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
 
-/** 解析渲染器产生的实体，仅用于候选属性，原显示文本保持原样。 */
-function decodeMarkup(text: string): string {
+/** 解析渲染器产生的实体，仅用于候选属性与纯文本还原，原显示文本保持原样。 */
+export function decodeMarkup(text: string): string {
   return text.replace(/&(#x[\da-f]+|#\d+|amp|lt|gt|quot|apos);/gi, (entity, body: string) => {
     if (body.startsWith('#')) {
       const point = body[1].toLowerCase() === 'x' ? parseInt(body.slice(2), 16) : Number(body.slice(1));
@@ -55,7 +55,7 @@ export function decorateFilePaths(html: string): string {
         if (index >= 0) stack.length = index;
       } else if (!/\/>$/.test(tag) && !/^(?:br|hr|img|input|meta|link|wbr|source)$/.test(name)) {
         const skip = !!top?.skip || /^(?:a|pre|script|style|textarea|button)$/.test(name)
-          || /\bdata-file-path\s*=|\bdata-tool(?:[\s=>-])|\bclass\s*=\s*["'][^"']*\b(?:tool-[\w-]+|code-block-wrapper|code-preview-pane)\b/i.test(tag);
+          || /\bdata-file-path\s*=|\bdata-local-image-path\s*=|\bdata-tool(?:[\s=>-])|\bclass\s*=\s*["'][^"']*\b(?:tool-[\w-]+|code-block-wrapper|code-preview-pane|chat-local-image)\b/i.test(tag);
         stack.push({ name, skip, inline: !!top?.inline || name === 'code' });
       }
     }

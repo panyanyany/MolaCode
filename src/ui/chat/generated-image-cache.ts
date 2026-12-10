@@ -18,8 +18,12 @@ interface CacheEntry {
   users: number;
   controller: AbortController;
   image?: GeneratedImageAsset;
+  noStore?: boolean;
+  loadedAt?: number;
   ready: Promise<GeneratedImageAsset>;
 }
+
+const DEFAULT_NO_STORE_IDLE_TTL_MS = 5000;
 
 interface QueuedFetch {
   signal: AbortSignal;
@@ -41,12 +45,29 @@ export class GeneratedImageCache {
     maxIdleEntries?: number;
     maxIdleBytes?: number;
     maxConcurrent?: number;
+    noStoreIdleTtlMs?: number;
   } = {}) {}
+
+  private isExpiredIdleNoStore(entry: CacheEntry): boolean {
+    if (!entry.noStore || entry.users > 0 || !entry.image || !entry.loadedAt) return false;
+    const ttl = this.options.noStoreIdleTtlMs ?? DEFAULT_NO_STORE_IDLE_TTL_MS;
+    return Date.now() - entry.loadedAt > ttl;
+  }
 
   /** 仅同步查询内存缓存是否已有就绪图片，不触发网络或 IndexedDB 读取。 */
   peek(url: string, token: string): GeneratedImageAsset | undefined {
     const key = JSON.stringify([token, url]);
-    return this.entries.get(key)?.image;
+    const entry = this.entries.get(key);
+    if (!entry || this.isExpiredIdleNoStore(entry)) return undefined;
+    return entry.image;
+  }
+
+  /** 判断当前内存缓存是否存在就绪或在途条目（供流式替换节点同步承接在途租约，防止被旧节点卸载中止）。 */
+  has(url: string, token: string): boolean {
+    const key = JSON.stringify([token, url]);
+    const entry = this.entries.get(key);
+    if (!entry || this.isExpiredIdleNoStore(entry)) return false;
+    return true;
   }
 
   /** 获取一个视图租约；多个视图共享请求，只有最后一个离开才取消未完成的下载。 */
@@ -60,16 +81,22 @@ export class GeneratedImageCache {
       ? 'thumb'
       : (url.includes('variant=thumb') ? 'thumb' : 'full');
     let entry = this.entries.get(key);
+    if (entry && this.isExpiredIdleNoStore(entry)) {
+      this.remove(key, entry);
+      entry = undefined;
+    }
     if (!entry) {
       const controller = new AbortController();
       const startGen = this.generation;
       const created: CacheEntry = {
         users: 0,
         controller,
-        ready: this.loadAsset(url, token, variant, controller.signal, startGen).then((asset) => {
-          created.image = asset;
+        ready: this.loadAsset(url, token, variant, controller.signal, startGen).then((loaded) => {
+          created.image = loaded.asset;
+          created.noStore = loaded.noStore;
+          created.loadedAt = Date.now();
           this.prune();
-          return asset;
+          return loaded.asset;
         }).catch((error) => {
           if (this.entries.get(key) === created) this.entries.delete(key);
           throw error;
@@ -118,15 +145,18 @@ export class GeneratedImageCache {
     variant: CachedImageVariant,
     signal: AbortSignal,
     startGen: number,
-  ): Promise<GeneratedImageAsset> {
+  ): Promise<{ asset: GeneratedImageAsset; noStore: boolean }> {
     if (this.options.persistent) {
       const persisted = await this.options.persistent.get(url, token);
       if (signal.aborted || this.generation !== startGen) throw new DOMException('图片请求已取消', 'AbortError');
       if (persisted && /^image\/(png|jpeg|webp|gif)$/.test(persisted.mime)) {
         return {
-          url: this.urls.createObjectURL(persisted.blob),
-          mime: persisted.mime,
-          size: persisted.size,
+          asset: {
+            url: this.urls.createObjectURL(persisted.blob),
+            mime: persisted.mime,
+            size: persisted.size,
+          },
+          noStore: false,
         };
       }
     }
@@ -145,7 +175,10 @@ export class GeneratedImageCache {
       const blob = await response.blob();
       if (!/^image\/(png|jpeg|webp|gif)$/.test(blob.type)) throw new Error('返回结果不是支持的图片格式');
       if (signal.aborted || this.generation !== startGen) throw new DOMException('图片请求已取消', 'AbortError');
-      if (this.options.persistent) {
+      const cacheControl = (response.headers.get('Cache-Control') || '').toLowerCase();
+      const noStore = cacheControl.includes('no-store');
+      // 显式 no-store 的可变本地文件仅在当前页面内存短时复用，不写入 IndexedDB 持久缓存，避免刷新后读到旧图。
+      if (this.options.persistent && !noStore) {
         void this.options.persistent.set(
           url,
           token,
@@ -154,7 +187,10 @@ export class GeneratedImageCache {
           Number.isFinite(serverExpiresAt) ? serverExpiresAt : undefined,
         );
       }
-      return { url: this.urls.createObjectURL(blob), mime: blob.type, size: blob.size };
+      return {
+        asset: { url: this.urls.createObjectURL(blob), mime: blob.type, size: blob.size },
+        noStore,
+      };
     });
   }
 

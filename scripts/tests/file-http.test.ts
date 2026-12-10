@@ -108,3 +108,84 @@ test('有效 2 MiB UTF-8 正文即使 JSON 转义膨胀六倍仍可保存', () =
   assert.equal(response.status, 200);
   assert.equal(await readFile(join(root, 'project', 'hello.txt'), 'utf8'), content);
 }));
+
+test('图片接口支持 ?variant=thumb 返回内存缓存 WebP 缩略图、损坏图返回 415 且修改原图自动失效', () => fixture(async (call, root) => {
+  const { readdir, stat } = await import('node:fs/promises');
+  const sharp = (await import('sharp')).default;
+  const { clearMemoryThumbnailCache, getOrCreateMemoryThumbnail } = await import('../../srv/image-thumbnails');
+  clearMemoryThumbnailCache();
+
+  const pngBuf = await sharp({
+    create: { width: 1200, height: 800, channels: 3, background: { r: 24, g: 120, b: 90 } },
+  }).png().toBuffer();
+  await writeFile(join(root, 'project', 'demo.png'), pngBuf);
+
+  const thumb = await call('image', { query: { projectId: 'project', path: 'demo.png', variant: 'thumb' } });
+  assert.equal(thumb.status, 200);
+  assert.equal(thumb.headers.get('content-type'), 'image/webp');
+  assert.equal(thumb.headers.get('cache-control'), 'no-store');
+  assert.equal(thumb.headers.get('x-content-type-options'), 'nosniff');
+  const thumb1Buf = Buffer.from(await thumb.arrayBuffer());
+  const thumbMeta = await sharp(thumb1Buf).metadata();
+  assert.equal(thumbMeta.format, 'webp');
+  assert.equal(thumbMeta.width, 640);
+  assert.ok((thumbMeta.height || 0) <= 480);
+
+  const filesAfter = await readdir(join(root, 'project'));
+  assert.equal(filesAfter.some((name) => name.includes('.thumb.webp')), false, '工作区不得生成旁路缩略图文件');
+
+  // 覆写原图内容后，文件身份 (size/mtime) 变化，缩略图必须失效重算
+  const pngBuf2 = await sharp({
+    create: { width: 900, height: 900, channels: 3, background: { r: 220, g: 60, b: 40 } },
+  }).png().toBuffer();
+  await writeFile(join(root, 'project', 'demo.png'), pngBuf2);
+  const thumb2 = await call('image', { query: { projectId: 'project', path: 'demo.png', variant: 'thumb' } });
+  assert.equal(thumb2.status, 200);
+  const thumb2Meta = await sharp(Buffer.from(await thumb2.arrayBuffer())).metadata();
+  assert.equal(thumb2Meta.width, 640);
+  assert.equal(thumb2Meta.height, 640);
+
+  // 魔数合法但内容截断损坏的 PNG 必须返回 415 而不是 500
+  await writeFile(join(root, 'project', 'corrupt.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]));
+  const corruptLogs: Array<{ level: string }> = [];
+  await fixture(async (loggedCall, loggedRoot) => {
+    await writeFile(join(loggedRoot, 'project', 'corrupt.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]));
+    const corruptRes = await loggedCall('image', { query: { projectId: 'project', path: 'corrupt.png', variant: 'thumb' } });
+    assert.equal(corruptRes.status, 415);
+    assert.equal(corruptLogs.length, 0, '4xx 不可解码图片不得记录 500 ERROR 日志');
+  }, { plog: (level) => corruptLogs.push({ level }) });
+
+  const invalidVariant = await call('image', { query: { projectId: 'project', path: 'demo.png', variant: 'huge' } });
+  assert.equal(invalidVariant.status, 400);
+
+  const nonImage = await call('image', { query: { projectId: 'project', path: 'hello.txt', variant: 'thumb' } });
+  assert.equal(nonImage.status, 415);
+
+  // 验证内存缩略图缓存的 single-flight 去重、不同 maxEdge 隔离与 LRU 淘汰
+  clearMemoryThumbnailCache();
+  let loads = 0;
+  const slowLoad = async () => {
+    loads += 1;
+    await new Promise((r) => setTimeout(r, 15));
+    return pngBuf;
+  };
+  const [a, b] = await Promise.all([
+    getOrCreateMemoryThumbnail('same-key', slowLoad, 320, { maxEntries: 2 }),
+    getOrCreateMemoryThumbnail('same-key', slowLoad, 320, { maxEntries: 2 }),
+  ]);
+  assert.equal(loads, 1, '同键并发请求应复用 single-flight');
+  assert.equal((await sharp(a.data).metadata()).width, 320);
+  assert.equal(a.data.length, b.data.length);
+
+  // 同 key 不同 maxEdge 不得串缓存
+  const bigger = await getOrCreateMemoryThumbnail('same-key', async () => { loads += 1; return pngBuf; }, 640, { maxEntries: 2 });
+  assert.equal((await sharp(bigger.data).metadata()).width, 640);
+  assert.equal(loads, 2);
+
+  // 写入第 3 条触发 maxEntries=2 的 LRU 淘汰（最早的 320 被淘汰，再查需重算）
+  await getOrCreateMemoryThumbnail('third-key', async () => { loads += 1; return pngBuf; }, 320, { maxEntries: 2 });
+  assert.equal(loads, 3);
+  await getOrCreateMemoryThumbnail('same-key', async () => { loads += 1; return pngBuf; }, 320, { maxEntries: 2 });
+  assert.equal(loads, 4, '被 LRU 淘汰后的条目应重新编码');
+  assert.ok((await stat(join(root, 'project', 'demo.png'))).size > 0);
+}));

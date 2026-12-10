@@ -9,6 +9,76 @@ export const IMAGE_HTTP_CACHE_CONTROL = `private, max-age=${MAX_IMAGE_HTTP_CACHE
 
 const inFlightThumbnails = new Map<string, Promise<{ data: Buffer; mime: string }>>();
 
+interface MemoryThumbEntry {
+  data: Buffer;
+  mime: string;
+}
+
+const MEMORY_THUMB_MAX_ENTRIES = 64;
+const MEMORY_THUMB_MAX_BYTES = 16 * 1024 * 1024;
+const memoryThumbCache = new Map<string, MemoryThumbEntry>();
+let memoryThumbBytes = 0;
+
+/**
+ * 进程内有界 LRU + single-flight WebP 缩略图缓存（供任意工作区/本机本地图片使用）：
+ * 不向用户项目目录或外部脑区目录写 `.thumb.webp` 旁路文件；内部键自动纳入 `maxEdge` 防止不同规格串缓存。
+ */
+export async function getOrCreateMemoryThumbnail(
+  cacheKey: string,
+  loadOriginal: () => Promise<Buffer> | Buffer,
+  maxEdge: number = DEFAULT_THUMBNAIL_MAX_EDGE,
+  limits: { maxEntries?: number; maxBytes?: number } = {},
+): Promise<{ data: Buffer; mime: string }> {
+  const fullKey = JSON.stringify([cacheKey, maxEdge]);
+  const cached = memoryThumbCache.get(fullKey);
+  if (cached) {
+    memoryThumbCache.delete(fullKey);
+    memoryThumbCache.set(fullKey, cached);
+    return cached;
+  }
+  const inflightKey = `mem:${fullKey}`;
+  const existing = inFlightThumbnails.get(inflightKey);
+  if (existing) return await existing;
+
+  const maxEntries = limits.maxEntries ?? MEMORY_THUMB_MAX_ENTRIES;
+  const maxBytes = limits.maxBytes ?? MEMORY_THUMB_MAX_BYTES;
+
+  const task = (async () => {
+    const originalData = await loadOriginal();
+    const generated = await generateWebpThumbnail(originalData, maxEdge);
+    if (generated.data.length <= maxBytes) {
+      const prev = memoryThumbCache.get(fullKey);
+      if (prev) {
+        memoryThumbBytes -= prev.data.length;
+        memoryThumbCache.delete(fullKey);
+      }
+      memoryThumbCache.set(fullKey, generated);
+      memoryThumbBytes += generated.data.length;
+      while (memoryThumbCache.size > maxEntries || memoryThumbBytes > maxBytes) {
+        const oldestKey = memoryThumbCache.keys().next().value;
+        if (!oldestKey) break;
+        const oldest = memoryThumbCache.get(oldestKey);
+        if (oldest) memoryThumbBytes -= oldest.data.length;
+        memoryThumbCache.delete(oldestKey);
+      }
+    }
+    return generated;
+  })();
+
+  inFlightThumbnails.set(inflightKey, task);
+  try {
+    return await task;
+  } finally {
+    if (inFlightThumbnails.get(inflightKey) === task) inFlightThumbnails.delete(inflightKey);
+  }
+}
+
+/** 仅供单测重置进程内缩略图 LRU 状态。 */
+export function clearMemoryThumbnailCache(): void {
+  memoryThumbCache.clear();
+  memoryThumbBytes = 0;
+}
+
 /** 按内容摘要生成稳定 ETag，便于浏览器私有缓存做 304 校验。 */
 export function computeImageEtag(data: Buffer): string {
   const hash = createHash('sha256').update(data).digest('hex').slice(0, 16);

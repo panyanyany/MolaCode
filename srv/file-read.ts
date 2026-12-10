@@ -116,6 +116,58 @@ export function readFileImage(path: string): Promise<{ data: Buffer; mime: strin
   });
 }
 
+/**
+ * 缩略图专用入口：先以非阻塞只读句柄探测文件身份 `(canonical, dev, ino, mtimeMs, ctimeMs, size)` 与大小上限，
+ * 命中缓存时直接返回而不读取原图正文；未命中时才从同一句柄读入原图并校验魔数，将损坏图解码失败规范归类为 415。
+ */
+export function readFileImageThumbnail(
+  path: string,
+  resolveThumb: (cacheKey: string, loadOriginal: () => Promise<Buffer>) => Promise<{ data: Buffer; mime: string }>,
+): Promise<{ data: Buffer; mime: string }> {
+  return fileOperation(async () => {
+    const initial = await stat(path);
+    if (!initial.isFile()) throw new FileError(415, '不是支持的栅格图片');
+    const handle = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
+    try {
+      const info = await handle.stat();
+      if (!info.isFile()) throw new FileError(415, '不是支持的栅格图片');
+      if (info.size > MAX_FILE_IMAGE_BYTES) throw new FileError(413, '图片超过 10 MiB 上限');
+      const canonical = await realpath(path);
+      const current = await stat(canonical);
+      if (current.dev !== info.dev || current.ino !== info.ino || current.mtimeMs !== info.mtimeMs || current.ctimeMs !== info.ctimeMs) {
+        throw new FileError(409, '文件身份或内容已变化，请重新打开');
+      }
+      const cacheKey = JSON.stringify([canonical, info.dev, info.ino, info.mtimeMs, info.ctimeMs, info.size]);
+      const loadOriginal = async (): Promise<Buffer> => {
+        const buffer = Buffer.alloc(Math.min(info.size + 1, MAX_FILE_IMAGE_BYTES + 1));
+        let offset = 0;
+        while (offset < buffer.length) {
+          const { bytesRead } = await handle.read(buffer, offset, buffer.length - offset, offset);
+          if (!bytesRead) break;
+          offset += bytesRead;
+        }
+        if (offset > MAX_FILE_IMAGE_BYTES) throw new FileError(413, '图片超过 10 MiB 上限');
+        const after = await handle.stat();
+        if (info.size !== after.size || info.mtimeMs !== after.mtimeMs || info.ctimeMs !== after.ctimeMs) {
+          throw new FileError(409, '读取期间文件已变化，请重新打开');
+        }
+        const data = buffer.subarray(0, offset);
+        if (!imageMime(data)) throw new FileError(415, '不是支持的栅格图片');
+        return data;
+      };
+      try {
+        return await resolveThumb(cacheKey, loadOriginal);
+      } catch (error) {
+        if (error instanceof FileError) throw error;
+        // 魔数通过但图片体截断/损坏时 sharp 抛普通 Error，按 4xx 不可解码媒体返回而不记 500 ERROR。
+        throw new FileError(415, '无法解码的图片文件', error);
+      }
+    } finally {
+      await handle.close();
+    }
+  });
+}
+
 /** 列表保留链接身份，同时跟随链接只获取目录与大小信息。 */
 async function entryFor(path: string, name: string, canonicalParent: string): Promise<FileEntry> {
   const info = await lstat(path);

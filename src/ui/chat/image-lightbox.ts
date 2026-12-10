@@ -12,7 +12,7 @@ export interface ImageLightboxOptions {
   thumbUrl?: string;
   fullUrl?: string;
   downloadName?: string;
-  loadFull?: () => ImageLightboxLease;
+  loadFull?: (forceRefresh?: boolean) => ImageLightboxLease;
   triggerEl?: HTMLElement | null;
 }
 
@@ -140,12 +140,12 @@ export function openImageLightbox(options: ImageLightboxOptions): void {
     downloadLink.hidden = false;
   };
 
-  const startLoadFull = () => {
+  const startLoadFull = (forceRefresh = false) => {
     if (!options.loadFull) return;
     fullLease?.release();
     fullLease = null;
     retryBtn.hidden = true;
-    const lease = options.loadFull();
+    const lease = options.loadFull(forceRefresh);
     fullLease = lease;
     if (lease.image) {
       applyFullAsset(lease.image);
@@ -215,7 +215,7 @@ export function openImageLightbox(options: ImageLightboxOptions): void {
         : scale;
       applyZoom('custom', currentRatio / 1.3);
     } else if (action === 'retry') {
-      startLoadFull();
+      startLoadFull(true);
     }
   });
 

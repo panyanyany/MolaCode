@@ -1,9 +1,10 @@
 import { openMermaidFullscreen } from './mermaid-fullscreen';
 import { openImageLightbox } from './image-lightbox';
 import { setupMermaidRendering } from './mermaid';
+import { setupLocalInlineImageRendering } from './local-inline-image';
 import { isClosedMermaidFence } from './mermaid-runtime';
-import { extractFileLocation } from '../files/paths';
-import { decorateFilePaths } from '../files/path-markup';
+import { extractFileLocation, isInlineLocalImagePath } from '../files/paths';
+import { decodeMarkup, decorateFilePaths } from '../files/path-markup';
 import { escapeHtml, normalizeSafeHref } from '../../utils';
 import { showToast } from '../toast';
 import { copyText } from './clipboard';
@@ -60,22 +61,50 @@ function createMarkdownRenderer() {
   };
   renderer.link = function (href: string, title: string, text: string) {
     const rawHref = String(href || '').trim();
-    // 相对链接保留原值，操作时用消息根节点保存的项目归属解析。
-    if (extractFileLocation(rawHref)) {
-      return `<a href="#" class="local-file-link" data-path="${escapeHtml(rawHref)}" title="文件操作">${text || escapeHtml(rawHref)}</a>`;
+    const rawText = String(text || '');
+    const hasLocalImage = /<span\b[^>]*\bclass="[^"]*\bchat-local-image\b/i.test(rawText);
+    const hasInlineImg = /<img\b/i.test(rawText);
+    const loc = extractFileLocation(rawHref);
+    // 相对路径与本机 file:// 链接统一保留为文件操作入口，操作时用消息根节点保存的项目归属解析。
+    if (loc) {
+      const linkPath = loc.line
+        ? `${loc.path}:${loc.line}${loc.column ? `:${loc.column}` : ''}`
+        : loc.path;
+      // 链接内已包裹本地图片占位（如 [![alt](local.png)](local.png)）时平级输出，避免 <a> 内嵌 <button> 且不重复渲染。
+      if (hasLocalImage) {
+        const plainLabel = decodeMarkup(rawText.replace(/<[^>]*>/g, '')).trim() || loc.path;
+        return `<a href="#" class="local-file-link" data-path="${escapeHtml(linkPath)}" title="文件操作">${escapeHtml(plainLabel)}</a>${rawText}`;
+      }
+      const anchor = `<a href="#" class="local-file-link" data-path="${escapeHtml(linkPath)}" title="文件操作">${rawText || escapeHtml(loc.path)}</a>`;
+      // 指向本机常见栅格图片的文件链接（如 Antigravity image-generator 输出的 file:// 链接）自动在气泡内联预览。
+      if (!hasInlineImg && !loc.line && isInlineLocalImagePath(loc.path)) {
+        const plainAlt = decodeMarkup(rawText.replace(/<[^>]*>/g, '')).trim() || loc.path;
+        return `${anchor}<span class="chat-local-image chat-local-image-link-preview" data-local-image-path="${escapeHtml(loc.path)}" data-local-image-alt="${escapeHtml(plainAlt)}" data-local-image-mode="link"></span>`;
+      }
+      return anchor;
     }
     const safeHref = normalizeSafeHref(href, { externalOnly: false, allowRelative: true });
-    if (!safeHref) return text || '';
+    if (!safeHref) return rawText;
     const safeTitle = title ? ` title="${escapeHtml(title)}"` : '';
     const isExternal = /^https?:\/\//i.test(safeHref);
     const externalAttrs = isExternal ? ' target="_blank" rel="noopener noreferrer"' : '';
-    return `<a href="${escapeHtml(safeHref)}"${safeTitle}${externalAttrs}>${text || ''}</a>`;
+    if (hasLocalImage) {
+      const plainLabel = decodeMarkup(rawText.replace(/<[^>]*>/g, '')).trim() || safeHref;
+      return `<a href="${escapeHtml(safeHref)}"${safeTitle}${externalAttrs}>${escapeHtml(plainLabel)}</a>${rawText}`;
+    }
+    return `<a href="${escapeHtml(safeHref)}"${safeTitle}${externalAttrs}>${rawText || ''}</a>`;
   };
   renderer.image = function (href: string, title: string, text: string) {
-    const safeHref = normalizeSafeHref(href, { externalOnly: false, allowRelative: false, allowDataImage: true });
-    if (!safeHref) return '';
-    const safeTitle = title ? ` title="${escapeHtml(title)}"` : '';
-    return `<img class="md-inline-image" loading="lazy" decoding="async" src="${escapeHtml(safeHref)}" alt="${escapeHtml(text || '')}"${safeTitle}>`;
+    const rawHref = String(href || '').trim();
+    const safeHref = normalizeSafeHref(rawHref, { externalOnly: false, allowRelative: false, allowDataImage: true });
+    if (safeHref) {
+      const safeTitle = title ? ` title="${escapeHtml(title)}"` : '';
+      return `<img class="md-inline-image" loading="lazy" decoding="async" src="${escapeHtml(safeHref)}" alt="${escapeHtml(text || '')}"${safeTitle}>`;
+    }
+    // 支持 ![说明](file:///...jpg) 或本地路径图片：输出受控占位节点，由 local-inline-image 经鉴权接口加载。
+    const loc = extractFileLocation(rawHref);
+    if (!loc || loc.line) return '';
+    return `<span class="chat-local-image" data-local-image-path="${escapeHtml(loc.path)}" data-local-image-alt="${escapeHtml(text || '')}" data-local-image-title="${escapeHtml(title || '')}" data-local-image-mode="markdown"></span>`;
   };
   renderer.code = function (code: string, language: string) {
     const pendingMermaid = language === 'mermaid-pending';
@@ -193,11 +222,13 @@ function installMarkdownGlobals(): void {
 }
 
 export function setupMarkdownRendering(): void {
+  // 两个观察器各自维护幂等状态，放在 markdownRenderingSetup 守卫之前，确保 #messages 晚挂载时仍可补装。
+  setupMermaidRendering();
+  setupLocalInlineImageRendering();
   if (markdownRenderingSetup) return;
   markdownRenderingSetup = true;
   marked.setOptions({ renderer: createMarkdownRenderer(), breaks: true, gfm: true });
   installMarkdownGlobals();
-  setupMermaidRendering();
   if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
     // Markdown 外链图片点击直接打开页内灯箱，若图片外层本身是链接则保持原跳转行为。
     document.addEventListener('click', (event) => {

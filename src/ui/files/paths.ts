@@ -1,9 +1,57 @@
 import type { FileLocation } from '../../shared/files';
 
+const INLINE_LOCAL_IMAGE_EXT_RE = /\.(?:png|jpe?g|webp|gif)$/i;
+
+/** 将本机 file:// URI（含 file:///...、file://localhost/... 与可选 #L10-L20 行号）规范为普通本地路径；拒绝远端主机与 UNC。 */
+export function parseLocalFileUri(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!/^file:\/\//i.test(trimmed)) return null;
+  let body = trimmed.slice('file://'.length);
+  if (/^localhost\//i.test(body)) {
+    body = body.slice('localhost'.length);
+  } else if (!body.startsWith('/')) {
+    // 拒绝 file://remote-host/share/... 形式的非本机 URI。
+    return null;
+  }
+  // 拒绝 file:////remote-host/share 或 file://localhost//remote-host/share 形式的 UNC 远端路径。
+  if (body.startsWith('//') || body.startsWith('\\\\')) return null;
+  const hashIndex = body.indexOf('#');
+  let pathname = hashIndex >= 0 ? body.slice(0, hashIndex) : body;
+  const hash = hashIndex >= 0 ? body.slice(hashIndex) : '';
+  if (pathname.includes('?')) return null;
+  try {
+    pathname = decodeURIComponent(pathname);
+  } catch {
+    return null;
+  }
+  if (pathname.startsWith('//') || pathname.startsWith('\\\\')) return null;
+  if (/^\/[A-Za-z]:[\\/]/.test(pathname)) {
+    pathname = pathname.slice(1);
+  }
+  if (!pathname) return null;
+  if (!hash) return pathname;
+  // 兼容编辑器常用的 #L10 或 #L10-L20 片段，统一折叠为单行定位符供 extractFileLocation 解析。
+  const rangeMatch = hash.match(/^#L([1-9]\d*)(?:-L?[1-9]\d*)?$/i);
+  if (!rangeMatch) return null;
+  return `${pathname}#L${rangeMatch[1]}`;
+}
+
+/** 判断本地路径是否指向浏览器与服务端共同支持的常见栅格图片扩展名（最终仍由服务端按魔数校验）。 */
+export function isInlineLocalImagePath(filePath: string): boolean {
+  const normalized = String(filePath || '').trim();
+  return !!normalized && INLINE_LOCAL_IMAGE_EXT_RE.test(normalized);
+}
+
 /** 只识别文件路径语法，不扫描磁盘；网址、邮件与明确的接口地址不成为文件候选。 */
 export function extractFileLocation(raw: string): FileLocation | null {
-  let path = raw.trim();
-  if (!path || /[\r\n\0<>"`|?*]/.test(path) || path.includes('@') || path.startsWith('//') || path.startsWith('\\\\')) return null;
+  const trimmed = raw.trim();
+  const isFileUri = /^file:\/\//i.test(trimmed);
+  const unwrapped = isFileUri ? parseLocalFileUri(trimmed) : trimmed;
+  if (!unwrapped) return null;
+  let path = unwrapped;
+  if (!path || /[\r\n\0<>"`|?*]/.test(path) || path.startsWith('//') || path.startsWith('\\\\')) return null;
+  // 仅对非 file:// 且不含路径分隔符的裸词拦截 @（防 user@example.org 误判），放行 icon@2x.png / @scope/pkg 等真实路径。
+  if (!isFileUri && !/[\\/]/.test(path) && path.includes('@')) return null;
   const locator = path.match(/(?::([1-9]\d*)(?::([1-9]\d*))?|#L([1-9]\d*))$/);
   const location: FileLocation = { path: '' };
   if (locator) {

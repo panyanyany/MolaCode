@@ -26,11 +26,13 @@ test('preview 投影是 lossy，禁止认领完整', () => {
   assert.equal(policy.replaceMessages, false);
 });
 
-test('turn_start_tail 只是窗口，正文不裁剪且可认领完整', () => {
-  const policy = resolveSnapshotWritePolicy({ projection: 'turn_start_tail', historyPending: true });
-  assert.equal(policy.authority, 'window');
-  assert.equal(policy.lossyContent, false);
-  assert.equal(policy.completeCandidate, true);
+test('turn_start_tail 与 turn_terminal_tail 都是窗口投影，正文不裁剪且可认领完整', () => {
+  for (const projection of ['turn_start_tail', 'turn_terminal_tail'] as const) {
+    const policy = resolveSnapshotWritePolicy({ projection, historyPending: true });
+    assert.equal(policy.authority, 'window');
+    assert.equal(policy.lossyContent, false);
+    assert.equal(policy.completeCandidate, true);
+  }
 });
 
 test('普通快照与未知 projection 都归为 plain', () => {

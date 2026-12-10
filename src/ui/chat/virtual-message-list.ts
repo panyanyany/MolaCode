@@ -2,7 +2,7 @@
  * 基于 @tanstack/virtual-core 的 Keyed 动态高度聊天虚拟列表：
  * - 以逻辑消息数组为唯一真源，仅挂载视口窗口与保活问答活卡，彻底取代 41 批倒序插入与 .msg-deferred 估算占位；
  * - 同一会话收到新快照时按稳定 key 执行 Keyed 增量更新，未变历史节点零销毁、零重排、零滚动漂移；
- * - 依赖 @tanstack/virtual-core 的动态锚向（anchorTo）与 ResizeObserver 测量处理贴底、书签恢复与前置历史锚定。
+ * - 常驻 anchorTo:'end' 保持头部变化 Keyed 保锚全程生效，并用 scrollEndThreshold 解耦“保留锚点”与“贴底跟随”。
  */
 
 import {
@@ -20,12 +20,16 @@ import { estimateDeferredMessageHeight } from './deferred-message-policy';
 import { createSingleMessageFingerprint } from './render-performance-policy';
 import {
   clearLiveTailNodesInContainer,
+  createVirtualStageElement,
   findVisibleAnchorRow,
+  getMountedElementsInLogicalOrder,
+  hasDetachedUserMessageRow,
   reconcileVirtualRows,
   type MountedVirtualRow,
 } from './virtual-message-dom';
 import {
   buildMessageKeys,
+  computeInitialVirtualScrollOffset,
   defaultGapForViewport,
   estimateInitialVirtualTotalHeight,
   filterPrependMessages,
@@ -49,12 +53,19 @@ export interface VirtualMessageListDeps {
   gap?: number;
 }
 
+export interface VirtualScrollAnchor {
+  key: string;
+  offsetTop: number;
+}
+
 export interface SetMessagesOptions {
-  /** 是否允许在同会话上执行 Keyed 增量更新；切会话或显式 forceRender 时传 false 以清干净测量缓存。 */
+  /** 是否允许在同会话上执行 Keyed 增量更新；切会话时传 false 以清干净测量缓存。 */
   reuseSession?: boolean;
   /** 首次渲染或切换后是否自动定位到末尾。 */
   scrollToEnd?: boolean;
-  /** 非贴底时需保留的距底偏移量（scrollHeight - scrollTop），用于跨会话/切回恢复阅读位置。 */
+  /** 非贴底时需保留的逻辑消息锚点（Item-Key + 视口内偏移），取代脆弱的 bottomOffset 跨树相减。 */
+  preserveAnchor?: VirtualScrollAnchor | null;
+  /** 兼容无 Key 锚点时的距底偏移量回退。 */
   preserveBottomOffset?: number | null;
   /** 是否处于贴底跟随态。 */
   followOnAppend?: boolean;
@@ -89,46 +100,20 @@ export class VirtualMessageList {
 
   constructor(private readonly deps: VirtualMessageListDeps) {}
 
-  isActive(): boolean {
-    return this.active && !!this.listEl && !!this.listEl.isConnected;
-  }
+  isActive(): boolean { return this.active && !!this.listEl && !!this.listEl.isConnected; }
+  getSessionId(): string | null { return this.sessionId; }
+  getMessages(): readonly ChatMessage[] { return this.messages; }
+  getMessageCount(): number { return this.messages.length; }
+  getMountedItemCount(): number { return this.mountedRows.size; }
 
-  getSessionId(): string | null {
-    return this.sessionId;
-  }
-
-  getMessages(): readonly ChatMessage[] {
-    return this.messages;
-  }
-
-  getMessageCount(): number {
-    return this.messages.length;
-  }
-
-  getMountedItemCount(): number {
-    return this.mountedRows.size;
-  }
-
-  /** 返回当前已挂载消息 DOM 节点（按逻辑索引升序排列，屏蔽挂载先后导致的 DOM 乱序）。 */
+  /** 返回当前已挂载消息 DOM 节点（按逻辑索引升序排列）。 */
   getMountedElementsInOrder(): HTMLElement[] {
-    if (!this.active || this.mountedRows.size === 0) return [];
-    return [...this.mountedRows.values()]
-      .sort((a, b) => a.index - b.index)
-      .map(row => row.messageEl);
+    return this.active ? getMountedElementsInLogicalOrder(this.mountedRows) : [];
   }
 
   /** 检查已挂载的用户消息节点是否被外部异常从 DOM 移除（兼容缺口自愈回归）。 */
   hasDetachedMountedUserMessage(userIdentities: Set<string>): boolean {
-    if (!this.active) return false;
-    for (const row of this.mountedRows.values()) {
-      const message = this.messages[row.index];
-      if (!message || message.role !== 'user') continue;
-      const identity = resolveLogicalMessageIdentity(message);
-      if (identity && userIdentities.has(identity) && (!row.messageEl.isConnected || !row.wrapper.isConnected)) {
-        return true;
-      }
-    }
-    return false;
+    return this.active && hasDetachedUserMessageRow(this.mountedRows, this.messages, userIdentities);
   }
 
   /** 仅将当前会话尾部运行中（status === 'streaming'）的助手消息移出至尾部常规流 #streaming-msg，避免重复气泡。 */
@@ -160,30 +145,20 @@ export class VirtualMessageList {
 
   /** 返回当前逻辑列表内全部带稳定身份的消息 ID（与原 listRenderedMessageIdentities 语义一致）。 */
   getMessageIdentities(): string[] {
-    const result: string[] = [];
-    for (const message of this.messages) {
-      const identity = resolveLogicalMessageIdentity(message);
-      if (identity) result.push(identity);
-    }
-    return result;
+    return this.messages.map(resolveLogicalMessageIdentity).filter(Boolean);
   }
 
   /** 返回当前逻辑列表最旧一条带稳定身份的消息 ID，供历史分页作为 loadedAnchor。 */
   getOldestMessageIdentity(): string {
-    for (const message of this.messages) {
-      const identity = resolveLogicalMessageIdentity(message);
-      if (identity) return identity;
-    }
-    return '';
+    return this.messages.map(resolveLogicalMessageIdentity).find(Boolean) ?? '';
   }
 
   /** 返回逻辑列表最后一条消息的身份，供会话滚动书签与诊断日志使用。 */
   getLastMessageIdentity(): string {
-    if (this.messages.length === 0) return '';
-    return resolveLogicalMessageIdentity(this.messages[this.messages.length - 1]);
+    return this.messages.length > 0 ? resolveLogicalMessageIdentity(this.messages[this.messages.length - 1]) : '';
   }
 
-  /** 同步用户的贴底跟随意图：跟随底部时启用 anchorTo:'end' + followOnAppend，上滚回看时切回 anchorTo:'start'。 */
+  /** 同步用户的贴底跟随意图：常驻 anchorTo:'end'，通过 followOnAppend 与 scrollEndThreshold（160 vs -1）解耦吸底。 */
   setFollowBottom(following: boolean): void {
     if (this.followOnAppend === following) return;
     this.followOnAppend = following;
@@ -268,8 +243,7 @@ export class VirtualMessageList {
   /** 读取当前逻辑索引已挂载的消息 DOM 节点（未在窗口内时返回 null）。 */
   getElementByIndex(index: number): HTMLElement | null {
     const key = this.itemKeys[index];
-    if (!key) return null;
-    return this.mountedRows.get(key)?.messageEl ?? null;
+    return key ? (this.mountedRows.get(key)?.messageEl ?? null) : null;
   }
 
   /** 按身份查找当前已挂载的消息 DOM 节点。 */
@@ -285,10 +259,27 @@ export class VirtualMessageList {
     return null;
   }
 
-  /** 获取当前已挂载虚拟行中按文档逻辑顺序排好的首条可见消息（供终态滚动诊断与大纲高亮使用）。 */
-  getVisibleAnchor(container: HTMLElement): { index: number; element: HTMLElement; message: ChatMessage; offsetTop: number } | null {
-    if (!this.active) return null;
-    return findVisibleAnchorRow(container, this.mountedRows, this.messages);
+  /** 获取当前已挂载虚拟行中按文档逻辑顺序排好的首条可见消息（供终态滚动诊断、大纲高亮与锚点书签使用）。 */
+  getVisibleAnchor(container: HTMLElement): { key: string; index: number; element: HTMLElement; message: ChatMessage; offsetTop: number } | null {
+    return this.active ? findVisibleAnchorRow(container, this.mountedRows, this.messages) : null;
+  }
+
+  /** 采集当前视口顶部可见消息的 Item-Key 逻辑锚点，用于跨会话书签恢复而不依赖脆弱的 scrollHeight。 */
+  getScrollAnchor(container: HTMLElement | null = this.deps.getScrollElement()): VirtualScrollAnchor | null {
+    const anchor = container ? this.getVisibleAnchor(container) : null;
+    return anchor ? { key: anchor.key, offsetTop: anchor.offsetTop } : null;
+  }
+
+  /** 按 Item-Key 逻辑锚点恢复阅读位置；若目标消息存在返回 true，否则返回 false 交由调用方回退。 */
+  restoreScrollAnchor(anchor: VirtualScrollAnchor | null | undefined, options: { followBottom?: boolean } = {}): boolean {
+    if (!anchor?.key || !this.virtualizer || !this.active) return false;
+    const index = this.itemKeys.indexOf(anchor.key);
+    if (index < 0) return false;
+    const offsetInfo = this.virtualizer.getOffsetForIndex(index, 'start');
+    if (!offsetInfo) return false;
+    const target = Math.max(0, Math.round(offsetInfo[0] - anchor.offsetTop));
+    this.scrollToOffset(target, options);
+    return true;
   }
 
   /** 销毁虚拟器与挂载节点，在清空会话或切换欢迎页时调用。 */
@@ -304,7 +295,7 @@ export class VirtualMessageList {
   /**
    * 写入当前会话的消息数组：
    * - 同会话且 reuseSession=true：保留既有测量缓存与未变 DOM 节点，仅增量 patch 变更消息；
-   * - 切换会话或 forceRender：清空旧会话测量缓存后按初始偏移直接挂载目标窗口，避免冷开白渲顶部旧消息。
+   * - 切换会话或冷重建：清空旧会话测量缓存后按初始偏移直接挂载目标窗口，避免冷开白渲顶部旧消息。
    */
   setMessages(sessionId: string | null, nextMessages: ChatMessage[], options: SetMessagesOptions = {}): void {
     const container = this.deps.getScrollElement();
@@ -322,7 +313,7 @@ export class VirtualMessageList {
       const banner = container.querySelector('.history-banner');
       container.innerHTML = '';
       if (banner) container.appendChild(banner);
-      this.listEl = this.createStageElement();
+      this.listEl = createVirtualStageElement();
       container.appendChild(this.listEl);
     } else {
       clearLiveTailNodesInContainer(container, this.listEl);
@@ -341,24 +332,38 @@ export class VirtualMessageList {
       const gap = this.deps.gap ?? defaultGapForViewport();
       const estimatedTotal = estimateInitialVirtualTotalHeight(this.messages, gap);
       const viewportHeight = container.clientHeight || this.deps.initialRect?.height || 600;
-      let initialOffset = 0;
-      if (typeof options.preserveBottomOffset === 'number' && Number.isFinite(options.preserveBottomOffset)) {
-        initialOffset = Math.max(0, Math.round(estimatedTotal - options.preserveBottomOffset));
-      } else if (options.scrollToEnd !== false && this.messages.length > 0) {
-        initialOffset = Math.max(0, Math.round(estimatedTotal - viewportHeight));
-      }
+      const initialOffset = computeInitialVirtualScrollOffset({
+        messages: this.messages,
+        itemKeys: this.itemKeys,
+        gap,
+        viewportHeight,
+        estimatedTotal,
+        preserveAnchor: options.preserveAnchor,
+        preserveBottomOffset: options.preserveBottomOffset,
+        scrollToEnd: options.scrollToEnd,
+      });
       // 先撑开舞台高度并预置 scrollTop 再挂载虚拟器，确保 observeElementOffset 首次回调即落在目标窗口。
       if (this.listEl) this.listEl.style.height = `${Math.max(0, Math.round(estimatedTotal))}px`;
       if (initialOffset > 0) container.scrollTop = initialOffset;
       this.createVirtualizer(initialOffset);
     } else {
-      this.updateVirtualizerOptions();
+      // 同会话增量更新（包括头部突然补齐更早历史）：先 setOptions 触发 virtual-core 的原生 anchorTo:'end' 锚点计算，
+      // 再按新总高度撑开舞台 DOM，最后执行 _willUpdate()，防止真实浏览器将补偿后的 scrollTop 夹断回旧高度上限。
+      this.virtualizer.setOptions(this.buildVirtualizerOptions());
+      if (this.listEl) {
+        const prevHeight = Number.parseInt(this.listEl.style.height || '0', 10) || 0;
+        const nextHeight = Math.max(0, Math.round(this.virtualizer.getTotalSize()));
+        if (nextHeight > prevHeight) this.listEl.style.height = `${nextHeight}px`;
+      }
+      this.virtualizer._willUpdate();
     }
 
     this.syncDom();
 
     if (!sameSession) {
-      if (typeof options.preserveBottomOffset === 'number' && Number.isFinite(options.preserveBottomOffset)) {
+      if (options.preserveAnchor && this.restoreScrollAnchor(options.preserveAnchor, { followBottom: false })) {
+        // 已按逻辑消息 Key 精准锚定，无需再按估算总高度反减 bottomOffset。
+      } else if (typeof options.preserveBottomOffset === 'number' && Number.isFinite(options.preserveBottomOffset)) {
         const target = Math.max(0, container.scrollHeight - options.preserveBottomOffset);
         this.scrollToOffset(target);
       } else if (options.scrollToEnd !== false && this.messages.length > 0) {
@@ -388,10 +393,12 @@ export class VirtualMessageList {
       ...this.itemFingerprints,
     ];
     if (this.virtualizer) {
+      // 前置历史期间同步关闭 followOnAppend 与 scrollEndThreshold（-1），避免短会话测量后被 wasAtEnd 拉回底部。
       this.virtualizer.setOptions({
         ...this.buildVirtualizerOptions(),
         anchorTo: preserveScroll ? 'end' : 'start',
         followOnAppend: false,
+        scrollEndThreshold: -1,
       });
       if (this.listEl) {
         this.listEl.style.height = `${Math.max(0, Math.round(this.virtualizer.getTotalSize()))}px`;
@@ -416,13 +423,6 @@ export class VirtualMessageList {
     this.listEl = null;
   }
 
-  private createStageElement(): HTMLElement {
-    const el = document.createElement('div');
-    el.className = 'messages-virtual-list';
-    el.dataset.virtualStage = 'true';
-    return el;
-  }
-
   private buildVirtualizerOptions(initialOffset?: number) {
     const canMeasureDom = typeof ResizeObserver !== 'undefined';
     const gap = this.deps.gap ?? defaultGapForViewport();
@@ -440,9 +440,11 @@ export class VirtualMessageList {
       ...(typeof initialOffset === 'number' ? { initialOffset } : {}),
       overscan,
       gap,
-      anchorTo: this.followOnAppend ? ('end' as const) : ('start' as const),
+      // 聊天列表常驻 anchorTo:'end' 以保持 @tanstack/virtual-core 原生头部变化 Keyed 保锚引擎全程生效；
+      // 非贴底跟随时将 scrollEndThreshold 置 -1（使 wasAtEnd 恒为 false），彻底解耦「保锚」与「底部吸底」。
+      anchorTo: 'end' as const,
       followOnAppend: this.followOnAppend,
-      scrollEndThreshold: AUTO_SCROLL_THRESHOLD_PX,
+      scrollEndThreshold: this.followOnAppend ? AUTO_SCROLL_THRESHOLD_PX : -1,
       rangeExtractor: (range: Range) => mergePinnedAssistantIndexes(
         defaultRangeExtractor(range),
         this.messages,

@@ -4,6 +4,7 @@ import type { AssistantSegment, ChatMessage } from '../ui/chat/types';
 
 interface HistoryWindowPayload {
   sessionId?: string;
+  isRunning?: boolean;
   historyPending?: boolean;
   historyTotal?: number;
   historyBuffered?: number;
@@ -70,30 +71,46 @@ export function assistantMessagesLookSame(a: ChatMessage | null | undefined, b: 
 
 function messagesHaveSameIdentity(a: ChatMessage | null | undefined, b: ChatMessage | null | undefined): boolean {
   if (!a || !b || a.role !== b.role) return false;
+  if (a.messageId && b.messageId) return a.messageId === b.messageId;
   if (a.clientMessageId && b.clientMessageId) return a.clientMessageId === b.clientMessageId;
   if (a.timestamp && b.timestamp && a.timestamp === b.timestamp) return true;
   if (a.role === 'assistant') return assistantMessagesLookSame(a, b);
   return String(a.content || '') === String(b.content || '');
 }
 
+/**
+ * 合并重叠窗口内的单条消息：始终以服务端新到达的 `incoming` 为权威基准，再用本地 `cached` 补齐缺失字段。
+ * 反例（F-01）：曾以 `(cached, incoming)` 反向调用 `mergeAssistantMessageFields`，导致终态尾窗合入含
+ * `status: 'streaming'` 的本地缓存后永久卡在 `streaming` 并丢失 `modelSource`/`usage`/`error`/`meta`。
+ */
 function mergeMessageFields(
-  target: ChatMessage | null | undefined,
+  cached: ChatMessage | null | undefined,
   incoming: ChatMessage | null | undefined,
   mergeAssistantMessageFields: MergeAssistantMessageFields,
+  isTerminalSnapshot: boolean,
 ): ChatMessage {
-  if (!target || typeof target !== 'object') return deepClone(incoming);
-  if (!incoming || typeof incoming !== 'object') return target;
-  if (target.role === 'assistant' && incoming.role === 'assistant') {
-    mergeAssistantMessageFields(target, incoming);
-    return target;
+  if (!incoming || typeof incoming !== 'object') return deepClone(cached);
+  if (!cached || typeof cached !== 'object') return deepClone(incoming);
+  if (cached.role === 'assistant' && incoming.role === 'assistant') {
+    const merged = deepClone(incoming);
+    // 终态快照遇到本地旧 streaming 占位时，只继承缺失的计时戳，绝不让未完成流式正文/工具覆盖权威终态内容。
+    if (isTerminalSnapshot && incoming.status !== 'streaming' && cached.status === 'streaming') {
+      if (!merged.turnStartedAt && cached.turnStartedAt) merged.turnStartedAt = cached.turnStartedAt;
+      if (!merged.firstResponseAt && cached.firstResponseAt) merged.firstResponseAt = cached.firstResponseAt;
+      if (!merged.lastAppendedAt && cached.lastAppendedAt) merged.lastAppendedAt = cached.lastAppendedAt;
+      return merged;
+    }
+    mergeAssistantMessageFields(merged, cached);
+    return merged;
   }
   return {
-    ...target,
-    role: incoming.role ?? target.role,
-    content: incoming.content ?? target.content,
-    attachments: Array.isArray(incoming.attachments) ? deepClone(incoming.attachments) : target.attachments,
-    timestamp: incoming.timestamp || target.timestamp,
-    clientMessageId: incoming.clientMessageId || target.clientMessageId,
+    ...cached,
+    ...deepClone(incoming),
+    role: incoming.role ?? cached.role,
+    content: incoming.content ?? cached.content,
+    attachments: Array.isArray(incoming.attachments) ? deepClone(incoming.attachments) : cached.attachments,
+    timestamp: incoming.timestamp || cached.timestamp,
+    clientMessageId: incoming.clientMessageId || cached.clientMessageId,
   };
 }
 
@@ -126,15 +143,35 @@ export function mergeCachedHistoryWindow(
     return incomingMessages;
   }
 
-  const overlap = findHistoryWindowOverlap(normalizedCachedMessages, incomingMessages);
+  let baseCached = normalizedCachedMessages;
+  let overlap = findHistoryWindowOverlap(baseCached, incomingMessages);
+  // 若本地缓存末尾是尚未落盘的流式占位助手消息（身份与终态不同），剥离该尾部流式占位后再做重叠对齐，
+  // 避免终态尾窗因占位不匹配而无法合入长缓存。
+  if (!overlap && baseCached.length > 1) {
+    const tail = baseCached[baseCached.length - 1];
+    if (tail?.role === 'assistant' && tail.status === 'streaming') {
+      const withoutStreamingTail = baseCached.slice(0, -1);
+      const retryOverlap = findHistoryWindowOverlap(withoutStreamingTail, incomingMessages);
+      if (retryOverlap > 0) {
+        baseCached = withoutStreamingTail;
+        overlap = retryOverlap;
+      }
+    }
+  }
   if (!overlap) {
     // 历史仍在分页时，无法对齐的短窗口不能抹掉已经加载的较长历史。
     return normalizedCachedMessages;
   }
 
-  const prefix = normalizedCachedMessages.slice(0, normalizedCachedMessages.length - overlap);
+  const isTerminalSnapshot = payload.isRunning === false;
+  const prefix = baseCached.slice(0, baseCached.length - overlap);
   const mergedOverlap = incomingMessages.slice(0, overlap).map((incoming, index) => (
-    mergeMessageFields(normalizedCachedMessages[normalizedCachedMessages.length - overlap + index], incoming, mergeAssistantMessageFields)
+    mergeMessageFields(
+      baseCached[baseCached.length - overlap + index],
+      incoming,
+      mergeAssistantMessageFields,
+      isTerminalSnapshot,
+    )
   ));
   const appended = incomingMessages.slice(overlap);
   const merged = prefix.concat(mergedOverlap, appended);

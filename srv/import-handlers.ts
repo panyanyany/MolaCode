@@ -34,6 +34,9 @@ export function setupImportHandlers(deps) {
   }
 
   function listLocalSessions() {
+    if (typeof deps.listSessionRuntimeRefs === 'function') {
+      return deps.listSessionRuntimeRefs();
+    }
     try {
       return fs.readdirSync(sessionsDir)
         .filter((file) => file.endsWith('.json'))
@@ -66,8 +69,11 @@ export function setupImportHandlers(deps) {
   function findExistingImportedSession(agent, runtimeId) {
     const target = String(runtimeId || '').trim();
     if (!target) return null;
-    for (const session of listLocalSessions()) {
-      if (getRuntimeIds(session, agent).includes(target)) return session;
+    for (const ref of listLocalSessions()) {
+      if (getRuntimeIds(ref, agent).includes(target)) {
+        // 命中后再按 ID 加载完整会话，扫描阶段不反序列化全量消息体。
+        return Array.isArray(ref.messages) ? ref : loadSession(ref.id);
+      }
     }
     return null;
   }

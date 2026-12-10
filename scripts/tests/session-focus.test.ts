@@ -101,8 +101,9 @@ test('focus_session 只绑定路由并返回轻量 ack，不携带消息正文',
   assert.equal('messages' in ack, false);
   assert.equal(viewerCalls.length, 1);
 
-  const session = JSON.parse(fs.readFileSync(path.join(root, 'sessions', `${sessionId}.json`), 'utf8'));
-  assert.equal(session.hasUnread, false);
+  const session = sessions.loadSession(sessionId);
+  assert.equal(session?.hasUnread, false);
+  sessions.sessionStore.close();
   fs.rmSync(root, { recursive: true, force: true });
 });
 
@@ -145,24 +146,26 @@ test('截断编辑在保存新历史前关闭旧运行时，并保留续接标�
     ] });
     fs.writeFileSync(file, JSON.stringify(original));
     const closed: string[] = [];
-    const api = createSessions(root, new Map(), {
+    let api: ReturnType<typeof createSessions>;
+    api = createSessions(root, new Map(), {
       contextReset: createSessionContextReset({
-      activeProcesses: new Map(),
-      loadSession: () => JSON.parse(fs.readFileSync(file, 'utf8')),
-      saveSession: (session: any) => fs.writeFileSync(file, JSON.stringify(session)),
-      stopRuntime: async (session: any) => {
-        closed.push(session.id);
-        assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).codexThreadId, 'old-thread');
-      },
-      clearRuntimeSessionId: (session: any) => { session.codexThreadId = null; session.runtimeContexts = {}; },
+        activeProcesses: new Map(),
+        loadSession: (id: string) => api.loadSession(id),
+        saveSession: (session: any) => api.saveSession(session),
+        stopRuntime: async (session: any) => {
+          closed.push(session.id);
+          assert.equal(api.loadSession(session.id)?.codexThreadId, 'old-thread');
+        },
+        clearRuntimeSessionId: (session: any) => { session.codexThreadId = null; session.runtimeContexts = {}; },
       }),
     });
     await api.handleTruncateSessionForEdit({}, { sessionId: original.id, anchor: { clientMessageId: 'remove' } });
     assert.deepEqual(closed, [original.id]);
-    const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
-    assert.equal(saved.codexThreadId, null);
-    assert.deepEqual(saved.messages.map((m: any) => m.content), ['保留']);
-    assert.equal(saved.pendingThreadCarryover.reason, 'truncate_edit');
+    const saved = api.loadSession(original.id);
+    assert.equal(saved?.codexThreadId, null);
+    assert.deepEqual(saved?.messages.map((m: any) => m.content), ['保留']);
+    assert.equal(saved?.pendingThreadCarryover.reason, 'truncate_edit');
+    api.sessionStore.close();
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 

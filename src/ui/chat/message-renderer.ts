@@ -156,9 +156,15 @@ export function renderMessages(messages: ChatMessage[], options: RenderMessagesO
 
   const followsBottomBeforeRender = renderDecision.followBottom;
   const initialScrollMode = renderDecision.scrollMode;
-  // 同会话 Keyed 更新保留现有历史节点与阅读锚点；仅切会话/重建时采集距底快照。
-  const reuseSession = sameSession && options.forceRender !== true && virtualMessageList.isActive();
-  const scrollRestoreSnapshot = !reuseSession && initialScrollMode === 'preserve-bottom-offset'
+  // 同会话永不销毁重建虚拟器（含 recover-missing-user 触发的 forceRender）：始终走 Keyed 增量协调，
+  // 保留已测行高缓存与阅读锚点，避免重建估值高度差把视口夹断到 0。
+  const reuseSession = sameSession && virtualMessageList.isActive();
+  // 仅同会话重建时采集旧 DOM 的阅读锚点；跨会话切入绝不能把上一个会话的锚点/偏移套到新会话上。
+  const canCaptureSameSessionAnchor = sameSession && !reuseSession && initialScrollMode === 'preserve-bottom-offset';
+  const scrollRestoreAnchor = canCaptureSameSessionAnchor
+    ? virtualMessageList.getScrollAnchor(messagesDiv)
+    : null;
+  const scrollRestoreSnapshot = canCaptureSameSessionAnchor
     ? captureInitialRenderScrollRestoreSnapshot(messagesDiv, options.preserveViewport === true)
     : null;
   if (initialScrollMode === 'follow-bottom') {
@@ -219,6 +225,7 @@ export function renderMessages(messages: ChatMessage[], options: RenderMessagesO
   virtualMessageList.setMessages(sessionId, messages, {
     reuseSession,
     scrollToEnd: initialScrollMode === 'follow-bottom',
+    preserveAnchor: scrollRestoreAnchor,
     preserveBottomOffset: scrollRestoreSnapshot?.bottomOffset ?? null,
     followOnAppend: initialScrollMode === 'follow-bottom',
     itemFingerprints,

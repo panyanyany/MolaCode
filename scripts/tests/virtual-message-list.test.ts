@@ -128,6 +128,7 @@ class FakeElement {
   }
 
   addEventListener(): void {}
+  removeEventListener(): void {}
 
   removeAttribute(name: string): void {
     if (name === 'id') this.id = '';
@@ -340,6 +341,75 @@ test('prependMessages 在真实浏览器的 scrollHeight 上限夹断下先撑�
   }
 });
 
+test('非贴底态收到头部暴涨快照（12->55）仍通过常驻 anchorTo=end 保持阅读锚点，且 Item-Key 跨会话重建不夹断到 0', () => {
+  const prevDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  try {
+    Object.defineProperty(globalThis, 'document', {
+      configurable: true,
+      value: { createElement: (tag: string) => new FakeElement(tag.toUpperCase()) },
+    });
+
+    const container = new FakeElement('ROOT');
+    let offsetCb: ((offset: number, isScrolling: boolean) => void) | null = null;
+    const list = new VirtualMessageList({
+      getScrollElement: () => container as unknown as HTMLElement,
+      buildMessageElement: (message) => {
+        const el = new FakeElement('DIV');
+        el.className = `msg ${message.role}`;
+        el.dataset.messageIdentity = String(message.clientMessageId || message.timestamp || '');
+        if (message.messageId) el.dataset.assistantMessageId = String(message.messageId);
+        return el as unknown as HTMLElement;
+      },
+      observeRect: (_inst, cb) => { cb({ width: 800, height: 500 }); },
+      observeOffset: (_inst, cb) => {
+        offsetCb = cb;
+        cb(container.scrollTop, false);
+      },
+      scrollToFn: (offset) => {
+        const maxScroll = Math.max(0, container.scrollHeight - container.clientHeight);
+        const applied = Math.max(0, Math.min(offset, maxScroll));
+        container.scrollTop = applied;
+        offsetCb?.(applied, false);
+      },
+      initialRect: { width: 800, height: 500 },
+      overscan: 3,
+      gap: 10,
+    });
+
+    // 1) 初始只打开 12 条尾部窗口，用户停在非贴底阅读位置（距底 > 160px）
+    const full55 = makeMessages(55);
+    const tail12 = full55.slice(43);
+    list.setMessages('sess-145d', tail12, { reuseSession: false, scrollToEnd: true, followOnAppend: true });
+    list.setFollowBottom(false);
+    const readOffset = Math.max(0, container.scrollHeight - container.clientHeight - 220);
+    container.scrollTop = readOffset;
+    offsetCb?.(readOffset, false);
+    const anchorBefore = list.getScrollAnchor(container as unknown as HTMLElement);
+    assert.ok(anchorBefore, '应能采集当前阅读锚点');
+
+    // 2) 同会话快照突然在头部补进 43 条旧消息（12 -> 55）：scrollTop 必须自动向后补偿，绝不掉回旧历史！
+    const scrollTopBefore = container.scrollTop;
+    list.setMessages('sess-145d', full55, { reuseSession: true, scrollToEnd: false, followOnAppend: false });
+    assert.ok(container.scrollTop > scrollTopBefore + 2000, '头部新增 43 条历史后 scrollTop 必须同步向后补偿');
+    const anchorAfter = list.getScrollAnchor(container as unknown as HTMLElement);
+    assert.equal(anchorAfter?.key, anchorBefore.key, '头部暴涨后视口必须仍锚定在原先阅读的那条消息');
+
+    // 3) 跨会话切回（reuseSession: false）按 preserveAnchor 恢复：即便传入一个远大于总高度的假 bottomOffset，也不得夹断到 0！
+    list.setMessages('sess-145d', full55, {
+      reuseSession: false,
+      scrollToEnd: false,
+      followOnAppend: false,
+      preserveAnchor: anchorBefore,
+      preserveBottomOffset: 999_999,
+    });
+    assert.ok(container.scrollTop > 1000, '按 Item-Key 恢复绝不可被过期 bottomOffset 夹断回 0');
+    assert.equal(list.getScrollAnchor(container as unknown as HTMLElement)?.key, anchorBefore.key);
+  } finally {
+    if (prevDocument) Object.defineProperty(globalThis, 'document', prevDocument);
+    else Reflect.deleteProperty(globalThis, 'document');
+  }
+});
+
 test('detachTailAssistantToLiveFlow 仅允许抽离 status=streaming 尾部助手，并防止发送新消息时把旧回复搬到新用户气泡下方', async () => {
   const prevDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
   const prevHTMLElement = Object.getOwnPropertyDescriptor(globalThis, 'HTMLElement');
@@ -494,5 +564,57 @@ test('detachTailAssistantToLiveFlow 仅允许抽离 status=streaming 尾部助�
     else Reflect.deleteProperty(globalThis, 'requestAnimationFrame');
     if (prevCaf) Object.defineProperty(globalThis, 'cancelAnimationFrame', prevCaf);
     else Reflect.deleteProperty(globalThis, 'cancelAnimationFrame');
+  }
+});
+
+test('reconcileVirtualRows 在同会话增量更新时原位自愈脱离 DOM 的挂载行，无需销毁重建虚拟器', () => {
+  const prevDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  try {
+    Object.defineProperty(globalThis, 'document', {
+      configurable: true,
+      value: { createElement: (tag: string) => new FakeElement(tag.toUpperCase()) },
+    });
+
+    const container = new FakeElement('ROOT');
+    let offsetCb: ((offset: number, isScrolling: boolean) => void) | null = null;
+    const list = new VirtualMessageList({
+      getScrollElement: () => container as unknown as HTMLElement,
+      buildMessageElement: (message) => {
+        const el = new FakeElement('DIV');
+        el.className = `msg ${message.role}`;
+        el.dataset.messageIdentity = String(message.clientMessageId || message.timestamp || '');
+        if (message.messageId) el.dataset.assistantMessageId = String(message.messageId);
+        return el as unknown as HTMLElement;
+      },
+      observeRect: (_inst, cb) => { cb({ width: 800, height: 500 }); },
+      observeOffset: (_inst, cb) => { offsetCb = cb; cb(container.scrollTop, false); },
+      scrollToFn: (offset) => { container.scrollTop = offset; offsetCb?.(offset, false); },
+      initialRect: { width: 800, height: 500 },
+      overscan: 4,
+      gap: 10,
+    });
+
+    const messages = makeMessages(12);
+    list.setMessages('sess-heal', messages, { reuseSession: false, scrollToEnd: true });
+    const stageBefore = container.children[0];
+    const userElBefore = list.getElementByIndex(10) as unknown as FakeElement | null;
+    assert.ok(userElBefore);
+    assert.equal(userElBefore.isConnected, true);
+
+    // 模拟外部异常将已挂载用户消息节点从 DOM 中移除（recover-missing-user 场景）
+    userElBefore.remove();
+    assert.equal(userElBefore.isConnected, false);
+    assert.equal(list.hasDetachedMountedUserMessage(new Set(['user-10'])), true);
+
+    // 同会话增量协调应保留同一虚拟舞台实例并原地重新挂载该行
+    list.setMessages('sess-heal', messages, { reuseSession: true, followOnAppend: false });
+    assert.equal(container.children[0], stageBefore, '同会话自愈不得销毁重建虚拟舞台');
+    const healedEl = list.getElementByIndex(10) as unknown as FakeElement | null;
+    assert.ok(healedEl);
+    assert.equal(healedEl.isConnected, true, '脱离 DOM 的行必须被原地自愈重新挂载');
+    assert.equal(list.hasDetachedMountedUserMessage(new Set(['user-10'])), false);
+  } finally {
+    if (prevDocument) Object.defineProperty(globalThis, 'document', prevDocument);
+    else Reflect.deleteProperty(globalThis, 'document');
   }
 });

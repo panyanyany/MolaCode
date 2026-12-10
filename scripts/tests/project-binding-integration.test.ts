@@ -76,10 +76,12 @@ test('E1：新建会话（cwd 未命中任何项目）自动建项目并回写 p
   const created = projects.find((project: any) => project.path === cwd);
   assert.ok(created, '应为该 cwd 自动创建项目');
 
-  const sessionFiles = fs.readdirSync(h.sessionsDir).filter((f) => f.endsWith('.json'));
-  assert.equal(sessionFiles.length, 1);
-  const session = JSON.parse(fs.readFileSync(path.join(h.sessionsDir, sessionFiles[0]), 'utf8'));
-  assert.equal(session.projectId, created.id, '新建会话应绑定到自动创建的项目');
+  const listed = h.sessionApi.getSessionListSnapshot({ forceRefresh: true });
+  assert.equal(listed.length, 1);
+  const session = h.sessionApi.loadSession(listed[0].id);
+  assert.equal(session?.projectId, created.id, '新建会话应绑定到自动创建的项目');
+  h.sessionApi.sessionStore.close();
+  fs.rmSync(h.root, { recursive: true, force: true });
 });
 
 test('项目新建 Antigravity 回执指向新会话且采用默认审批', () => {
@@ -106,7 +108,7 @@ test('E1：删除项目级联删除其全部会话，不留孤儿', () => {
   const project = h.projectApi.loadProjectsConfig().projects.find((p: any) => p.path === cwd);
   assert.ok(project);
 
-  const before = fs.readdirSync(h.sessionsDir).filter((f) => f.endsWith('.json'));
+  const before = h.sessionApi.getSessionListSnapshot({ forceRefresh: true });
   assert.equal(before.length, 2);
 
   // 模拟两个已认证客户端；删除项目后必须都收到刷新后的会话列表（回归：修复前侧边栏残留幽灵会话）。
@@ -118,12 +120,14 @@ test('E1：删除项目级联删除其全部会话，不留孤儿', () => {
   const deleted = h.sessionApi.deleteSessionsByProject(project.id);
 
   assert.equal(deleted.length, 2, '应报告删除两个会话');
-  const after = fs.readdirSync(h.sessionsDir).filter((f) => f.endsWith('.json'));
-  assert.equal(after.length, 0, '项目下的会话文件应全部删除');
+  const after = h.sessionApi.getSessionListSnapshot({ forceRefresh: true });
+  assert.equal(after.length, 0, '项目下的会话应全部删除');
 
   const refreshes = h.sent.filter((msg) => msg?.type === 'session_list');
   assert.equal(refreshes.length, 2, '应向每个已认证客户端各广播一次会话列表');
   assert.ok(refreshes.every((msg) => Array.isArray(msg.sessions) && msg.sessions.length === 0), '广播内容为删除后的空列表');
+  h.sessionApi.sessionStore.close();
+  fs.rmSync(h.root, { recursive: true, force: true });
 });
 
 test('Antigravity 仅接受当前会话的模式选择，且多端回显携带会话身份', () => {

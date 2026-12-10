@@ -456,6 +456,9 @@ const {
   handleSetSessionProvider,
   invalidateSessionListCache,
   loadSession,
+  loadSessionTailWindow,
+  resolveSessionToolMessage,
+  upsertCheckpointMessage,
   saveSession,
   sendSessionList,
   getSessionListSnapshot,
@@ -465,28 +468,15 @@ const {
   buildSessionPreview,
   sessionModelLabel,
   sessionEventStore,
+  sessionStore,
 } = sessionApi;
 
 // 晚绑定：settingsApi 已用占位函数引用，这里接上真实实现。
 deleteSessionsByProjectImpl = sessionApi.deleteSessionsByProject;
 
-/** 读取事件清理所需的会话元数据；单个损坏文件不阻断其他会话清理。 */
+/** 读取事件清理所需的会话元数据（仅查 SQLite sessions 表，免全量反序列化消息体）。 */
 function loadSessionsForEventCleanup(): any[] {
-  return fs.readdirSync(SESSIONS_DIR)
-    .filter((file) => file.endsWith('.json'))
-    .flatMap((file) => {
-      const filePath = path.join(SESSIONS_DIR, file);
-      try {
-        return [JSON.parse(fs.readFileSync(filePath, 'utf8'))];
-      } catch (error) {
-        plog('ERROR', 'session_event_cleanup_session_read_failed', {
-          filePath,
-          message: error?.message || String(error),
-          stack: error?.stack || null,
-        });
-        return [];
-      }
-    });
+  return sessionStore.listSessionRuntimeRefs();
 }
 
 const sessionCleanupInterval = setInterval(() => {
@@ -540,6 +530,7 @@ const importApi = setupImportHandlers({
   sessionsDir: SESSIONS_DIR,
   codexRollouts: runtimeServices.codexRollouts,
   loadSession,
+  listSessionRuntimeRefs: () => sessionStore.listSessionRuntimeRefs(),
   saveSession,
   sessionModelLabel,
   getSessionAgent,
@@ -568,6 +559,8 @@ const processRunnerApi = setupProcessRunner({
   wsSessionMap,
   loadSession,
   saveSession,
+  sessionStore,
+  upsertCheckpointMessage,
   sendSessionList,
   getSessionListSnapshot,
   getSessionAgent,
@@ -624,9 +617,11 @@ const sessionHttpApi = createSessionHttpRoutes({
   initialHistoryCount: INITIAL_HISTORY_COUNT,
   hasActiveToken,
   loadSession,
+  loadSessionTailWindow,
   buildSessionSnapshot,
   buildSessionMessagesForClient,
   resolveMessageForToolDetails,
+  resolveSessionToolMessage,
   buildSessionPreview,
   plog,
   writeHeadWithSecurity,
@@ -885,11 +880,8 @@ const dispatchWsMessage = setupWsDispatch({
   handleDiagnosticDisconnect: diagnosticsRuntime.handleDiagnosticDisconnect,
   handleRelaySessionAction:relaySessionActions.handleRelaySessionAction,
   isSessionClearing: processRunnerApi.isSessionClearing,
-  isProjectClearing: (projectId: string) => fs.readdirSync(SESSIONS_DIR).filter(file => file.endsWith('.json'))
-    .some(file => {
-      const id = file.slice(0, -5);
-      return processRunnerApi.isSessionClearing(id) && String(loadSession(id)?.projectId || '') === String(projectId || '');
-    }),
+  isProjectClearing: (projectId: string) => sessionStore.listSessionIdsByProject(String(projectId || ''))
+    .some((id) => processRunnerApi.isSessionClearing(id)),
   getCodexProvidersPayload,
   // OpenCode 目录是只读投影，不含密钥，可以直接下发。
   getOpencodeProviderDirectory: readOpencodeDirectory,
@@ -1056,6 +1048,7 @@ server.on('close', () => {
   if (watchedStyleAssetInterval) clearInterval(watchedStyleAssetInterval);
   clearInterval(sessionCleanupInterval);
   clearInterval(logCleanupInterval);
+  sessionStore.close();
 });
 
 // 收集启动日志中的监听地址：显式指定地址时原样返回；

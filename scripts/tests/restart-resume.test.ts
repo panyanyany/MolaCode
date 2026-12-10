@@ -124,3 +124,60 @@ test('投递异常日志包含任务、阶段事件和堆栈', () => fixture(f =
   assert.equal(failure[2].id, f.record.id);
   assert.ok(failure[2].stack.includes('dispatch failed'));
 }));
+
+test('SQLite 只读 loadSession 登记续接后 userVersion 与重启恢复一致，且拒绝缺 messages 的元数据对象', async () => {
+  const { createSessionSqliteStore } = await import('../../srv/session-sqlite-store');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'webcoding-restart-sqlite-'));
+  const configDir = path.join(root, 'config');
+  const sessionsDir = path.join(root, 'sessions');
+  fs.mkdirSync(configDir, { recursive: true });
+  fs.mkdirSync(sessionsDir, { recursive: true });
+  const rwStore = createSessionSqliteStore({ sessionsDir });
+  try {
+    rwStore.saveSession({
+      id: 'sess-restart-1',
+      title: 'Restart SQLite',
+      updated: '2026-12-10T10:00:00.000Z',
+      agent: 'agy',
+      messages: [
+        { role: 'user', clientMessageId: 'u-1', content: '重启前用户输入' },
+        { role: 'assistant', messageId: 'a-1', content: '准备重启' },
+      ],
+    });
+    publishRestartInstance(configDir, 'inst-before');
+
+    const roStore = createSessionSqliteStore({ sessionsDir, readOnly: true });
+    try {
+      const metaOnly = roStore.getSessionMeta('sess-restart-1')!;
+      assert.throws(
+        () => registerRestartResume(configDir, metaOnly as any, '检查网站就绪'),
+        /完整 messages/,
+        '误传仅含元数据的对象必须立即抛错，不能静默哈希空数组',
+      );
+      const full = roStore.loadSession('sess-restart-1')!;
+      const record = registerRestartResume(configDir, full as any, '检查网站就绪');
+
+      const dispatched: Array<{ sessionId: string; text: string; requestId: string }> = [];
+      recoverRestartResumes({
+        configDir,
+        instanceId: 'inst-after',
+        loadSession: (id) => rwStore.loadSession(id) as any,
+        isBusy: () => false,
+        dispatch: (sessionId, text, requestId) => {
+          dispatched.push({ sessionId, text, requestId });
+          return { accepted: true, persisted: true };
+        },
+        log: () => {},
+        notify: () => { throw new Error('成功投递不应触发跳过通知'); },
+      });
+      assert.equal(dispatched.length, 1);
+      assert.equal(dispatched[0].sessionId, 'sess-restart-1');
+      assert.equal(dispatched[0].requestId, `restart-resume:${record.id}`);
+    } finally {
+      roStore.close();
+    }
+  } finally {
+    rwStore.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

@@ -962,8 +962,10 @@ function showCachedSession(
     const messagesDiv = getMessagesDiv();
     if (messagesDiv) {
       const previousSessionId = sessionState.currentSessionId;
+      const anchor = getActiveVirtualMessageList()?.getScrollAnchor(messagesDiv) ?? null;
       sessionScrollOffsets.set(previousSessionId, {
         bottomOffset: Math.max(0, messagesDiv.scrollHeight - messagesDiv.scrollTop),
+        ...(anchor ? { anchorKey: anchor.key, anchorOffset: anchor.offsetTop } : {}),
         ...getSessionScrollContentKey(messagesDiv),
       });
     }
@@ -990,10 +992,14 @@ function showCachedSession(
       const messagesDiv = getMessagesDiv();
       if (messagesDiv && sessionState.currentSessionId === sessionId
         && shouldRestoreSessionScrollBookmark(restoreScrollOffset, messagesDiv)) {
-        restoreScrollBookmark(messagesDiv, restoreScrollOffset.bottomOffset);
+        const anchor = restoreScrollOffset.anchorKey
+          ? { key: restoreScrollOffset.anchorKey, offsetTop: restoreScrollOffset.anchorOffset ?? 0 }
+          : null;
+        restoreScrollBookmark(messagesDiv, restoreScrollOffset.bottomOffset, anchor);
         logSessionLoadDebug('show-cached:restore-scroll', {
           sessionId,
           restoreScrollOffset: restoreScrollOffset.bottomOffset,
+          anchorKey: anchor?.key ?? null,
           viewport: getMessageViewportDebug(),
         });
       } else {

@@ -2,6 +2,9 @@
 
 export type SessionScrollBookmark = {
   bottomOffset: number;
+  /** 逻辑消息 Item-Key 锚点：虚拟列表跨会话恢复优先按消息 Key 定位，不依赖易漂移的 scrollHeight。 */
+  anchorKey?: string;
+  anchorOffset?: number;
   renderSnapshotKey: string;
   childCount: number;
   lastIdentity: string;

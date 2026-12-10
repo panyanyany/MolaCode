@@ -8,6 +8,10 @@ type SessionHttpRouteDeps = {
   initialHistoryCount: number;
   hasActiveToken: (token: string) => boolean;
   loadSession: (sessionId: string) => Record<string, any> | null;
+  loadSessionTailWindow?: (
+    sessionId: string,
+    recentCount?: number,
+  ) => { session: Record<string, any>; messages: unknown[]; totalCount: number } | null;
   buildSessionSnapshot: (
     session: Record<string, any>,
     overrides?: Record<string, unknown>,
@@ -17,6 +21,10 @@ type SessionHttpRouteDeps = {
     recentCount?: number,
   ) => { messages: unknown[]; totalCount: number };
   resolveMessageForToolDetails: (session: Record<string, any>, messageId: string) => Record<string, any> | null;
+  resolveSessionToolMessage?: (
+    sessionId: string,
+    messageId: string,
+  ) => { sessionExists: boolean; message: Record<string, any> | null };
   buildSessionPreview: (sessionId: string, limit?: number) => Record<string, any> | null;
   writeHeadWithSecurity: (res: any, statusCode: number, headers?: Record<string, unknown>) => void;
   plog?: (...args: unknown[]) => void;
@@ -29,12 +37,18 @@ export function createSessionHttpRoutes(deps: SessionHttpRouteDeps) {
     initialHistoryCount: deps.initialHistoryCount,
     hasActiveToken: deps.hasActiveToken,
     loadSession: deps.loadSession,
+    loadSessionTailWindow: deps.loadSessionTailWindow,
     buildSessionSnapshot: deps.buildSessionSnapshot,
     buildSessionMessages: deps.buildSessionMessagesForClient,
     api,
     plog: deps.plog as any,
   });
-  const details = createToolDetailsHandler({ ...deps, api, resolveMessageForToolDetails: deps.resolveMessageForToolDetails });
+  const details = createToolDetailsHandler({
+    ...deps,
+    api,
+    resolveMessageForToolDetails: deps.resolveMessageForToolDetails,
+    resolveSessionToolMessage: deps.resolveSessionToolMessage,
+  });
   const previews = setupSessionHttpPreviews({
     hasActiveToken: deps.hasActiveToken,
     buildSessionPreview: deps.buildSessionPreview,

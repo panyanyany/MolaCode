@@ -202,7 +202,9 @@ export function createSessionBroadcast(deps: SessionBroadcastDeps) {
       totalCost: session.totalCost || 0, totalUsage: session.totalUsage || null, historyTotal,
       historyBuffered: messages.length, historyPending: historyTotal > messages.length, updated: session.updated, isRunning: computedIsRunning,
       ...(activeEntry ? { turnModel: projectTurnModel(activeEntry) } : {}),
-      projection: Number.isFinite(tailCount) && historyTotal > messages.length ? SNAPSHOT_PROJECTIONS[1] : null,
+      projection: Number.isFinite(tailCount) && historyTotal > messages.length
+        ? (options.turnTerminal ? SNAPSHOT_PROJECTIONS[2] : SNAPSHOT_PROJECTIONS[1])
+        : null,
       ...buildSessionSettingsMeta(session, getSessionAgent(session)),
       ...buildSessionRuntimeMeta(session), ...overrides,
     };
@@ -224,7 +226,14 @@ export function createSessionBroadcast(deps: SessionBroadcastDeps) {
     };
     let orderedEvent: JsonRecord | null = null;
     try {
-      const snapshot: JsonRecord = buildOrderedSessionSnapshot(session, snapshotOverrides, snapshotOptions);
+      // 大会话（>= 48 条）回合终态与启动广播对齐，仅下发尾部窗口（projection: turn_terminal_tail），
+      // 避免每次回合完成经 WS 砸入数 MB 全量历史、把客户端 12 条尾窗瞬间撑爆导致视口跳变。
+      const effectiveSnapshotOptions: SnapshotBuildOptions = snapshotOptions.turnTerminal
+        && snapshotOptions.tailCount === undefined
+        && countTurnStartMessages(session) >= TURN_START_TAIL_MIN_MESSAGES
+        ? { ...snapshotOptions, tailCount: initialHistoryCount }
+        : snapshotOptions;
+      const snapshot: JsonRecord = buildOrderedSessionSnapshot(session, snapshotOverrides, effectiveSnapshotOptions);
       orderedEvent = sessionEventStore.appendAndCommit(
         session,
         { type: 'session_snapshot', payload: { snapshot, ...(snapshotOptions.turnTerminal ? { turnTerminal: true } : {}) } },

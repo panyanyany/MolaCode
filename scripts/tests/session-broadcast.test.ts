@@ -251,6 +251,28 @@ test('running start ordered snapshot carries a tail window instead of full histo
   assert.equal(ordered.projection, 'turn_start_tail');
 });
 
+test('大会话回合终态广播仅下发尾部窗口（turn_terminal_tail），不再向浏览器砸全量历史', () => {
+  const viewer = createViewer('session-1');
+  const harness = createHarness([viewer], undefined, { initialHistoryCount: 12 });
+  harness.deps.activeProcesses.clear();
+  harness.session.messages = Array.from({ length: 55 }, (_, index) => ({
+    role: index % 2 === 0 ? 'user' : 'assistant',
+    content: `turn-msg-${index}`,
+    status: 'completed',
+  }));
+
+  harness.broadcast.broadcastSessionSnapshot(harness.session, harness.entry, {}, { turnTerminal: true });
+  const ordered = viewer.sent.find((item: any) => item.kind === 'ordered').message.event.payload.snapshot;
+
+  assert.equal(ordered.messages.length, 12);
+  assert.equal(ordered.messages[0].content, 'turn-msg-43');
+  assert.equal(ordered.messages[11].content, 'turn-msg-54');
+  assert.equal(ordered.historyTotal, 55);
+  assert.equal(ordered.historyBuffered, 12);
+  assert.equal(ordered.historyPending, true);
+  assert.equal(ordered.projection, 'turn_terminal_tail');
+});
+
 test('small sessions keep the legacy full turn-start snapshot', () => {
   const viewer = createViewer('session-1');
   const session = createHarness([viewer], undefined, { initialHistoryCount: 12 });

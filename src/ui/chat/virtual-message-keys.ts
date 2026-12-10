@@ -53,6 +53,43 @@ export function estimateInitialVirtualTotalHeight(messages: readonly ChatMessage
   return total;
 }
 
+/** 计算首次创建虚拟器时的估算初始滚动偏移（优先逻辑锚点，其次距底偏移，最后滚到底部）。 */
+export function computeInitialVirtualScrollOffset(params: {
+  messages: readonly ChatMessage[];
+  itemKeys: readonly string[];
+  gap: number;
+  viewportHeight: number;
+  estimatedTotal: number;
+  preserveAnchor?: { key: string; offsetTop: number } | null;
+  preserveBottomOffset?: number | null;
+  scrollToEnd?: boolean;
+}): number {
+  const {
+    messages,
+    itemKeys,
+    gap,
+    viewportHeight,
+    estimatedTotal,
+    preserveAnchor,
+    preserveBottomOffset,
+    scrollToEnd,
+  } = params;
+  const anchorIndex = preserveAnchor?.key ? itemKeys.indexOf(preserveAnchor.key) : -1;
+  if (anchorIndex >= 0 && preserveAnchor) {
+    const beforeAnchorHeight = anchorIndex > 0
+      ? estimateInitialVirtualTotalHeight(messages.slice(0, anchorIndex), gap) + gap
+      : 0;
+    return Math.max(0, Math.round(beforeAnchorHeight - preserveAnchor.offsetTop));
+  }
+  if (typeof preserveBottomOffset === 'number' && Number.isFinite(preserveBottomOffset)) {
+    return Math.max(0, Math.round(estimatedTotal - preserveBottomOffset));
+  }
+  if (scrollToEnd !== false && messages.length > 0) {
+    return Math.max(0, Math.round(estimatedTotal - viewportHeight));
+  }
+  return 0;
+}
+
 /** 过滤待前置插入的历史消息（按稳定业务身份去重），返回真正需要插入的数组与跳过条数。 */
 export function filterPrependMessages(
   olderMessages: readonly ChatMessage[],

@@ -11,8 +11,8 @@ import { spawnSync } from 'node:child_process';
 import { summarizeReplyHistoryMessages } from './reply-history-debug';
 import { createEmptyRuntimeContexts, ensureRuntimeContextStores } from './runtime-contexts';
 import { markPendingTruncateEditCarryover, planTruncateSessionForEdit } from './session-truncate-edit';
-import { resolveHistoryChunkRange } from './session-message-window';
 import { createSessionEventStore, SessionReplayCursorExpired } from './session-events';
+import { createSessionSqliteStore } from './session-sqlite-store';
 import { bindSessionToProject } from './session-project-assignment';
 import { createSessionSnapshotBuilder } from './session-snapshot-builder';
 import { readClaudeProviderProfiles } from './claude-provider-profiles';
@@ -55,7 +55,6 @@ export function setupSessions(deps) {
     ensureProjectForPath,
     buildSessionModelMeta,
     resolveSessionDisplayModel,
-    writeJsonAtomic,
     wsSend,
     sendConnectionDebug,
     promoteProjectToFront,
@@ -65,7 +64,9 @@ export function setupSessions(deps) {
     throw new Error('setupSessions requires promoteProjectToFront');
   }
 
-  // 事件日志与会话 JSON 并存，阶段一只补齐元数据，不改变旧快照协议。
+  // 会话持久化层：基于 Node 24 原生 node:sqlite（WAL 模式 + 旧 JSON 自动懒迁移），支撑列表/尾窗/分页/工具详情免全量读。
+  const sessionStore = createSessionSqliteStore({ sessionsDir, plog: deps.plog });
+  // 事件日志与 SQLite 并存，阶段一只补齐元数据，不改变旧快照协议。
   const sessionEventStore = createSessionEventStore({ sessionsDir });
   // 快照构建统一委托给独立模块，避免 WebSocket 与 HTTP 未来各写一份元数据组装。
   const snapshotBuilder = createSessionSnapshotBuilder({
@@ -78,10 +79,6 @@ export function setupSessions(deps) {
 
   function sanitizeId(id) {
     return String(id || '').replace(/[^a-zA-Z0-9\-]/g, '');
-  }
-
-  function sessionPath(id) {
-    return path.join(sessionsDir, `${sanitizeId(id)}.json`);
   }
 
   function sqlQuote(value) {
@@ -138,17 +135,6 @@ finally:
     } catch {}
   }
 
-  function collectSessionAttachmentIds(session) {
-    const ids = new Set();
-    for (const message of Array.isArray(session?.messages) ? session.messages : []) {
-      for (const attachment of Array.isArray(message?.attachments) ? message.attachments : []) {
-        const id = sanitizeId(attachment?.id || '');
-        if (id) ids.add(id);
-      }
-    }
-    return Array.from(ids);
-  }
-
   function getAllRuntimeSessionIds(session, agent) {
     if (!session) return [];
     const normalizedAgent = normalizeAgent(agent || session?.agent);
@@ -187,11 +173,6 @@ finally:
       });
     }
     return messages;
-  }
-
-  function refreshSessionAttachmentStates(session) {
-    refreshMessageAttachmentStates(session?.messages);
-    return session;
   }
 
   function invalidateSessionListCache() {
@@ -237,19 +218,31 @@ finally:
     return normalizeAgent(session?.agent);
   }
 
+  /** 规范化单条会话元数据，若按 cwd 补齐了缺失 projectId 则仅回写 sessions 元数据行（免碰 messages）。 */
+  function normalizeAndPersistSessionMeta(sessionMeta) {
+    if (!sessionMeta) return null;
+    const previousProjectId = sessionMeta.projectId || null;
+    normalizeSession(sessionMeta);
+    if ((sessionMeta.projectId || null) !== previousProjectId) {
+      sessionStore.updateSessionMeta(sessionMeta.id, (meta) => {
+        meta.projectId = sessionMeta.projectId || null;
+      });
+    }
+    return sessionMeta;
+  }
+
   function loadSession(id) {
+    const safeId = sanitizeId(id);
+    if (!safeId) return null;
     try {
-      const session = JSON.parse(fs.readFileSync(sessionPath(id), 'utf8'));
-      const previousProjectId = session.projectId || null;
-      normalizeSession(session);
-      // 在读取时持久化一次迁移，避免后续重启再次把已恢复会话作为虚拟项目显示。
-      if ((session.projectId || null) !== previousProjectId) writeJsonAtomic(sessionPath(session.id), session);
-      return session;
+      const session = sessionStore.loadSession(safeId);
+      if (!session) return null;
+      return normalizeAndPersistSessionMeta(session);
     } catch (error) {
       if (error?.code === 'ENOENT') return null;
       deps.plog?.('ERROR', 'session_load_failed', {
         sessionId: id,
-        path: sessionPath(id),
+        path: sessionStore.dbPath,
         message: error?.message || String(error),
         stack: error?.stack || null,
       });
@@ -257,17 +250,54 @@ finally:
     }
   }
 
-  function saveSession(session) {
-    normalizeSession(session);
-    writeJsonAtomic(sessionPath(session.id), session);
-    // mtime+size 只能覆盖外部修改；本进程保存后精确失效，排除同尺寸同毫秒写入的极端漏判。
-    invalidateSessionListEntry(session.id);
-    invalidateSessionListCache();
+  /** 仅读取会话元数据与最新 recentCount 条尾窗（SQLite LIMIT 查尾，避免打开/预览/快照反序列化全量历史）。 */
+  function loadSessionTailWindow(id, recentCount = initialHistoryCount) {
+    const safeId = sanitizeId(id);
+    if (!safeId) return null;
+    const fetchLimit = Number.isFinite(recentCount) ? Math.max(0, Math.floor(recentCount)) + 1 : Number.POSITIVE_INFINITY;
+    const tail = sessionStore.getSessionTailWindow(safeId, fetchLimit);
+    if (!tail) return null;
+    const sessionMeta = normalizeAndPersistSessionMeta(tail.sessionMeta);
+    const tailSession = { ...sessionMeta, messages: tail.messages };
+    const clientWindow = buildSessionMessagesForClient(tailSession, recentCount);
+    // 若运行中 assistant 被追加到尾窗末尾且未替代已有消息，总条数同步 +1，与全量加载口径一致。
+    const extraRunningDelta = Math.max(0, clientWindow.totalCount - tail.messages.length);
+    const totalCount = tail.totalCount + extraRunningDelta;
+    return {
+      session: tailSession,
+      messages: clientWindow.messages,
+      totalCount,
+    };
   }
 
-  function invalidateSessionListEntry(sessionId) {
-    // key 生成必须只由列表缓存模块维护；调用方不要手写文件名。
-    sessionListEntryCache.delete(`${sanitizeId(sessionId)}.json`);
+  /** 按 (sessionId, messageId) 单行索引直查工具详情来源（运行中优先查 activeProcesses，免全量反序列化）。 */
+  function resolveSessionToolMessage(sessionId, messageId) {
+    const safeId = sanitizeId(sessionId);
+    if (!safeId) return { sessionExists: false, message: null };
+    const meta = sessionStore.getSessionMeta(safeId);
+    if (!meta) return { sessionExists: false, message: null };
+    const activeEntry = activeProcesses.get(safeId);
+    if (activeEntry && activeEntry.assistantMessageId === messageId) {
+      const runtime = snapshotBuilder.resolveMessageForToolDetails({ id: safeId, messages: [] }, messageId);
+      if (runtime) return { sessionExists: true, message: runtime };
+    }
+    const found = sessionStore.getSessionMessageById(safeId, messageId);
+    return { sessionExists: true, message: found?.message || null };
+  }
+
+  /** 单行写入 Codex 流式 checkpoint，并失效列表缓存（免全量重写历史消息）。 */
+  function upsertCheckpointMessage(sessionId, checkpointId, message, updatedIso) {
+    const safeId = sanitizeId(sessionId);
+    if (!safeId) return false;
+    const ok = sessionStore.upsertCheckpointMessage(safeId, checkpointId, message, updatedIso);
+    if (ok) invalidateSessionListCache();
+    return ok;
+  }
+
+  function saveSession(session) {
+    normalizeSession(session);
+    sessionStore.saveSession(session);
+    invalidateSessionListCache();
   }
 
   function sessionModelLabel(session) {
@@ -308,21 +338,20 @@ finally:
     if (!Number.isInteger(loadedCount) || loadedCount < 0) {
       return wsSend(ws, { type: 'error', message: 'Invalid history loadedCount', sessionId });
     }
-    const session = loadSession(sessionId);
-    if (!session) return wsSend(ws, { type: 'error', message: 'Session not found' });
-    refreshSessionAttachmentStates(session);
-    const total = Array.isArray(session.messages) ? session.messages.length : 0;
-    const normalizedLoadedCount = Math.min(total, loadedCount);
-    // 客户端上报的 loadedCount 可能落后于真实渲染窗口（快照只同步元数据时）；
-    // 带上画面最旧一条消息的身份时以它为边界切块，避免返回的历史块与画面之间留下空洞。
-    const range = resolveHistoryChunkRange({
-      messages: session.messages,
-      loadedCount: normalizedLoadedCount,
+    const safeId = sanitizeId(sessionId);
+    const chunk = safeId ? sessionStore.getSessionHistoryChunk(safeId, {
       loadedAnchor: requestContext.loadedAnchor,
+      loadedCount,
       chunkSize: historyChunkSize,
-    });
-    const { start, end } = range;
-    const messages = session.messages.slice(start, end).map(message => projectMessageToolDetails(message, sessionId));
+    }) : null;
+    if (!chunk) return wsSend(ws, { type: 'error', message: 'Session not found' });
+    const total = chunk.totalCount;
+    const normalizedLoadedCount = Math.min(total, loadedCount);
+    const { start, end, anchorResolved } = chunk;
+    const anchorIndex = anchorResolved ? end : null;
+    // 仅刷新当前分页返回块内的附件状态，不再扫整段历史的附件磁盘状态。
+    refreshMessageAttachmentStates(chunk.messages);
+    const messages = chunk.messages.map(message => projectMessageToolDetails(message, sessionId));
     wsSend(ws, {
       type: 'session_history_chunk',
       sessionId,
@@ -340,8 +369,8 @@ finally:
       loadedCountBefore: normalizedLoadedCount,
       loadedRangeBefore: { start: Math.max(0, total - normalizedLoadedCount), end: total },
       loadedAnchor: typeof requestContext.loadedAnchor === 'string' ? requestContext.loadedAnchor : null,
-      anchorResolved: range.anchorIndex !== null,
-      anchorIndex: range.anchorIndex,
+      anchorResolved,
+      anchorIndex,
     });
     sendConnectionDebug?.(ws, 'history-chunk-sent', {
       sessionId,
@@ -360,90 +389,40 @@ finally:
       historyBuffered: total - start,
       historyTotal: total,
       loadedAnchor: typeof requestContext.loadedAnchor === 'string' ? requestContext.loadedAnchor : null,
-      anchorResolved: range.anchorIndex !== null,
-      anchorIndex: range.anchorIndex,
+      anchorResolved,
+      anchorIndex,
       durationMs: Date.now() - startedAt,
     });
   }
 
-  // 列表只需要元数据，但会话文件 88% 的字节是 messages；按 mtime+size 缓存每个文件的解析结果，
-  // 避免每次重建都把 70MB+ 的消息体重新解析一遍。
-  const sessionListEntryCache = new Map();
-
   function collectSessionListSnapshot(options = {}) {
     const startedAt = Date.now();
-    const files = fs.readdirSync(sessionsDir).filter((file) => file.endsWith('.json'));
-    const liveFiles = new Set(files);
-    for (const cachedFile of Array.from(sessionListEntryCache.keys())) {
-      if (!liveFiles.has(cachedFile)) sessionListEntryCache.delete(cachedFile);
-    }
+    // 仅查 SQLite sessions 元数据表（自动懒迁移遗留 JSON），完全跳过 session_messages 正文反序列化。
+    const metas = sessionStore.listSessionMetas();
     const sessions = [];
-    let reusedCount = 0;
-    let parsedCount = 0;
-    let parsedBytes = 0;
-    for (const file of files) {
-      const filePath = path.join(sessionsDir, file);
-      let stat;
+    for (const meta of metas) {
       try {
-        stat = fs.statSync(filePath);
-      } catch (error) {
-        sessionListEntryCache.delete(file);
-        if (error?.code !== 'ENOENT') {
-          deps.plog?.('ERROR', 'session_list_stat_failed', {
-            path: filePath,
-            message: error?.message || String(error),
-            stack: error?.stack || null,
-          });
-        }
-        continue;
-      }
-      const cached = sessionListEntryCache.get(file);
-      if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
-        // isRunning 是内存态（活动进程），不能跟着文件缓存一起复用。
-        sessions.push({ ...cached.entry, isRunning: activeProcesses.has(cached.entry.id) });
-        reusedCount += 1;
-        continue;
-      }
-      try {
-        const session = JSON.parse(fs.readFileSync(filePath, 'utf8'));
-        parsedCount += 1;
-        parsedBytes += stat.size;
-        const previousProjectId = session.projectId || null;
-        normalizeSession(session);
-        // 首次会话列表即可完成迁移，避免用户必须打开该会话才会恢复持久化归属。
-        if ((session.projectId || null) !== previousProjectId) {
-          writeJsonAtomic(filePath, session);
-          // 迁移回写会推进 mtime，重新取一次，避免下一次重建白白重解析。
-          try {
-            stat = fs.statSync(filePath);
-          } catch (error) {
-            // 回写成功后 stat 失败是异常路径；保留旧 stat 继续列表，但必须留下堆栈定位。
-            deps.plog?.('ERROR', 'session_list_stat_after_write_failed', {
-              path: filePath,
-              message: error?.message || String(error),
-              stack: error?.stack || null,
-            });
-          }
-        }
-        const entry = {
-          id: session.id,
-          title: session.title || 'Untitled',
-          updated: session.updated,
-          hasUnread: !!session.hasUnread,
-          agent: getSessionAgent(session),
-          codexProviderOverride: session.codexProviderOverride ?? null,
-          claudeProviderOverride: session.claudeProviderOverride ?? null,
+        normalizeAndPersistSessionMeta(meta);
+        const agent = getSessionAgent(meta);
+        sessions.push({
+          id: meta.id,
+          title: meta.title || 'Untitled',
+          updated: meta.updated,
+          hasUnread: !!meta.hasUnread,
+          agent,
+          codexProviderOverride: meta.codexProviderOverride ?? null,
+          claudeProviderOverride: meta.claudeProviderOverride ?? null,
           // 列表是轻量投影：只回显该 Agent 真正支持的档位，脏值按 Default 处理。
-          reasoningEffort: normalizeReasoningEffort(session.reasoningEffort, getSessionAgent(session)),
-          projectId: session.projectId || null,
-          cwd: session.cwd || null,
-          importedFrom: session.importedFrom || null,
-        };
-        sessionListEntryCache.set(file, { mtimeMs: stat.mtimeMs, size: stat.size, entry });
-        sessions.push({ ...entry, isRunning: activeProcesses.has(entry.id) });
+          reasoningEffort: normalizeReasoningEffort(meta.reasoningEffort, agent),
+          projectId: meta.projectId || null,
+          cwd: meta.cwd || null,
+          importedFrom: meta.importedFrom || null,
+          // isRunning 是内存态（活动进程），实时合并。
+          isRunning: activeProcesses.has(meta.id),
+        });
       } catch (error) {
         deps.plog?.('ERROR', 'session_list_entry_failed', {
-          path: filePath,
+          sessionId: meta?.id || null,
           message: error?.message || String(error),
           stack: error?.stack || null,
         });
@@ -451,10 +430,11 @@ finally:
     }
     sessions.sort((a, b) => +new Date(b.updated || 0) - +new Date(a.updated || 0));
     deps.plog?.('INFO', 'session_list_build', {
-      fileCount: files.length,
-      parsedCount,
-      reusedCount,
-      parsedBytes,
+      fileCount: metas.length,
+      parsedCount: metas.length,
+      reusedCount: 0,
+      parsedBytes: 0,
+      storage: 'sqlite',
       forceRefresh: !!options.forceRefresh,
       durationMs: Date.now() - startedAt,
     });
@@ -517,19 +497,16 @@ finally:
   }
 
   function buildSessionPreviewPayload(sessionId, recentCount = preloadPreviewMessageCount) {
-    const session = loadSession(sessionId);
-    if (!session) return null;
-    // 预览只构建尾部 3 条；全量附件刷新和全量深拷贝会阻塞用户权威加载。
-    const previewWindow = buildSessionMessagesForClient(session, recentCount);
-    const recentMessages = previewWindow.messages;
-    // 批量预览是低优先级投影；服务端先裁掉 tool result/reasoning 原文，
-    // 再交给 HTTP/WS transport，防止 24 个会话的“3 条预览”变成数 MB 响应。
+    // SQLite 尾窗直查：仅读取最新 recentCount+1 条，避免批量预览反序列化几十个完整会话。
+    const previewWindow = loadSessionTailWindow(sessionId, recentCount);
+    if (!previewWindow) return null;
+    const { session, messages: recentMessages, totalCount } = previewWindow;
     return projectSessionPreviewPayload(buildSessionInfoPayload(session, {
       messages: recentMessages,
       hasUnread: !!session.hasUnread,
-      historyTotal: previewWindow.totalCount,
+      historyTotal: totalCount,
       historyBuffered: recentMessages.length,
-      historyPending: previewWindow.totalCount > recentMessages.length,
+      historyPending: totalCount > recentMessages.length,
       preloadOnly: true,
     }));
   }
@@ -539,7 +516,7 @@ finally:
     return buildSessionPreviewPayload(sessionId, limit);
   }
 
-  /** 共享会话绑定：load_session 与 focus_session 必须保持同一条路由/未读语义。 */
+  /** 共享会话绑定：load_session 与 focus_session 必须保持同一条路由/未读语义；清除未读仅更新元数据行。 */
   function bindConnectionToSession(ws, session) {
     const activeEntry = bindSessionView(wsSessionMap, activeProcesses, ws, session.id);
     const hadUnread = !!session.hasUnread;
@@ -552,7 +529,10 @@ finally:
     }
     if (session.hasUnread) {
       session.hasUnread = false;
-      saveSession(session);
+      sessionStore.updateSessionMeta(session.id, (meta) => {
+        meta.hasUnread = false;
+      });
+      invalidateSessionListCache();
       if (typeof deps.plog === 'function') {
         deps.plog('INFO', 'unread_debug_cleared_on_load', {
           sessionId: session.id,
@@ -565,11 +545,11 @@ finally:
     return { hadUnread, activeEntry };
   }
 
-  /** focus_session 只维护事件路由和轻量元数据，不返回消息正文。 */
+  /** focus_session 只维护事件路由和轻量元数据，不读取 session_messages 表也不返回消息正文。 */
   function handleFocusSession(ws, sessionId, requestContext = {}) {
     const safeId = sanitizeId(sessionId);
     if (!safeId) return wsSend(ws, { type: 'error', message: 'Invalid session id', sessionId });
-    const session = loadSession(safeId);
+    const session = normalizeAndPersistSessionMeta(sessionStore.getSessionMeta(safeId));
     if (!session) return wsSend(ws, { type: 'error', message: 'Session not found', sessionId: safeId });
     const { hadUnread } = bindConnectionToSession(ws, session);
     wsSend(ws, {
@@ -645,22 +625,19 @@ finally:
   function handleLoadSession(ws, sessionId, requestContext = {}) {
     const startedAt = Date.now();
     const loadStartedAt = Date.now();
-    const session = loadSession(sessionId);
+    // 权威加载仅从 SQLite 读取尾部窗口（默认 12+1 条），不再全量反序列化数百条历史消息。
+    const clientWindow = loadSessionTailWindow(sessionId, initialHistoryCount);
     const parseDurationMs = Date.now() - loadStartedAt;
     // HTTP 恢复到 WS 后仍须回显请求归属，不能把读取失败当作无作用域的运行错误。
-    if (!session) return wsSend(ws, { type: 'error', message: 'Session not found', sessionId,
+    if (!clientWindow) return wsSend(ws, { type: 'error', message: 'Session not found', sessionId,
       loadRequestId: typeof requestContext.loadRequestId === 'string' ? requestContext.loadRequestId : null,
       loadScope: 'in_session' });
-    const windowBuildStartedAt = Date.now();
-    const clientWindow = buildSessionMessagesForClient(session, initialHistoryCount);
-    const windowBuildDurationMs = Date.now() - windowBuildStartedAt;
-    const recentMessages = clientWindow.messages;
-    const clientMessageCount = clientWindow.totalCount;
+    const { session, messages: recentMessages, totalCount: clientMessageCount } = clientWindow;
+    const windowBuildDurationMs = 0;
     const historyPending = clientMessageCount > recentMessages.length;
     const activeProcess = activeProcesses.has(sessionId);
     let diagnosticsDurationMs = 0;
     if (typeof deps.plog === 'function' && (historyPending || activeProcess)) {
-      // 全量摘要属于诊断开销，单独计时，便于判断 load 耗时是否花在日志本身。
       const summaryStartedAt = Date.now();
       deps.plog('INFO', 'reply_history_server:payload_window', {
         sessionId: sessionId.slice(0, 8),
@@ -674,7 +651,7 @@ finally:
         historyRemaining: Math.max(0, clientMessageCount - recentMessages.length),
         historyPending,
         recentSummary: summarizeReplyHistoryMessages(recentMessages),
-        fullSummary: summarizeReplyHistoryMessages(session.messages),
+        fullSummary: null,
       });
       diagnosticsDurationMs = Date.now() - summaryStartedAt;
     }
@@ -718,13 +695,7 @@ finally:
     });
     deps.plog?.('INFO', 'session_load_handler_profile', {
       sessionId,
-      fileBytes: (() => {
-        try {
-          return fs.statSync(sessionPath(sessionId)).size;
-        } catch {
-          return null;
-        }
-      })(),
+      fileBytes: sessionStore.getSessionPayloadBytes(sanitizeId(sessionId)),
       messageTotal: clientMessageCount,
       windowSize: recentMessages.length,
       historyPending,
@@ -825,23 +796,27 @@ finally:
 
   // 删除单个会话及其附件/导入产物；不广播，供 handleDeleteSession 与级联删除复用。
   function deleteSessionById(sessionId) {
-    const filePath = sessionPath(sessionId);
-    const session = loadSession(sessionId);
-    for (const attachmentId of collectSessionAttachmentIds(session)) {
-      const meta = loadAttachmentMeta(attachmentsDir, attachmentId);
+    const safeId = sanitizeId(sessionId);
+    if (!safeId) return;
+    // 未迁移旧 JSON 直接原地提取删除所需信息，不经迁移归档流程，避免已删会话在 _migrated-json/ 留下明文副本。
+    const { meta, attachmentIds } = sessionStore.inspectSessionForDeletion(safeId);
+    for (const rawAttachmentId of attachmentIds) {
+      const attachmentId = sanitizeId(rawAttachmentId);
+      if (!attachmentId) continue;
+      const metaFile = loadAttachmentMeta(attachmentsDir, attachmentId);
       for (const target of [
         attachmentMetaPath(attachmentsDir, attachmentId),
         attachmentThumbPath(attachmentsDir, attachmentId),
-        resolveAttachmentStoragePath(rootDir, meta),
+        resolveAttachmentStoragePath(rootDir, metaFile),
       ].filter(Boolean)) {
         try {
           if (fs.existsSync(target)) fs.unlinkSync(target);
         } catch {}
       }
     }
-    if (session?.agent === 'codex') deleteImportedCodexArtifacts(session);
-    if (sanitizeId(sessionId)) fs.rmSync(path.join(sessionsDir, '_generated-images', sanitizeId(sessionId)), { recursive: true, force: true });
-    if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+    if (meta?.agent === 'codex') deleteImportedCodexArtifacts(meta);
+    fs.rmSync(path.join(sessionsDir, '_generated-images', safeId), { recursive: true, force: true });
+    sessionStore.deleteSession(safeId);
   }
 
   /**
@@ -854,18 +829,9 @@ finally:
   function deleteSessionsByProject(projectId) {
     const target = String(projectId || '').trim();
     if (!target) return [];
-    let files = [];
-    try {
-      files = fs.readdirSync(sessionsDir).filter((file) => file.endsWith('.json') && !file.endsWith('.events.ndjson'));
-    } catch {
-      return [];
-    }
+    const matchedIds = sessionStore.listSessionIdsByProject(target);
     const deleted = [];
-    for (const file of files) {
-      const sessionId = file.replace(/\.json$/, '');
-      if (!isValidSessionId(sessionId)) continue;
-      const session = loadSession(sessionId);
-      if (!session || String(session.projectId || '') !== target) continue;
+    for (const sessionId of matchedIds) {
       try {
         deleteSessionById(sessionId);
         deleted.push(sessionId);
@@ -892,35 +858,43 @@ finally:
   function handleRenameSession(ws, sessionId, title) {
     const safeSessionId = sanitizeId(sessionId);
     if (!safeSessionId || !title) return;
-    const session = loadSession(safeSessionId);
-    if (!session) return;
-    session.title = String(title).slice(0, 100);
-    saveSession(session);
+    const nextTitle = String(title).slice(0, 100);
+    // 重命名仅更新 sessions 元数据行，免读写历史消息体。
+    const updated = sessionStore.updateSessionMeta(safeSessionId, (meta) => {
+      meta.title = nextTitle;
+    });
+    if (!updated) return;
+    invalidateSessionListCache();
     sendSessionList(ws);
-    wsSend(ws, { type: 'session_renamed', sessionId: safeSessionId, title: session.title });
+    wsSend(ws, { type: 'session_renamed', sessionId: safeSessionId, title: nextTitle });
   }
 
   function handleSetMode(ws, sessionId, mode) {
     const validModes = ['default', 'plan', 'yolo'];
     if (!validModes.includes(mode)) return;
     if (sessionId) {
-      const session = loadSession(sessionId);
-      if (!session) return wsSend(ws, { type: 'mode_change_rejected', sessionId, message: '会话已不存在，权限模式未修改。' });
-      const isAgy = getSessionAgent(session) === 'agy';
+      const safeId = sanitizeId(sessionId);
+      const meta = safeId ? normalizeAndPersistSessionMeta(sessionStore.getSessionMeta(safeId)) : null;
+      if (!meta) return wsSend(ws, { type: 'mode_change_rejected', sessionId, message: '会话已不存在，权限模式未修改。' });
+      const isAgy = getSessionAgent(meta) === 'agy';
       // Antigravity 的免审批授权必须来自正在查看该会话的已认证连接。
-      if (isAgy && wsSessionMap.get(ws) !== session.id) {
-        return wsSend(ws, { type: 'mode_change_rejected', sessionId: session.id,
+      if (isAgy && wsSessionMap.get(ws) !== meta.id) {
+        return wsSend(ws, { type: 'mode_change_rejected', sessionId: meta.id,
           message: '当前连接尚未订阅此会话，请重新打开会话后再切换权限模式。' });
       }
-      if (isAgy) session.permissionModeRevision = (session.permissionModeRevision ?? 0) + 1;
-      session.permissionMode = mode;
-      session.updated = new Date().toISOString();
-      saveSession(session);
+      const nextRevision = isAgy ? (meta.permissionModeRevision ?? 0) + 1 : meta.permissionModeRevision;
+      const nowIso = new Date().toISOString();
+      sessionStore.updateSessionMeta(meta.id, (stored) => {
+        if (isAgy) stored.permissionModeRevision = nextRevision;
+        stored.permissionMode = mode;
+        stored.updated = nowIso;
+      });
+      invalidateSessionListCache();
       if (isAgy) {
-        const message = { type: 'mode_changed', mode, sessionId: session.id, permissionModeRevision: session.permissionModeRevision };
+        const message = { type: 'mode_changed', mode, sessionId: meta.id, permissionModeRevision: nextRevision };
         wsSend(ws, message);
         for (const client of deps.getAuthenticatedClients?.() || []) {
-          if (client !== ws && wsSessionMap.get(client) === session.id) wsSend(client, message);
+          if (client !== ws && wsSessionMap.get(client) === meta.id) wsSend(client, message);
         }
         return;
       }
@@ -979,6 +953,9 @@ finally:
     getSessionListSnapshot,
     invalidateSessionListCache,
     loadSession,
+    loadSessionTailWindow,
+    resolveSessionToolMessage,
+    upsertCheckpointMessage,
     saveSession,
     sendSessionList,
     sessionModelLabel,
@@ -988,5 +965,6 @@ finally:
     buildSessionPreview,
     handleFocusSession,
     sessionEventStore,
+    sessionStore,
   };
 }

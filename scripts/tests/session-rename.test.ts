@@ -60,21 +60,23 @@ test('重命名会话只修改标题，不刷新 updated 时间', () => {
 
     handlers.handleRenameSession({}, 'session-1', '新标题');
 
-    const renamed = JSON.parse(fs.readFileSync(sessionPath, 'utf8'));
-    assert.equal(renamed.title, '新标题');
-    assert.equal(renamed.updated, originalUpdated);
+    const renamed = handlers.loadSession('session-1');
+    assert.equal(renamed?.title, '新标题');
+    assert.equal(renamed?.updated, originalUpdated);
   } finally {
+    handlers.sessionStore.close();
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
 
 test('从已保存项目新建会话时会自动提升项目排序', () => {
-  const { root, sessionsDir, handlers, promotedProjectIds } = createSessionHarness();
+  const { root, handlers, promotedProjectIds } = createSessionHarness();
   try {
     handlers.handleNewSession({}, { projectId: 'project-1', agent: 'claude' });
     assert.deepEqual(promotedProjectIds, ['project-1']);
-    assert.equal(fs.readdirSync(sessionsDir).length, 1);
+    assert.equal(handlers.getSessionListSnapshot({ forceRefresh: true }).length, 1);
   } finally {
+    handlers.sessionStore.close();
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
@@ -86,7 +88,10 @@ test('重命名会话落盘和响应均保留名称内部的连续空格', () =>
     const sessionPath = path.join(sessionsDir, 'rename-spaces.json');
     fs.writeFileSync(sessionPath, JSON.stringify({ id: 'rename-spaces', title: '原名称', agent: 'codex', messages: [] }));
     handlers.handleRenameSession({}, 'rename-spaces', '中文 会话  Alpha B');
-    assert.equal(JSON.parse(fs.readFileSync(sessionPath, 'utf8')).title, '中文 会话  Alpha B');
+    assert.equal(handlers.loadSession('rename-spaces')?.title, '中文 会话  Alpha B');
     assert.equal(sentMessages.find(message => message.type === 'session_renamed')?.title, '中文 会话  Alpha B');
-  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+  } finally {
+    handlers.sessionStore.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });

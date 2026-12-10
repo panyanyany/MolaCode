@@ -98,15 +98,27 @@ function recordFollowChange(follow: ProgressiveScrollFollow, previous: boolean):
   }, true);
 }
 
-/** 缓存书签是明确的视口恢复，经由虚拟器定位并取消在途滚底命令，后续异步布局沿用书签落点的跟随状态。 */
-export function restoreScrollBookmark(root: HTMLElement, bottomOffset: number): void {
-  const target = Math.max(0, root.scrollHeight - bottomOffset);
-  const nearBottom = (root.scrollHeight - root.clientHeight - target) <= AUTO_SCROLL_THRESHOLD_PX;
+/** 缓存书签是明确的视口恢复，优先按 Item-Key 逻辑锚点经由虚拟器定位并取消在途滚底命令，避免总高度估值差导致回退。 */
+export function restoreScrollBookmark(
+  root: HTMLElement,
+  bottomOffset: number,
+  anchor?: { key: string; offsetTop: number } | null,
+): void {
   const virtualList = getActiveVirtualMessageList();
   if (virtualList?.isActive()) {
-    virtualList.scrollToOffset(target, { followBottom: nearBottom });
+    // 恢复逻辑锚点前先关闭 followBottom（使 scrollEndThreshold=-1），避免定位后的首帧测量被误判为贴底拉回。
+    const anchored = anchor?.key
+      ? virtualList.restoreScrollAnchor(anchor, { followBottom: false })
+      : false;
+    if (!anchored) {
+      const target = Math.max(0, root.scrollHeight - bottomOffset);
+      const nearBottom = (root.scrollHeight - root.clientHeight - target) <= AUTO_SCROLL_THRESHOLD_PX;
+      virtualList.scrollToOffset(target, { followBottom: nearBottom });
+    } else {
+      virtualList.setFollowBottom(isNearBottom(root));
+    }
   } else {
-    root.scrollTop = target;
+    root.scrollTop = Math.max(0, root.scrollHeight - bottomOffset);
   }
   const follow = getProgressiveScrollFollow();
   if (follow) {

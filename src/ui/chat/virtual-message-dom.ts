@@ -5,6 +5,7 @@
  */
 
 import type { VirtualItem, Virtualizer } from '@tanstack/virtual-core';
+import { resolveLogicalMessageIdentity } from './virtual-message-keys';
 import type { ChatMessage } from './types';
 
 export interface MountedVirtualRow {
@@ -25,6 +26,39 @@ export interface ReconcileVirtualRowsInput {
   buildMessageElement: (message: ChatMessage) => HTMLElement;
 }
 
+/** 创建虚拟列表舞台容器元素。 */
+export function createVirtualStageElement(): HTMLElement {
+  const el = document.createElement('div');
+  el.className = 'messages-virtual-list';
+  el.dataset.virtualStage = 'true';
+  return el;
+}
+
+/** 按逻辑索引升序返回当前已挂载的消息 DOM 节点，屏蔽挂载先后导致的 DOM 乱序。 */
+export function getMountedElementsInLogicalOrder(mountedRows: ReadonlyMap<string, MountedVirtualRow>): HTMLElement[] {
+  if (mountedRows.size === 0) return [];
+  return [...mountedRows.values()]
+    .sort((a, b) => a.index - b.index)
+    .map(row => row.messageEl);
+}
+
+/** 检查已挂载的用户消息节点是否被外部异常从 DOM 移除（兼容缺口自愈回归）。 */
+export function hasDetachedUserMessageRow(
+  mountedRows: ReadonlyMap<string, MountedVirtualRow>,
+  messages: readonly ChatMessage[],
+  userIdentities: ReadonlySet<string>,
+): boolean {
+  for (const row of mountedRows.values()) {
+    const message = messages[row.index];
+    if (!message || message.role !== 'user') continue;
+    const identity = resolveLogicalMessageIdentity(message);
+    if (identity && userIdentities.has(identity) && (!row.messageEl.isConnected || !row.wrapper.isConnected)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /** 清理 #messages 尾部常规流中的临时节点（#streaming-msg、乐观用户消息等），保留舞台与顶部历史横幅。 */
 export function clearLiveTailNodesInContainer(container: HTMLElement, listEl: HTMLElement | null): void {
   const children = Array.from(container.children);
@@ -35,12 +69,12 @@ export function clearLiveTailNodesInContainer(container: HTMLElement, listEl: HT
   }
 }
 
-/** 获取当前已挂载虚拟行中按逻辑顺序排好的首条可见消息（供终态滚动诊断与大纲高亮使用）。 */
+/** 获取当前已挂载虚拟行中按逻辑顺序排好的首条可见消息（供终态滚动诊断、大纲高亮与 Item-Key 锚点恢复使用）。 */
 export function findVisibleAnchorRow(
   container: HTMLElement,
   mountedRows: ReadonlyMap<string, MountedVirtualRow>,
   messages: readonly ChatMessage[],
-): { index: number; element: HTMLElement; message: ChatMessage; offsetTop: number } | null {
+): { key: string; index: number; element: HTMLElement; message: ChatMessage; offsetTop: number } | null {
   if (mountedRows.size === 0 || typeof container.getBoundingClientRect !== 'function') return null;
   const viewportTop = container.getBoundingClientRect().top + container.clientTop;
   const sorted = [...mountedRows.values()].sort((a, b) => a.index - b.index);
@@ -50,6 +84,7 @@ export function findVisibleAnchorRow(
       const message = messages[row.index];
       if (!message) continue;
       return {
+        key: row.key,
         index: row.index,
         element: row.messageEl,
         message,
@@ -87,7 +122,8 @@ export function reconcileVirtualRows(input: ReconcileVirtualRowsInput): void {
     if (!message) continue;
     const fingerprint = itemFingerprints[vItem.index] ?? '';
     const existing = mountedRows.get(key);
-    if (existing) {
+    // 若已记录挂载行被外部异常从 DOM 移除（如缺口自愈场景），清理死引用并原地重新挂载，无需销毁整个虚拟器。
+    if (existing && existing.wrapper.isConnected && existing.messageEl.isConnected) {
       existing.index = vItem.index;
       existing.wrapper.dataset.index = String(vItem.index);
       existing.wrapper.style.transform = `translateY(${Math.round(vItem.start)}px)`;
@@ -105,6 +141,10 @@ export function reconcileVirtualRows(input: ReconcileVirtualRowsInput): void {
         }
       }
       continue;
+    }
+    if (existing) {
+      existing.wrapper.remove();
+      mountedRows.delete(key);
     }
 
     const wrapper = document.createElement('div');

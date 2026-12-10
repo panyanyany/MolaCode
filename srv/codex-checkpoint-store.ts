@@ -6,6 +6,8 @@ type CheckpointStoreDeps = {
   codexCheckpointSaveQueues: Map<string, Promise<void>>;
   loadSession: (sessionId: string) => SessionLike | null;
   saveSession: (session: SessionLike) => void;
+  /** 可选单行 SQLite checkpoint 更新：每 500ms 仅更新单行，避免全量读写数 MB 会话。 */
+  upsertCheckpointMessage?: (sessionId: string, checkpointId: string, message: any, updatedIso: string) => boolean;
   buildCodexStreamingCheckpoint: (entry: RuntimeEntryLike, checkpointId: string) => any;
   removeCodexStreamingCheckpoint: (messages: any[], checkpointId: string) => any[];
   plog?: PlogFn;
@@ -36,12 +38,18 @@ export function createCodexCheckpointStore(deps: CheckpointStoreDeps) {
     const save = previousSave.catch(() => {}).then(() => {
       // 延迟 checkpoint 不能晚于最终收敛结果，避免旧快照覆盖最终消息。
       if (entry.finalized) return;
+      const checkpointMessage = buildCodexStreamingCheckpoint(entry, entry.codexCheckpointId);
+      const updatedIso = new Date().toISOString();
+      if (typeof deps.upsertCheckpointMessage === 'function') {
+        deps.upsertCheckpointMessage(entry.sessionId, entry.codexCheckpointId, checkpointMessage, updatedIso);
+        return;
+      }
       const session = loadSession(entry.sessionId);
       if (!session) return;
       session.messages = Array.isArray(session.messages) ? session.messages : [];
       removeCodexCheckpoint(session, entry);
-      session.messages.push(buildCodexStreamingCheckpoint(entry, entry.codexCheckpointId));
-      session.updated = new Date().toISOString();
+      session.messages.push(checkpointMessage);
+      session.updated = updatedIso;
       saveSession(session);
     });
     codexCheckpointSaveQueues.set(entry.sessionId, save);

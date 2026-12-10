@@ -8,7 +8,7 @@ import { setupSessions } from '../../srv/sessions';
 
 type PlogEntry = { level: string; event: string; payload: any };
 
-// 最小会话服务：只为验证会话列表重建是否按 mtime 复用解析结果。
+// 最小会话服务：验证 SQLite 元数据列表、旧 JSON 懒迁移、保存刷新、运行态实时合并与删除清理。
 function createHarness() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'webcoding-session-list-'));
   const sessionsDir = path.join(root, 'sessions');
@@ -41,14 +41,14 @@ function createHarness() {
     plog: (level: string, event: string, payload: any) => logs.push({ level, event, payload }),
   });
 
-  const writeSession = (id: string, extra: Record<string, unknown> = {}) => {
+  const writeLegacySession = (id: string, extra: Record<string, unknown> = {}) => {
     const filePath = path.join(sessionsDir, `${id}.json`);
     fs.writeFileSync(filePath, JSON.stringify({
       id,
       title: `标题-${id}`,
       agent: 'claude',
       updated: '2026-01-02T03:04:05.000Z',
-      // 消息体故意放大：列表只需要元数据，不能因为消息多就重复解析。
+      // 消息体故意放大：列表查询必须只读 SQLite sessions 元数据表，不反序列化消息正文。
       messages: Array.from({ length: 20 }, (_, index) => ({
         role: 'assistant',
         content: `消息 ${index} ${'x'.repeat(2000)}`,
@@ -58,122 +58,93 @@ function createHarness() {
     return filePath;
   };
 
-  return { root, sessionsDir, activeProcesses, handlers, logs, writeSession };
+  return { root, sessionsDir, activeProcesses, handlers, logs, writeLegacySession };
 }
 
 function lastBuild(logs: PlogEntry[]) {
   return [...logs].reverse().find((entry) => entry.event === 'session_list_build')?.payload;
 }
 
-test('会话列表第二次重建复用未变化文件的解析结果', () => {
+test('会话列表自动懒迁移遗留 JSON 并从 SQLite 元数据表读取（parsedBytes 为 0）', () => {
   const harness = createHarness();
   try {
-    harness.writeSession('session-a');
-    harness.writeSession('session-b');
+    harness.writeLegacySession('session-a');
+    harness.writeLegacySession('session-b');
 
     const first = harness.handlers.getSessionListSnapshot({ forceRefresh: true });
     assert.equal(first.length, 2);
-    const firstBuild = lastBuild(harness.logs);
-    assert.equal(firstBuild.parsedCount, 2);
-    assert.equal(firstBuild.reusedCount, 0);
+    // 遗留 JSON 应被安全归档到 _migrated-json/，不再留在根目录重复解析。
+    assert.equal(fs.existsSync(path.join(harness.sessionsDir, 'session-a.json')), false);
+    assert.equal(fs.existsSync(path.join(harness.sessionsDir, '_migrated-json', 'session-a.json')), true);
 
     const second = harness.handlers.getSessionListSnapshot({ forceRefresh: true });
     assert.equal(second.length, 2);
     const secondBuild = lastBuild(harness.logs);
-    // 核心断言：没有文件变化时不允许再解析一次消息体。
-    assert.equal(secondBuild.parsedCount, 0);
-    assert.equal(secondBuild.reusedCount, 2);
+    assert.equal(secondBuild.storage, 'sqlite');
+    assert.equal(secondBuild.parsedBytes, 0);
     assert.deepEqual(
       second.map((session: any) => session.id).sort(),
       ['session-a', 'session-b'],
     );
   } finally {
+    harness.handlers.sessionStore.close();
     fs.rmSync(harness.root, { recursive: true, force: true });
   }
 });
 
-test('文件变化后只重新解析被改动的会话', () => {
+test('本进程保存会话后列表立即反映最新标题，不依赖文件 mtime/size', () => {
   const harness = createHarness();
   try {
-    harness.writeSession('session-a');
-    harness.writeSession('session-b');
+    harness.writeLegacySession('session-a', { title: 'size-AAA' });
     harness.handlers.getSessionListSnapshot({ forceRefresh: true });
 
-    // 推进 mtime，避免同毫秒写入被判成“未变化”。
-    const changedPath = path.join(harness.sessionsDir, 'session-a.json');
-    const future = new Date(Date.now() + 5000);
-    fs.writeFileSync(changedPath, fs.readFileSync(changedPath, 'utf8'));
-    fs.utimesSync(changedPath, future, future);
+    const session = harness.handlers.loadSession('session-a');
+    assert.ok(session);
+    session.title = 'size-BBB';
+    harness.handlers.saveSession(session);
 
-    harness.handlers.getSessionListSnapshot({ forceRefresh: true });
-    const build = lastBuild(harness.logs);
-    assert.equal(build.parsedCount, 1);
-    assert.equal(build.reusedCount, 1);
-  } finally {
-    fs.rmSync(harness.root, { recursive: true, force: true });
-  }
-});
-
-test('本进程保存会话后即使 mtime 和 size 都不变也精确失效列表条目', () => {
-  const harness = createHarness();
-  try {
-    const filePath = harness.writeSession('session-a', { title: 'size-AAA' });
-    harness.handlers.getSessionListSnapshot({ forceRefresh: true });
-
-    // 两个 title 的 UTF-8 字节长度相同，明确模拟 mtime+size 判据不变的写入。
-    const before = fs.statSync(filePath);
-    const content = JSON.parse(fs.readFileSync(filePath, 'utf8'));
-    content.title = 'size-BBB';
-    fs.writeFileSync(filePath, JSON.stringify(content, null, 2));
-    // 用毫秒小数回设，避免 Date 对象在文件系统亚毫秒精度上产生舍入差。
-    fs.utimesSync(filePath, before.atimeMs / 1000, before.mtimeMs / 1000);
-    const afterExternalWrite = fs.statSync(filePath);
-    assert.equal(afterExternalWrite.size, before.size);
-    // 不同平台回存亚毫秒时间可能出现浮点尾差；按整毫秒断言已足够模拟缓存判据不变。
-    assert.equal(Math.round(afterExternalWrite.mtimeMs), Math.round(before.mtimeMs));
-
-    harness.handlers.saveSession(content);
-    const build = lastBuild(harness.logs);
-    assert.equal(build.parsedCount, 1);
     const sessions = harness.handlers.getSessionListSnapshot({ forceRefresh: true });
     assert.equal(sessions[0].title, 'size-BBB');
   } finally {
+    harness.handlers.sessionStore.close();
     fs.rmSync(harness.root, { recursive: true, force: true });
   }
 });
 
-test('运行态 isRunning 取实时进程表，不跟着文件缓存复用', () => {
+test('运行态 isRunning 取实时进程表，不固化在 SQLite 元数据中', () => {
   const harness = createHarness();
   try {
-    harness.writeSession('session-a');
+    harness.writeLegacySession('session-a');
     harness.handlers.getSessionListSnapshot({ forceRefresh: true });
 
     harness.activeProcesses.set('session-a', { sessionId: 'session-a' });
     const sessions = harness.handlers.getSessionListSnapshot({ forceRefresh: true });
     const session = sessions.find((item: any) => item.id === 'session-a');
+    assert.equal(session?.isRunning, true);
 
-    assert.equal(session.isRunning, true);
-    assert.equal(lastBuild(harness.logs).reusedCount, 1);
+    harness.activeProcesses.delete('session-a');
+    const afterStop = harness.handlers.getSessionListSnapshot({ forceRefresh: true });
+    assert.equal(afterStop.find((item: any) => item.id === 'session-a')?.isRunning, false);
   } finally {
+    harness.handlers.sessionStore.close();
     fs.rmSync(harness.root, { recursive: true, force: true });
   }
 });
 
-test('会话文件被删除后列表与缓存一起清理', () => {
+test('删除会话后列表立即清理对应条目', () => {
   const harness = createHarness();
   try {
-    harness.writeSession('session-a');
-    harness.writeSession('session-b');
+    harness.writeLegacySession('session-a');
+    harness.writeLegacySession('session-b');
     harness.handlers.getSessionListSnapshot({ forceRefresh: true });
 
-    fs.rmSync(path.join(harness.sessionsDir, 'session-b.json'));
+    harness.handlers.handleDeleteSession({}, 'session-b');
     const sessions = harness.handlers.getSessionListSnapshot({ forceRefresh: true });
 
     assert.deepEqual(sessions.map((item: any) => item.id), ['session-a']);
-    const build = lastBuild(harness.logs);
-    assert.equal(build.fileCount, 1);
-    assert.equal(build.reusedCount, 1);
+    assert.equal(lastBuild(harness.logs).fileCount, 1);
   } finally {
+    harness.handlers.sessionStore.close();
     fs.rmSync(harness.root, { recursive: true, force: true });
   }
 });

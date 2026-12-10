@@ -367,3 +367,91 @@ test('运行中 assistant 的 status 与 turnStartedAt 在快照合并后保留'
   assert.equal(assistant.status, 'streaming');
   assert.equal(assistant.turnStartedAt, '2026-09-30T12:53:15.922Z');
 });
+
+// 回归（F-01 + F-05）：turn_terminal_tail 合入含流式占位的本地长缓存时，必须更新为终态 status 与元数据，
+// 并同步重算 historyRemaining 与清除已完整历史的 projection 标记（允许导出最新内容）。
+test('turn_terminal_tail 合入含流式占位的长缓存后正确升级终态字段、重算 historyRemaining 并放行导出', async () => {
+  installBrowserMocks();
+
+  const { normalizeSessionSnapshot } = await import('../../src/session/cache');
+  const { sessionState } = await import('../../src/state');
+
+  const baseHistory = Array.from({ length: 53 }, (_, index) => ({
+    role: index % 2 === 0 ? 'user' : 'assistant',
+    clientMessageId: index % 2 === 0 ? `u-${index}` : undefined,
+    messageId: index % 2 === 1 ? `a-${index}` : undefined,
+    timestamp: `2026-12-10T07:00:${String(index).padStart(2, '0')}.000Z`,
+    content: `hist-${index}`,
+    status: 'completed',
+  }));
+  const streamingTurnUser = {
+    role: 'user',
+    clientMessageId: 'u-53',
+    timestamp: '2026-12-10T07:01:00.000Z',
+    content: '最新提问',
+  };
+  const cachedStreamingAssistant = {
+    role: 'assistant',
+    messageId: 'a-54',
+    timestamp: '2026-12-10T07:01:01.000Z',
+    turnStartedAt: '2026-12-10T07:01:00.100Z',
+    firstResponseAt: '2026-12-10T07:01:01.000Z',
+    content: '正在流式输出的半截内容',
+    status: 'streaming',
+  };
+  sessionState.sessionCache = new Map([
+    ['session-terminal-tail', {
+      snapshot: {
+        sessionId: 'session-terminal-tail',
+        messages: [...baseHistory, streamingTurnUser, cachedStreamingAssistant],
+        historyBuffered: 55,
+        historyTotal: 55,
+        historyPending: false,
+        historyRemaining: 0,
+        complete: true,
+      },
+      contentAuthority: 'authoritative',
+    }],
+  ] as any);
+
+  const terminalAssistant = {
+    role: 'assistant',
+    messageId: 'a-54',
+    timestamp: '2026-12-10T07:01:05.000Z',
+    content: '最终完整回复',
+    status: 'completed',
+    model: 'gpt-5.4',
+    displayModel: 'GPT-5.4',
+    modelSource: 'turn_model',
+    usage: { inputTokens: 100, outputTokens: 50 },
+    cost: 0.012,
+  };
+  const tailWindow = [...baseHistory.slice(-10), streamingTurnUser, terminalAssistant];
+  const normalized = normalizeSessionSnapshot({
+    sessionId: 'session-terminal-tail',
+    agent: 'codex',
+    isRunning: false,
+    projection: 'turn_terminal_tail',
+    messages: tailWindow,
+    historyPending: true,
+    historyBuffered: 12,
+    historyTotal: 55,
+    historyRemaining: 43,
+  });
+
+  assert.equal(normalized.messages.length, 55, '长缓存前缀必须完整保留');
+  assert.equal(normalized.historyBuffered, 55);
+  assert.equal(normalized.historyTotal, 55);
+  assert.equal(normalized.historyPending, false);
+  assert.equal(normalized.historyRemaining, 0, 'historyRemaining 必须按合并后的进度重算为 0');
+  assert.equal(normalized.complete, true);
+  assert.equal(normalized.projection, null, '合并成完整权威历史后应清除 projection 以放行导出');
+
+  const tail = normalized.messages.at(-1) as any;
+  assert.equal(tail.status, 'completed', '终态尾窗合入后不得继续卡在 streaming');
+  assert.equal(tail.content, '最终完整回复');
+  assert.equal(tail.modelSource, 'turn_model');
+  assert.equal(tail.cost, 0.012);
+  assert.deepEqual(tail.usage, { inputTokens: 100, outputTokens: 50 });
+  assert.equal(tail.turnStartedAt, '2026-12-10T07:01:00.100Z', '应继承本地流式阶段的 turnStartedAt');
+});

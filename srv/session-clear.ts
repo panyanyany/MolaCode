@@ -3,11 +3,13 @@ import { join, dirname, resolve } from 'node:path';
 import type { SessionLike } from './process-runner-types';
 import { inspectSharedHistory, attachmentIds, type NativeHistoryTarget } from './session-history-targets';
 import type { SessionContextReset } from './session-context-reset';
+import type { SessionSqliteStore } from './session-sqlite-store';
 import { attachmentMetaPath, resolveAttachmentStoragePath } from './attachment-store';
 
 interface ClearDependencies {
   contextReset: SessionContextReset;
   sessionsDir: string; attachmentsDir: string; rootDir: string;
+  sessionStore?: SessionSqliteStore | null;
   deleteNativeHistory(session: SessionLike, targets: NativeHistoryTarget[]): Promise<void>;
   sessionEventStore: { compact(session: SessionLike): boolean };
   publish(session: SessionLike): boolean | void;
@@ -26,7 +28,7 @@ export function createSessionClearer(deps: ClearDependencies) {
     isClearing: contextReset.isResetting,
     async clear(id: string): Promise<{ synchronized: boolean; maintenanceFailed?: boolean }> {
       return contextReset.run(id, {
-        prepare: session => inspectSharedHistory(deps.sessionsDir, session),
+        prepare: session => inspectSharedHistory(deps.sessionsDir, session, undefined, deps.sessionStore),
         beforeCommit: async (current, { targets, sharedAttachments }) => {
           await deps.deleteNativeHistory(current, targets);
           for (const attachmentId of attachmentIds(current)) {

@@ -945,6 +945,25 @@ function readProcessLog(logsDir) {
 }
 
 function readStoredSessionFile(sessionsDir, sessionId) {
+  const dbPath = path.join(sessionsDir, 'sessions.sqlite');
+  if (fs.existsSync(dbPath)) {
+    const { DatabaseSync } = require('node:sqlite');
+    const db = new DatabaseSync(dbPath, { open: true, readOnly: true });
+    try {
+      db.exec('PRAGMA busy_timeout = 5000;');
+      const metaRow = db.prepare('SELECT meta_json FROM sessions WHERE id = ?').get(sessionId);
+      if (metaRow && typeof metaRow.meta_json === 'string') {
+        const session = JSON.parse(metaRow.meta_json);
+        const msgRows = db.prepare(
+          'SELECT payload_json FROM session_messages WHERE session_id = ? ORDER BY seq ASC',
+        ).all(sessionId);
+        session.messages = msgRows.map((row) => JSON.parse(row.payload_json));
+        return session;
+      }
+    } finally {
+      db.close();
+    }
+  }
   return JSON.parse(fs.readFileSync(path.join(sessionsDir, `${sessionId}.json`), 'utf8'));
 }
 

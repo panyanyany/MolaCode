@@ -9,7 +9,7 @@ import { sessionState } from '../state';
 
 import { mergeCachedHistoryWindow } from './history-window-merge';
 import { preserveLoadedHistory } from './history-window-policy';
-import { normalizeSnapshotProjection } from './snapshot-projection';
+import { isTailWindowProjection, normalizeSnapshotProjection } from './snapshot-projection';
 import { resolveSnapshotWritePolicy, resolveContentAuthority, type ContentAuthority } from './snapshot-write-policy';
 import { cachedStreamingAssistantMatchesSnapshotMessage } from './streaming-assistant-match';
 import {
@@ -202,7 +202,7 @@ export function normalizeSessionSnapshot(payload: any, options: { complete?: boo
     );
   const incomingMessageCount = incomingMessages.length;
   const cachedProgress = !options.preferIncomingMessages
-    && normalizeSnapshotProjection(payload.projection) === 'turn_start_tail'
+    && isTailWindowProjection(normalizeSnapshotProjection(payload.projection))
     ? findCachedSessionProgress(payload.sessionId)
     : null;
   // tail projection 只是窗口；若长缓存能对齐合并，历史进度必须跟着长缓存走。
@@ -224,13 +224,24 @@ export function normalizeSessionSnapshot(payload: any, options: { complete?: boo
     ?? (Number.isFinite(payload.historyBuffered) ? Number(payload.historyBuffered) : (messages.length || 0));
   const historyTotal = historyProgress?.historyTotal
     ?? (Number.isFinite(payload.historyTotal) ? Number(payload.historyTotal) : (messages.length || 0));
-  const projection = normalizeSnapshotProjection(payload.projection);
+  const rawProjection = normalizeSnapshotProjection(payload.projection);
   // complete 由唯一权威策略决定：lossy 投影（preview）即使窗口看似齐全也不能冒充完整权威快照，
   // 否则弱会话缓存会被判 strong，打开会话时直接用被截断的预览正文且不再拉权威快照。
   const writePolicy = resolveSnapshotWritePolicy(payload);
+  const historyPending = !!payload.historyPending && historyBuffered < historyTotal;
   const complete = options.complete !== undefined
     ? !!options.complete
-    : writePolicy.completeCandidate && !(!!payload.historyPending && historyBuffered < historyTotal);
+    : writePolicy.completeCandidate && !historyPending;
+  // turn_terminal_tail 与长缓存对齐合并后若已涵盖全部历史，则升级为完整权威快照（清除 projection），
+  // 避免导出链路因 projection 标记拒收最新终态回合；运行启动通知 turn_start_tail 保持原 projection 语义。
+  const projection = rawProjection === 'turn_terminal_tail' && complete && !historyPending
+    ? null
+    : rawProjection;
+  const historyRemaining = historyProgress
+    ? Math.max(0, historyTotal - historyBuffered)
+    : Number.isFinite(payload.historyRemaining)
+      ? Number(payload.historyRemaining)
+      : Math.max(0, historyTotal - historyBuffered);
   const agent = normalizeAgent(payload.agent);
   const mode = payload.mode || (agent === 'agy' ? 'default' : 'yolo');
   if (agent === 'agy') rememberSessionPermissionMode(payload.sessionId, mode, payload.permissionModeRevision);
@@ -260,12 +271,10 @@ export function normalizeSessionSnapshot(payload: any, options: { complete?: boo
     updated: payload.updated ?? null,
     eventSequence: Number.isInteger(payload.eventSequence) ? payload.eventSequence : undefined,
     isRunning: !!payload.isRunning,
-    historyPending: !!payload.historyPending && historyBuffered < historyTotal,
+    historyPending,
     historyTotal,
     historyBuffered,
-    historyRemaining: Number.isFinite(payload.historyRemaining)
-      ? payload.historyRemaining
-      : Math.max(0, (Number.isFinite(payload.historyTotal) ? payload.historyTotal : ((payload.messages || []).length || 0)) - (Number.isFinite(payload.historyBuffered) ? payload.historyBuffered : ((payload.messages || []).length || 0))),
+    historyRemaining,
     complete,
     replaceMessages: payload.replaceMessages === true,
     authoritative: payload.authoritative === true,

@@ -1,3 +1,5 @@
+// 历史一次性迁移脚本：专用于 SQLite 化前的遗留 <sessionId>.json 文件补齐 messageId；
+// 现行会话已存储于 sessions.sqlite（新写入路径均由服务端补齐 messageId）。
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';

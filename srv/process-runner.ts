@@ -94,6 +94,7 @@ export function setupProcessRunner(deps) {
     codexAppServer,
     plog,
     wsSend,
+    sessionStore,
     sessionEventStore,
   } = deps;
   // 事件日志是会话广播的必需依赖，缺失时应在启动阶段直接暴露配置错误。
@@ -167,6 +168,7 @@ export function setupProcessRunner(deps) {
     codexCheckpointSaveQueues,
     loadSession,
     saveSession,
+    upsertCheckpointMessage: deps.upsertCheckpointMessage,
     buildCodexStreamingCheckpoint,
     removeCodexStreamingCheckpoint,
     plog,
@@ -261,7 +263,7 @@ export function setupProcessRunner(deps) {
 
   // 清空会话与原生删除共用一个入口；保持异步期间的会话互斥，结束后再发布空权威快照。
   const sessionClearer = createSessionClearer({
-    contextReset, sessionsDir, attachmentsDir, rootDir, sessionEventStore,
+    contextReset, sessionsDir, attachmentsDir, rootDir, sessionStore, sessionEventStore,
     deleteNativeHistory: createAgentHistoryDeleter({
       deleteCodexThreads: (session, ids) => codexAppServer.deleteThreads(session, ids),
     }),

@@ -48,6 +48,8 @@ export function createToolDetailsHandler(deps: {
   hasActiveToken: (token: string) => boolean;
   loadSession: (sessionId: string) => RecordValue | null;
   resolveMessageForToolDetails: (session: RecordValue, messageId: string) => RecordValue | null;
+  /** 可选单行索引直查快路径：仅读取目标 messageId 一行，避免全量反序列化大历史。 */
+  resolveSessionToolMessage?: (sessionId: string, messageId: string) => { sessionExists: boolean; message: RecordValue | null };
   api: HttpApiResponder;
   plog?: (...args: any[]) => void;
 }) {
@@ -64,9 +66,16 @@ export function createToolDetailsHandler(deps: {
       return fail(400, 'invalid_tool_reference');
     }
     try {
-      const session = deps.loadSession(sessionId);
-      if (!session) return fail(404, 'session_not_found');
-      const message = deps.resolveMessageForToolDetails(session, messageId);
+      let message: RecordValue | null = null;
+      if (typeof deps.resolveSessionToolMessage === 'function') {
+        const direct = deps.resolveSessionToolMessage(sessionId, messageId);
+        if (!direct.sessionExists) return fail(404, 'session_not_found');
+        message = direct.message;
+      } else {
+        const session = deps.loadSession(sessionId);
+        if (!session) return fail(404, 'session_not_found');
+        message = deps.resolveMessageForToolDetails(session, messageId);
+      }
       if (!message) return fail(404, 'message_not_found');
       const tools = [...(Array.isArray(message.toolCalls) ? message.toolCalls : []),
         ...(Array.isArray(message.segments) ? message.segments.filter((item: RecordValue) => item?.type === 'tool_call') : [])];

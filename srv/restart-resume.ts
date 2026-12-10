@@ -82,6 +82,11 @@ function expireRecord(file: string, record: ResumeRecord): void {
 /** CLI 必须显式指定会话和续接指令，普通重启不登记任务。 */
 export function registerRestartResume(configDir: string, session: SessionLike, text: string,
   log: RestartResumeLog = (level, event, detail) => console.error(level, event, detail)): ResumeRecord {
+  // 必须传入含完整 messages 的会话对象；若误传 getSessionMeta 元数据，userVersion 会退化为 SHA256("[]")
+  // 导致重启后被 recoverRestartResumes 误判为 new_input 并静默跳过。
+  if (!Array.isArray(session?.messages)) {
+    throw new Error('登记重启续接需要包含完整 messages 的会话对象，不能使用仅含元数据的记录');
+  }
   const instanceFile = path.join(configDir, 'server-instance.json');
   // 首次部署钩子时旧服务尚无实例文件，仍允许显式登记本次发布。
   const sourceInstance = fs.existsSync(instanceFile)

@@ -12,6 +12,11 @@ type SessionSnapshotDeps = {
   initialHistoryCount: number;
   hasActiveToken: (token: string) => boolean;
   loadSession: (sessionId: string) => Record<string, any> | null;
+  /** 可选尾窗快路径：直接从 SQLite 读取最近 N+1 条消息，跳过整会话反序列化。 */
+  loadSessionTailWindow?: (
+    sessionId: string,
+    recentCount?: number,
+  ) => { session: Record<string, any>; messages: unknown[]; totalCount: number } | null;
   buildSessionSnapshot: (
     session: Record<string, any>,
     overrides?: Record<string, unknown>,
@@ -65,18 +70,27 @@ export function setupSessionHttpSnapshot(deps: SessionSnapshotDeps) {
     // 到达时间用于与代理、浏览器同 requestId 对齐；不记录凭据、URL 查询串或正文。
     deps.plog?.('INFO', 'http_session_snapshot_received', { sessionId, loadRequestId });
     try {
-      const session = deps.loadSession(sessionId);
-      if (!session) {
-        deps.api.sendJson(res, 404, { ok: false, message: 'Session not found' });
-        return;
-      }
-
       const requestedLimit = Number(url.searchParams.get('limit'));
       // 上限由环境配置约束，避免一个恶意 URL 把历史文件一次性序列化到响应。
       const limit = Number.isInteger(requestedLimit) && requestedLimit > 0
         ? Math.min(requestedLimit, normalizedMaxLimit)
         : deps.initialHistoryCount;
-      const messageWindow = deps.buildSessionMessages(session, limit);
+      let session: Record<string, any> | null = null;
+      let messageWindow: { messages: unknown[]; totalCount: number } | null = null;
+      if (typeof deps.loadSessionTailWindow === 'function') {
+        const tail = deps.loadSessionTailWindow(sessionId, limit);
+        if (tail) {
+          session = tail.session;
+          messageWindow = { messages: tail.messages, totalCount: tail.totalCount };
+        }
+      } else {
+        session = deps.loadSession(sessionId);
+        if (session) messageWindow = deps.buildSessionMessages(session, limit);
+      }
+      if (!session || !messageWindow) {
+        deps.api.sendJson(res, 404, { ok: false, message: 'Session not found' });
+        return;
+      }
       // canonical snapshot 不包含 loadRequestId / transport，这两项只是本次请求的包装信息。
       const canonicalSnapshot = deps.buildSessionSnapshot(session, {
         messages: messageWindow.messages,

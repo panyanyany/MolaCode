@@ -58,11 +58,13 @@ import { resolveSessionPermissionMode } from './session-permission-mode';
 import { createSessionViewState } from './session-view-state';
 import { runCachedSessionFocus } from './session-cached-focus';
 import { recordTraffic } from '../diagnostics/session-recorder';
+import type { SessionSettings, SettingsInput } from '../shared/session-settings';
 
 // --- DI callbacks (injected by app.ts via setupSessionManager) ---
 let _updateCwdBadge: (() => void) | null = null;
 let _renderWorkspaceInsights: (() => void) | null = null;
 let _updateAgentScopedUI: (() => void) | null = null;
+let _hydrateSessionSettings: ((snapshot: SettingsInput) => SessionSettings) | null = null;
 let _setSelectedAgent: ((agent: string, opts?: any) => void) | null = null;
 let _setCurrentAgent: ((agent: string) => void) | null = null;
 let _getSavedModeForAgent: ((agent: string) => string) | null = null;
@@ -161,6 +163,7 @@ export function setupSessionManager(handlers: {
   updateCwdBadge: () => void;
   renderWorkspaceInsights: () => void;
   updateAgentScopedUI: () => void;
+  hydrateSessionSettings?: (snapshot: SettingsInput) => SessionSettings;
   setSelectedAgent: (agent: string, opts?: any) => void;
   setCurrentAgent: (agent: string) => void;
   getSavedModeForAgent: (agent: string) => string;
@@ -199,6 +202,7 @@ export function setupSessionManager(handlers: {
   _updateCwdBadge = handlers.updateCwdBadge;
   _renderWorkspaceInsights = handlers.renderWorkspaceInsights;
   _updateAgentScopedUI = handlers.updateAgentScopedUI;
+  _hydrateSessionSettings = handlers.hydrateSessionSettings ?? null;
   _setSelectedAgent = handlers.setSelectedAgent;
   _setCurrentAgent = handlers.setCurrentAgent;
   _getSavedModeForAgent = handlers.getSavedModeForAgent;
@@ -511,6 +515,14 @@ export function applySessionSnapshot(snapshot: any, options: any = {}): void {
   setLastSessionForAgent(snapshot.agent, sessionState.currentSessionId);
   syncSessionToUrl(sessionState.currentSessionId);
   if (chatTitle) chatTitle.textContent = snapshot.title || '新会话';
+  // 切换 Agent 会立即绘制工具栏，先应用同一快照中的模式与模型，避免短暂沿用上一会话的权限。
+  if (_hydrateSessionSettings) snapshot = { ...snapshot, ..._hydrateSessionSettings(snapshot) };
+  if (snapshot.mode || snapshot.agent === 'agy') {
+    const { mode } = resolveSessionPermissionMode(snapshot);
+    sessionState.currentMode = mode;
+    if (modeSelect) modeSelect.value = mode;
+    if (snapshot.agent !== 'agy') localStorage.setItem(getAgentModeStorageKey(snapshot.agent), mode);
+  }
   _setCurrentAgent?.(snapshot.agent);
   setCurrentSessionRunningState(snapshot.isRunning === false ? false : preserveStreaming || snapshot.isRunning);
   _setStatsDisplay?.(snapshot);
@@ -519,12 +531,6 @@ export function applySessionSnapshot(snapshot: any, options: any = {}): void {
   sessionState.currentCwd = nextGitCwd;
   if (gitCwdChanged) resetGitState(nextGitCwd ? { cwd: nextGitCwd } : {});
   _updateCwdBadge?.();
-  if (snapshot.mode || sessionState.currentAgent === 'agy') {
-    const { mode } = resolveSessionPermissionMode(snapshot);
-    sessionState.currentMode = mode;
-    if (modeSelect) modeSelect.value = mode;
-    if (sessionState.currentAgent !== 'agy') localStorage.setItem(getAgentModeStorageKey(sessionState.currentAgent), mode);
-  }
   // 所有快照（HTTP、有序事件和缓存）在这里应用设置，不能依赖仅 legacy 通知触发的旁路。
   sessionState.currentModel = snapshot.model || '';
   sessionState.reasoningEffort = snapshot.reasoningEffort ?? null;

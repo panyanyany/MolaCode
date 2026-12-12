@@ -16,7 +16,8 @@ import { setupChatFileWorkspace } from './ui/files/integration';
 import { setProjects as setSharedProjects } from './state';
 import { generateUUID, deepClone, formatFileSize, escapeHtml, normalizeSafeHref, timeAgo } from './utils';
 import { AGENT_LABELS, canSteerAgent, CUSTOM_MODEL_OPTION_VALUE, DEFAULT_AGENT } from './constants';
-import type { AgySessionOptionsMessage } from './shared/agy-session-options';
+import { settingCommand } from './shared/session-settings';
+import { resolveSessionPermissionMode } from './session/session-permission-mode';
 import { listOpencodeModelRefs } from './shared/opencode-directory';
 import { QUICK_MESSAGE_LIMIT } from './shared/quick-message-protocol';
 import { emitWsEvent, clearWsEvent, onWsEvent } from './ws/events';
@@ -33,7 +34,7 @@ import {
 import { showToast, showBrowserNotification, requestNotificationPermission, setToastSessionOpener } from './ui/toast';
 import { isMobileInputMode } from './ui/composer-focus';
 import { connect, send, scheduleReconnect, setupConnectionHandlers, waitForSocketOpen } from './ws/connection';
-import { normalizeAgent, getAgentSessionStorageKey, getAgentModeStorageKey, getLastSessionForAgent, setLastSessionForAgent, getSessionMeta, cloneMessages, estimateSessionMessageWeight, estimateSessionSnapshotWeight, normalizeActiveRuntime, normalizeSessionSnapshot, touchSessionCache, invalidateSessionCache, pruneSessionCache, cacheSessionSnapshot, updateCachedSession, reconcileSessionCacheWithSessions, getSessionCacheDisposition, buildCachedSessionSnapshot } from './session/cache';
+import { normalizeAgent, getAgentSessionStorageKey, getAgentModeStorageKey, getLastSessionForAgent, setLastSessionForAgent, getSessionMeta, cloneMessages, estimateSessionMessageWeight, estimateSessionSnapshotWeight, normalizeActiveRuntime, normalizeSessionSnapshot, touchSessionCache, invalidateSessionCache, pruneSessionCache, cacheSessionSnapshot, updateCachedSession, cacheSessionSettings, reconcileSessionCacheWithSessions, getSessionCacheDisposition, buildCachedSessionSnapshot } from './session/cache';
 import { setupMessageHandlers, setupRelaySessionUi, handleServerMessage } from './ws/handlers';
 import { setupSessionAgyPermissions } from './ui/session-agy-permissions';
 import { setupSessionUserInput } from './ui/session-user-input';
@@ -48,6 +49,7 @@ import {
 } from './ui/git';
 import {
   gitState,
+  subscribeAuthToken,
   subscribeWorkspaceContext,
   connectionState as sharedConnectionState,
   sessionState as sharedSessionState,
@@ -113,7 +115,7 @@ import { createCommandPickerController } from './ui/command-picker';
 import { buildSystemCommandPayload } from './command-payload';
 import { createAttachmentsController } from './ui/attachments';
 import { createAppLifecycleController } from './ui/app-lifecycle';
-import { createSessionModelOptions } from './ui/session-model-options';
+import { createSettingsQuery } from './session/settings-query';
 import { bindComposerUi } from './ui/composer-bindings';
 import { bindModelPickerButton, getGlobalCustomModels } from './ui/model-picker';
 import { createChatOutlineController } from './ui/chat-outline';
@@ -234,7 +236,7 @@ const sessionState = {
   },
   set currentMode(value) { currentMode = value; sharedSessionState.currentMode = value; },
   get agyOptionsResponse() {
-    return sessionModelOptions.response;
+    return settingsQuery.response;
   },
   get currentModel() { return sharedSessionState.currentModel; },
   set currentModel(value) { currentModel = value; sharedSessionState.currentModel = value; },
@@ -609,14 +611,34 @@ const commandPickerController = createCommandPickerController({
   },
   onModeSelected: (value) => handleModeSelectionChange(value),
 });
-const sessionModelOptions = createSessionModelOptions({
+const settingsQuery = createSettingsQuery({
   context: () => ({ agent: sessionState.currentAgent, sessionId: sessionState.currentSessionId }),
   connected: () => !!sharedConnectionState.authToken && sharedConnectionState.ws?.readyState === WebSocket.OPEN,
   send,
+  fail: message => { showToast(message); composerUi?.sessionControls.update(); modelPickerController.renderPanel(); },
+  apply(settings, runtime) {
+    cacheSessionSettings(settings, runtime);
+    if (settings.sessionId !== sessionState.currentSessionId || settings.agent !== sessionState.currentAgent) return;
+    if (runtime) {
+      sessionState.currentActiveRuntime = runtime.activeRuntime;
+      sessionState.currentRuntimeCount = runtime.runtimeCount;
+    }
+    const { mode } = resolveSessionPermissionMode(settings);
+    sessionState.currentMode = mode;
+    modeSelect.value = mode;
+    if (settings.agent !== 'agy') localStorage.setItem(getAgentModeStorageKey(settings.agent), mode);
+    sessionState.currentModel = settings.model;
+    sessionState.reasoningEffort = settings.reasoningEffort;
+    sessionState.codexProviderOverride = settings.codexProviderOverride;
+    sessionState.claudeProviderOverride = settings.claudeProviderOverride;
+    updateAgentScopedUI();
+    modelPickerController.renderPanel();
+    renderWorkspaceInsights();
+  },
 });
 const modelPickerController = bindModelPickerButton({
   button: modelPickerBtn,
-  sessionModelOptions,
+  refreshSettings: settingsQuery.refresh,
   labelEl: modelPickerLabel,
   panel: modelPickerPanel,
   sessionState,
@@ -816,14 +838,14 @@ function handleModeSelectionChange(mode) {
       showToast(sessionState.modeBlockedReason, sessionId);
       return;
     }
-    send({ type: 'set_mode', sessionId, mode });
+    send(settingCommand(sessionId, sessionState.currentAgent, 'mode', mode));
     return;
   }
   sessionState.currentMode = mode;
   modeSelect.value = mode;
   localStorage.setItem(getAgentModeStorageKey(sessionState.currentAgent), sessionState.currentMode);
   updateAgentScopedUI();
-  if (sessionState.currentSessionId) send({ type: 'set_mode', sessionId: sessionState.currentSessionId, mode: sessionState.currentMode });
+  if (sessionState.currentSessionId) send(settingCommand(sessionState.currentSessionId, sessionState.currentAgent, 'mode', sessionState.currentMode));
   renderWorkspaceInsights();
 }
 
@@ -1404,7 +1426,7 @@ function openNewChatMenu(anchor: HTMLElement): void {
 
 document.addEventListener('click', handleGlobalDocumentClick);
 composerUi = bindComposerUi({
-  sessionModelOptions,
+  refreshSettings: settingsQuery.refresh,
   newChatBtn,
   exportSessionBtn,
   sendBtn,
@@ -1470,15 +1492,24 @@ onWsEvent('model_config', (payload) => {
 onWsEvent('codex_config', () => {
   composerUi?.sessionControls.update();
 });
-subscribeWorkspaceContext(sessionModelOptions.refresh);
-document.addEventListener('webcoding-auth-restored', sessionModelOptions.reconnect);
+subscribeAuthToken(() => settingsQuery.clear());
+subscribeWorkspaceContext(settingsQuery.refresh);
+document.addEventListener('webcoding-auth-restored', settingsQuery.reconnect);
 
-onWsEvent('agy_session_options', (payload: AgySessionOptionsMessage) => {
-  if (!sessionModelOptions.receive(payload)) return;
-  if (payload.error) showToast(payload.error);
-  modelPickerController.setLabel();
-  modelPickerController.renderPanel();
-  composerUi?.sessionControls.update();
+onWsEvent('session_settings_changed', (packet: any) => {
+  // 模型回执的运行时与设置同版本提交，避免重复刷新和清除正文 ETag。
+  const runtime = packet.type === 'model_changed' ? {
+    activeRuntime: normalizeActiveRuntime(packet.activeRuntime, packet.settings.agent, packet.settings.model),
+    activeChannelKey: packet.activeChannelKey ?? null,
+    runtimeCount: packet.runtimeCount ?? 0,
+  } : undefined;
+  settingsQuery.receive(packet.settings, runtime);
+});
+onWsEvent('agy_session_options', (packet: any) => {
+  if (packet.sessionId === sessionState.currentSessionId && packet.error) {
+    showToast(packet.error);
+    settingsQuery.invalidate();
+  }
 });
 onWsEvent('opencode_config', () => {
   composerUi?.sessionControls.update();
@@ -1571,6 +1602,7 @@ setupSessionManager({
   updateCwdBadge: () => updateCwdBadge(),
   renderWorkspaceInsights: () => renderWorkspaceInsights(),
   updateAgentScopedUI: () => updateAgentScopedUI(),
+  hydrateSessionSettings: settingsQuery.hydrate,
   setSelectedAgent: (agent, opts) => setSelectedAgent(agent, opts),
   setCurrentAgent: (agent) => setCurrentAgent(agent),
   getSavedModeForAgent: (agent) => getSavedModeForAgent(agent),

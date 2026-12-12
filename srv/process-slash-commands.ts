@@ -1,5 +1,6 @@
 // Slash command adapter：处理会话内指令、模型切换和重建/压缩前置状态。
 
+import { projectSessionSettings } from './session-settings';
 import { markPendingThreadCarryover } from './session-thread-carryover';
 import type { SessionContextReset } from './session-context-reset';
 import { planRebuildSession } from './rebuild-session';
@@ -8,6 +9,7 @@ import { summarizeRebuildRequestedPayload } from './reply-history-debug';
 import type { RuntimeEntryLike, SessionLike, ViewerLike } from './process-runner-types';
 
 type SlashCommandDeps = {
+  publishModel?: (ws: ViewerLike, session: SessionLike, message: Record<string, unknown>) => void;
   activeProcesses: Map<string, RuntimeEntryLike>;
   loadSession: (sessionId: string) => SessionLike | null;
   getSessionAgent: (session: SessionLike | null) => string;
@@ -37,6 +39,14 @@ type SlashCommandDeps = {
 };
 
 export function createProcessSlashCommands(deps: SlashCommandDeps) {
+  // slash 与工具栏共用完整设置投影及同会话广播。
+  function publishModel(ws: ViewerLike, session: SessionLike | null, message: Record<string, unknown>) {
+    if (!session) return deps.wsSend(ws, message);
+    const packet = { ...message, sessionId: session.id, settings: projectSessionSettings(session) };
+    if (deps.publishModel) deps.publishModel(ws, session, packet);
+    else deps.wsSend(ws, packet);
+  }
+
   const {
     activeProcesses,
     loadSession,
@@ -195,13 +205,13 @@ export function createProcessSlashCommands(deps: SlashCommandDeps) {
             session.updated = new Date().toISOString();
             saveSession(session);
           }
-          wsSend(ws, {
+          publishModel(ws, session, {
             type: 'model_changed',
             model: normalizedInput === 'default' ? '' : modelInput,
             ...(session ? buildSessionRuntimeMeta(session) : {}),
           });
           if (clearedEffort && session) {
-            wsSend(ws, { type: 'reasoning_effort_changed', sessionId: session.id, reasoningEffort: null });
+            wsSend(ws, { type: 'reasoning_effort_changed', settings: projectSessionSettings(session), sessionId: session.id, reasoningEffort: null });
           }
           wsSend(ws, {
             type: 'system_message',
@@ -239,7 +249,7 @@ export function createProcessSlashCommands(deps: SlashCommandDeps) {
             session.updated = new Date().toISOString();
             saveSession(session);
           }
-          wsSend(ws, {
+          publishModel(ws, session, {
             type: 'model_changed',
             model: '',
             ...(session ? buildSessionRuntimeMeta(session) : {}),
@@ -256,7 +266,7 @@ export function createProcessSlashCommands(deps: SlashCommandDeps) {
           || getClaudeModelMenuLabel(resolvedAlias)
           || modelShortName(resolvedModel)
           || resolvedModel;
-        wsSend(ws, {
+        publishModel(ws, session, {
           type: 'model_changed',
           model: resolvedAlias,
           ...(session ? buildSessionRuntimeMeta(session) : {}),
@@ -305,7 +315,7 @@ export function createProcessSlashCommands(deps: SlashCommandDeps) {
               publish(current) {
                 const synchronized = broadcastSessionSnapshot(current, null);
                 wsSend(ws, { type: 'system_message', message: `权限模式已切换为: ${modeDesc[mode]}` });
-                wsSend(ws, { type: 'mode_changed', mode });
+                wsSend(ws, { type: 'mode_changed', sessionId: current.id, mode, settings: projectSessionSettings(current) });
                 return synchronized;
               },
             }).catch(error => wsSend(ws, { type: 'error', sessionId, message: error instanceof Error ? error.message : String(error) }));

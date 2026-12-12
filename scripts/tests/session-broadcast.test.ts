@@ -375,3 +375,20 @@ test('运行快照区分下轮的会话设置和本轮确认的模型', () => {
   assert.equal(snapshot.model, 'model-a');
   assert.deepEqual(snapshot.turnModel, { model: 'turn-model', displayModel: 'Turn Model', modelSource: 'confirmed' });
 });
+
+test('清空反重力会话后，有序与兼容快照都以当前项目目录替换旧选项', () => {
+  for (const options of [null, { model: { current: 'fresh', choices: [] } }]) {
+    const viewer = createViewer('session-1');
+    const { session, deps } = createHarness([viewer], undefined, { liveViewers: true });
+    deps.activeProcesses.clear();
+    deps.wsSessionMap.set(viewer, session.id);
+    Object.assign(session, { agent: 'agy', messages: [], runtimeContexts: {}, settingsRevision: 2 });
+    const broadcast = createSessionBroadcast({ ...deps, getSessionAgent: () => 'agy', getAgySessionOptions: () => options });
+    broadcast.broadcastSessionSnapshot(session, null, { authoritative: true, replaceMessages: true });
+    assert.equal(viewer.sent.length, 2);
+    for (const { message } of viewer.sent) {
+      const snapshot = message.event?.payload.snapshot ?? message;
+      assert.deepEqual(snapshot.agyOptions, options ?? {});
+    }
+  }
+});

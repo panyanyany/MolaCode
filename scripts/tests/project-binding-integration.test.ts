@@ -12,7 +12,7 @@ import { setupWsDispatch } from '../../srv/ws-dispatch';
  * E1 真实入口集成：用真实 setupSessions/setupProjects + 真实文件系统，
  * 验证「新建会话自动建项目并绑定」与「删除项目级联删除会话」。
  */
-function createSessionHarness() {
+function createSessionHarness(getAgySessionOptions?: () => unknown) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'project-binding-e2e-'));
   const sessionsDir = path.join(root, 'sessions');
   const attachmentsDir = path.join(root, 'attachments');
@@ -37,6 +37,7 @@ function createSessionHarness() {
   const wsSessionMap = new Map();
   const activeProcesses = new Map();
   const sessionApi = setupSessions({
+    getAgySessionOptions,
     attachmentsDir,
     sessionsDir,
     rootDir: root,
@@ -85,12 +86,14 @@ test('E1：新建会话（cwd 未命中任何项目）自动建项目并回写 p
 });
 
 test('项目新建 Antigravity 回执指向新会话且采用默认审批', () => {
-  const h = createSessionHarness();
+  const options = { model: { current: 'gemini', choices: [] }, effort: { current: 'high', choices: [] } };
+  const h = createSessionHarness(() => options);
   try {
     h.sessionApi.handleNewSession({ readyState: 1 }, { cwd: '/tmp/agy-project', agent: 'agy', mode: 'yolo' });
     const snapshot = h.sent.find(message => message.type === 'session_info');
     assert.equal(snapshot?.agent, 'agy');
     assert.equal(snapshot?.mode, 'default');
+    assert.deepEqual(snapshot?.agyOptions, options);
     assert.deepEqual(h.sent.find(message => message.type === 'session_created'), {
       type: 'session_created', sessionId: snapshot.sessionId,
     });
@@ -152,7 +155,11 @@ test('Antigravity 仅接受当前会话的模式选择，且多端回显携带�
     h.sessionApi.handleSetMode(first, id, 'yolo');
     assert.equal(h.sessionApi.loadSession(id).permissionMode, 'yolo');
     assert.equal(h.sessionApi.loadSession(other).permissionMode, 'default');
-    assert.deepEqual(h.sent, Array.from({ length: 2 }, () => ({ type: 'mode_changed', sessionId: id, mode: 'yolo', permissionModeRevision: 1 })));
+    assert.deepEqual(h.sent, Array.from({ length: 2 }, () => ({
+      type: 'mode_changed', sessionId: id, mode: 'yolo', permissionModeRevision: 1,
+      settings: { agent: 'agy', sessionId: id, settingsRevision: 1, mode: 'yolo', model: '', permissionModeRevision: 1,
+        reasoningEffort: null, codexProviderOverride: null, claudeProviderOverride: null },
+    })));
     h.sessionApi.handleLoadSession(second, id);
     assert.equal(h.sent.findLast(message => message.type === 'session_info').permissionModeRevision, 1);
     h.sent.length = 0;

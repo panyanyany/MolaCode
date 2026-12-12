@@ -77,6 +77,7 @@ const MODEL_CONFIG_PATH = path.join(CONFIG_DIR, 'model.json');
 const NOTIFY_CONFIG_PATH = path.join(CONFIG_DIR, 'notify.json');
 const QUICK_MESSAGES_CONFIG_PATH = path.join(CONFIG_DIR, 'quick-messages.json');
 const DEBUG_SETTINGS_CONFIG_PATH = path.join(CONFIG_DIR, 'debug-settings.json');
+const AGY_OPTIONS_CACHE_PATH = path.join(CONFIG_DIR, 'agy-options-cache.json');
 const LOG_FILE = path.join(LOGS_DIR, 'process.log');
 const SESSION_EVENT_CLEANUP_INTERVAL_MS = 5 * 60 * 1000;
 const LOG_CLEANUP_INTERVAL_MS = 60 * 60 * 1000;
@@ -431,6 +432,7 @@ const sessionApi = setupSessions({
   // 延迟绑定：sessions 先装配，收到请求时 runner 的统一重置服务已就绪。
   contextReset: { run: (...args) => processRunnerApi.contextReset.run(...args) },
   broadcastResetSnapshot: (session) => processRunnerApi.broadcastResetSnapshot(session),
+  getAgySessionOptions: (session: any) => processRunnerApi.getCachedAgyOptions(session),
   getAuthenticatedClients: () => Array.from(wss.clients).filter((client: any) => client?.readyState === 1 && client?.isAuthenticated === true),
   plog,
   writeJsonAtomic,
@@ -552,6 +554,7 @@ const processRunnerApi = setupProcessRunner({
   initialHistoryCount: INITIAL_HISTORY_COUNT,
   activeProcesses,
   rootDir: ROOT_DIR,
+  agyOptionsCachePath: AGY_OPTIONS_CACHE_PATH,
   ensureProjectForPath,
   sessionsDir: SESSIONS_DIR,
   attachmentsDir: ATTACHMENTS_DIR,
@@ -915,6 +918,7 @@ const dispatchWsMessage = setupWsDispatch({
   handleAnswerAgyPermission: processRunnerApi.handleAnswerAgyPermission,
   handleGetUserInput: processRunnerApi.handleGetUserInput,
   handleAgySettings: processRunnerApi.handleAgySettings,
+  handleSessionSettings: processRunnerApi.handleSessionSettings,
   handleAnswerUserInput: processRunnerApi.handleAnswerUserInput,
   handleStopUserInput: processRunnerApi.handleStopUserInput,
   handleRetryFailedSession,
@@ -1083,6 +1087,8 @@ server.listen(PORT, HOST, async () => {
     submitMessage: processRunnerApi.submitMessage,
     log: plog,
   });
+  // 非阻塞预热 Antigravity 默认模型/思考强度目录，消除首个新建/进入会话的冷启动等待。
+  void processRunnerApi.warmupAgyOptions();
   for (const url of collectListenUrls(HOST, PORT)) {
     console.log(`[webcoding-ts] listening on ${url}`);
   }

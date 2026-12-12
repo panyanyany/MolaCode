@@ -224,6 +224,9 @@ export function setupWsDispatch(handlers) {
         handlers.handleSetMode(ws, msg.sessionId, msg.mode);
         break;
       case 'get_agy_session_options':
+      case 'get_session_settings':
+        void handlers.handleSessionSettings(ws, msg);
+        break;
       case 'set_agy_session_option':
         void handlers.handleAgySettings(ws, msg);
         break;

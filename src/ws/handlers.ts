@@ -1579,7 +1579,7 @@ function handleSteerResultMessage(msg: any): void {
 }
 
 function handleModelChangedMessage(msg: any): void {
-  if (msg.model === undefined) return;
+  if (msg.model === undefined || (msg.sessionId && msg.sessionId !== _d?.sessionState.currentSessionId)) return;
   const normalizedRuntime = normalizeActiveRuntime(msg.activeRuntime, _d!.sessionState.currentAgent, msg.model || '');
   _d!.sessionState.currentModel = msg.model || '';
   _d!.sessionState.currentActiveRuntime = normalizedRuntime;
@@ -1920,6 +1920,7 @@ function handleSessionTruncatedForEditMessage(msg: any): void {
 // ---------------------------------------------------------------------------
 
 const SERVER_MESSAGE_HANDLERS: Record<string, (msg: any) => void | SnapshotApplicationResult> = Object.freeze({
+  session_settings: (msg) => emitWsEvent('session_settings', msg),
   agy_session_options: (msg) => emitWsEvent('agy_session_options', msg),
   agy_permission_rejected: (msg) => emitWsEvent('agy_permission_rejected', msg),
   agy_permission_state: (msg) => emitWsEvent('agy_permission_state', msg),
@@ -2064,6 +2065,9 @@ const SERVER_MESSAGE_HANDLERS: Record<string, (msg: any) => void | SnapshotAppli
   projects_config: handleProjectsConfigMessage,
 });
 
+const settingEvents = new Set(['model_changed', 'mode_changed', 'reasoning_effort_changed',
+  'codex_provider_changed', 'claude_provider_changed', 'agy_session_options']);
+
 export function handleServerMessage(msg: unknown): void | SnapshotApplicationResult {
   const m = msg as any;
   if (m?.preloadOnly === true && (m.type === 'session_info' || m.type === 'error')) {
@@ -2083,6 +2087,11 @@ export function handleServerMessage(msg: unknown): void | SnapshotApplicationRes
   if (m?.type === 'session_focused') emitWsEvent('session_focused', m);
   // 保留原始快照事件通知；会话设置由 applySessionSnapshot 统一应用，订阅者不得旁路覆盖状态。
   if (m?.type === 'session_info') emitWsEvent('session_info', m);
+  // 新回执携带完整设置。旧服务仍走下方分字段处理器。
+  if (m?.settings && m.settings.sessionId === m.sessionId && settingEvents.has(m.type)) {
+    emitWsEvent('session_settings_changed', m);
+    return;
+  }
   const handler = SERVER_MESSAGE_HANDLERS[m?.type];
   if (typeof handler === 'function') return handler(m);
 }

@@ -79,3 +79,47 @@ test('真实文本、工具、runtime 入口只更新变化对象，UI 不持有
     }
   }
 });
+
+test('反重力设置独立于正文版本，模式按版本合并，增量快照保留选项', async () => {
+  const cache = await import('../../src/session/cache');
+  const { sessionState } = await import('../../src/state');
+  const id = 'agy-options';
+  sessionState.sessions = [{ id, agent: 'agy', mode: 'plan', permissionModeRevision: 2 }];
+  const snapshot = { sessionId: id, agent: 'agy', updated: 'v1', mode: 'default', permissionModeRevision: 1, messages: [] };
+  const agyOptions = { effort: { current: 'medium', choices: [] } };
+  cache.cacheSessionSnapshot(cache.normalizeSessionSnapshot({ ...snapshot, agyOptions }), { etag: 'validator' });
+  assert.deepEqual(cache.buildCachedSessionSnapshot(id)?.agyOptions, agyOptions);
+  assert.equal(cache.buildCachedSessionSnapshot(id)?.mode, 'plan');
+  const next = { effort: { current: 'low', choices: [] } };
+  const { sessionSettings } = await import('../../src/shared/session-settings');
+  cache.cacheSessionSettings(sessionSettings({ ...snapshot, settingsRevision: 2, agyOptions: next }));
+  const entry = sessionState.sessionCache.get(id)!;
+  assert.equal(entry.version, 'v1');
+  assert.equal(entry.etag, 'validator');
+  cache.cacheSessionSnapshot(cache.normalizeSessionSnapshot(snapshot));
+  assert.deepEqual(cache.buildCachedSessionSnapshot(id)?.agyOptions, next);
+  cache.cacheSessionSnapshot(cache.normalizeSessionSnapshot({ ...snapshot, settingsRevision: 2, agyOptions }));
+  assert.deepEqual(cache.buildCachedSessionSnapshot(id)?.agyOptions, next, '同版本正文不能覆盖新目录');
+  cache.cacheSessionSnapshot(cache.normalizeSessionSnapshot({ ...snapshot, settingsRevision: 3, agyOptions: {} }));
+  assert.deepEqual(cache.buildCachedSessionSnapshot(id)?.agyOptions, {}, '新上下文可明确清除旧目录');
+  sessionState.sessionCache.clear();
+});
+
+test('模型与运行时一起写入，保留正文引用和 ETag，过期回执整体丢弃', async t => {
+  const cache = await import('../../src/session/cache');
+  const { sessionState } = await import('../../src/state');
+  const { sessionSettings } = await import('../../src/shared/session-settings');
+  const snapshot = { sessionId: 'model-runtime', agent: 'codex', messages: [] };
+  t.after(() => sessionState.sessionCache.delete(snapshot.sessionId));
+  cache.cacheSessionSnapshot(cache.normalizeSessionSnapshot(snapshot), { etag: 'body' });
+  const entry = sessionState.sessionCache.get(snapshot.sessionId)!;
+  const messages = entry.snapshot.messages;
+  cache.cacheSessionSettings(sessionSettings({ ...snapshot, settingsRevision: 1, model: 'new' }),
+    { runtimeCount: 2, activeChannelKey: 'local' });
+  cache.cacheSessionSettings(sessionSettings(snapshot), { runtimeCount: 0 });
+  assert.equal(entry.snapshot.model, 'new');
+  assert.equal(entry.snapshot.runtimeCount, 2);
+  assert.equal(entry.snapshot.activeChannelKey, 'local');
+  assert.equal(entry.snapshot.messages, messages);
+  assert.equal(entry.etag, 'body');
+});

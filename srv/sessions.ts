@@ -1,5 +1,6 @@
 // @ts-nocheck
 
+import { projectSessionSettings } from './session-settings';
 import { bindSessionView } from './session-view';
 import { traceTerminalEventSend } from './session-terminal-delivery';
 import { projectMessageToolDetails } from './session-tool-details';
@@ -75,6 +76,7 @@ export function setupSessions(deps) {
     activeProcesses,
     refreshAttachments: refreshMessageAttachmentStates,
     resolveDisplayModel,
+    getAgySessionOptions: deps.getAgySessionOptions,
   });
 
   function sanitizeId(id) {
@@ -410,6 +412,7 @@ finally:
           updated: meta.updated,
           hasUnread: !!meta.hasUnread,
           agent,
+          ...(agent === 'agy' ? { mode: meta.permissionMode || 'default', permissionModeRevision: meta.permissionModeRevision ?? 0 } : {}),
           codexProviderOverride: meta.codexProviderOverride ?? null,
           claudeProviderOverride: meta.claudeProviderOverride ?? null,
           // 列表是轻量投影：只回显该 Agent 真正支持的档位，脏值按 Default 处理。
@@ -884,14 +887,15 @@ finally:
       }
       const nextRevision = isAgy ? (meta.permissionModeRevision ?? 0) + 1 : meta.permissionModeRevision;
       const nowIso = new Date().toISOString();
-      sessionStore.updateSessionMeta(meta.id, (stored) => {
+      const saved = sessionStore.updateSessionMeta(meta.id, (stored) => {
         if (isAgy) stored.permissionModeRevision = nextRevision;
         stored.permissionMode = mode;
         stored.updated = nowIso;
       });
       invalidateSessionListCache();
-      if (isAgy) {
-        const message = { type: 'mode_changed', mode, sessionId: meta.id, permissionModeRevision: nextRevision };
+      if (saved) {
+        const message = { type: 'mode_changed', mode, sessionId: meta.id, settings: projectSessionSettings(saved),
+          ...(isAgy ? { permissionModeRevision: nextRevision } : {}) };
         wsSend(ws, message);
         for (const client of deps.getAuthenticatedClients?.() || []) {
           if (client !== ws && wsSessionMap.get(client) === meta.id) wsSend(client, message);

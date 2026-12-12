@@ -30,6 +30,7 @@ type StarterDeps = {
   waitForSettings?: (sessionId: string) => Promise<void>;
   publishTurnModel?: (session: SessionLike, entry: RuntimeEntryLike) => void;
   publishOptions?: (sessionId: string, options: AgySessionOptions) => void;
+  rememberOptions?: (sessionId: string, options: AgySessionOptions, nativeId: string, initial?: AgySessionOptions) => void;
   createClient?: (options: AgyAcpOptions) => AcpClient;
 };
 
@@ -199,11 +200,14 @@ export function createAgyTurnStarter(deps: StarterDeps) {
           await client.request('session/set_config_option', { sessionId: nativeId, configId: 'mode', value: mode });
         }
         if (cancelling) return;
+        const initialOptions = projectAgyOptions(result.configOptions);
         const options = await applySavedAgyOptions(
-          client.request.bind(client), nativeId, projectAgyOptions(result.configOptions), currentSession.agyOptionsSelection,
+          client.request.bind(client), nativeId, initialOptions, currentSession.agyOptionsSelection,
         );
         if (cancelling) return;
         entry.agyOptions = options;
+        // 同步缓存与会话快照，确保回合结束后下次进入该会话可直接渲染模型与思考强度。
+        deps.rememberOptions?.(session.id, options, nativeId, !previousNativeId ? initialOptions : undefined);
         if (options.model?.current) {
           const { current, choices } = options.model;
           recordEvent({ type: 'agy_model', model: current, displayModel: choices.find(choice => choice.value === current)?.label || current });

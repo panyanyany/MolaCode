@@ -72,7 +72,7 @@ export function registerSettingsPanelHandler(
 /** Promise 化等待指定事件，超时或条件不满足则 reject */
 export function waitForWsEvent(
   type: string,
-  options: { timeoutMs?: number; predicate?: (payload: unknown) => boolean } = {},
+  options: { signal?: AbortSignal; send?: () => void; timeoutMs?: number; predicate?: (payload: unknown) => boolean } = {},
 ): Promise<unknown> {
   const timeoutMs = Number.isFinite(options.timeoutMs) ? options.timeoutMs! : 6000;
   const predicate = typeof options.predicate === 'function' ? options.predicate : null;
@@ -83,14 +83,21 @@ export function waitForWsEvent(
       settled = true;
       clearTimeout(timer);
       off();
+      options.signal?.removeEventListener('abort', abort);
       fn();
     };
     const off = onWsEvent(type, (payload) => {
       if (predicate && !predicate(payload)) return;
       done(() => resolve(payload));
     });
+    const abort = () => done(() => reject(new DOMException('查询已取消', 'AbortError')));
     const timer = setTimeout(() => {
       done(() => reject(new Error(`等待 ${type} 回包超时`)));
     }, timeoutMs);
+    if (options.signal?.aborted) return abort();
+    options.signal?.addEventListener('abort', abort, { once: true });
+    // 监听就绪后再发送，同步发送异常也必须注销本次等待。
+    try { options.send?.(); }
+    catch (error) { done(() => reject(error)); }
   });
 }

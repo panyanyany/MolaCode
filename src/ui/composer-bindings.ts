@@ -5,7 +5,7 @@ import { createToolbarPanelCoordinator } from './toolbar-panel-controller';
 import { createComposerSessionControls } from './composer-session-controls';
 
 type ComposerBindingsOptions = {
-  sessionModelOptions?: Pick<ReturnType<typeof import('./session-model-options').createSessionModelOptions>, 'refresh' | 'select'>;
+  refreshSettings?: () => void;
   newChatBtn: HTMLElement;
   exportSessionBtn: HTMLElement | null;
   sendBtn: HTMLElement;
@@ -81,7 +81,7 @@ export function bindComposerUi(options: ComposerBindingsOptions) {
     opencodeProviderDirectory: options.opencodeProviderDirectoryProvider,
     sessionState: options.sessionState,
     send: options.send,
-    sessionModelOptions: options.sessionModelOptions,
+    refreshSettings: options.refreshSettings,
     onModeChange: options.setMode,
     onBeforeToggle: (panelId) => panelCoordinatorRef.current?.closeOthers(panelId),
     onRequestOpencodeDirectory: () => options.send({ type: 'get_opencode_config' }),

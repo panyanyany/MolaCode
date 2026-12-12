@@ -1,3 +1,4 @@
+import { settingCommand } from '../shared/session-settings';
 import { CUSTOM_MODEL_OPTION_VALUE } from '../constants';
 import { createToolbarItemActionMenu } from './toolbar-item-actions';
 import type { AgySessionOptionsMessage } from '../shared/agy-session-options';
@@ -20,7 +21,7 @@ export type CustomModelFormState = {
 };
 
 type ModelPickerDeps = {
-  sessionModelOptions?: Pick<ReturnType<typeof import('./session-model-options').createSessionModelOptions>, 'refresh' | 'select'>;
+  refreshSettings?: () => void;
   button: HTMLElement | null;
   labelEl: HTMLElement | null;
   panel: HTMLElement | null;
@@ -194,16 +195,8 @@ export function bindModelPickerButton(deps: ModelPickerDeps): ModelPickerControl
 
   function commitSelection(value: string): void {
     if (!deps.sessionState?.currentSessionId) return;
-    if (isAgy()) {
-      deps.sessionModelOptions?.select('model', value);
-      return;
-    }
-    deps.send({
-      type: 'set_session_model',
-      sessionId: deps.sessionState.currentSessionId,
-      agent: deps.sessionState.currentAgent || deps.selectedAgentProvider(),
-      model: value,
-    });
+    deps.send(settingCommand(deps.sessionState.currentSessionId,
+      deps.sessionState.currentAgent || deps.selectedAgentProvider(), 'model', value));
   }
 
   function customModels(): string[] {
@@ -237,7 +230,7 @@ export function bindModelPickerButton(deps: ModelPickerDeps): ModelPickerControl
   function openPanel(): void {
     panelOpen = true;
     if (isAgy()) {
-      deps.sessionModelOptions?.refresh();
+      deps.refreshSettings?.();
     } else if (!deps.getModelConfig() && !modelConfigRequestInFlight) {
       modelConfigRequestInFlight = true;
       deps.send({ type: 'get_model_config' });

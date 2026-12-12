@@ -165,7 +165,11 @@ export function setupRuntimeState(deps) {
     } else {
       session.runtimeContexts[agent] = {};
     }
-    if (agent === 'codex') {
+    // 原生选项只属于被清理的上下文。用户显式选择保留给下一次 session/new。
+    if (agent === 'agy') {
+      delete session.agyOptionsSnapshot;
+      delete session.agyOptionsConfirmedAt;
+    } else if (agent === 'codex') {
       session.codexThreadId = null;
       session.codexRuntimeFingerprint = null;
     } else if (agent === 'claude') {

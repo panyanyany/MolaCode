@@ -106,12 +106,18 @@ test('Claude/OpenCode 真实启动参数在重置后不恢复当前及备用渠�
 test('历史重置清除其他 Agent 的身份，切换 Agent 不能恢复已截断上下文', async () => {
   const state = setupRuntimeState({ normalizeAgent: (value: string) => value || 'claude' });
   let stored: any = { id: 'multi-reset', agent: 'codex', messages: [], importedRolloutPath: '/old/rollout' };
-  for (const agent of ['codex', 'claude', 'opencode']) state.setRuntimeSessionId(stored, `${agent}-old`, { agent });
+  stored.agyOptionsSnapshot = { model: { current: 'old' } };
+  stored.agyOptionsConfirmedAt = Date.now();
+  stored.agyOptionsSelection = { model: 'selected' };
+  for (const agent of ['codex', 'claude', 'opencode', 'agy']) state.setRuntimeSessionId(stored, `${agent}-old`, { agent });
   const reset = createSessionContextReset({ activeProcesses: new Map(), loadSession: () => stored,
     saveSession: session => { stored = session; }, stopRuntime: async () => {}, clearRuntimeSessionId: state.clearRuntimeSessionId,
   });
   await reset.run(stored.id, { prepare: () => null, apply: () => {} });
-  for (const agent of ['codex', 'claude', 'opencode']) assert.equal(state.getRuntimeSessionId(stored, { agent }), null);
+  assert.equal(stored.agyOptionsSnapshot, undefined);
+  assert.equal(stored.agyOptionsConfirmedAt, undefined);
+  assert.deepEqual(stored.agyOptionsSelection, { model: 'selected' });
+  for (const agent of ['codex', 'claude', 'opencode', 'agy']) assert.equal(state.getRuntimeSessionId(stored, { agent }), null);
   assert.equal(stored.importedRolloutPath, undefined);
 });
 

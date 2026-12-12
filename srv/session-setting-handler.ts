@@ -1,3 +1,4 @@
+import { projectSessionSettings } from './session-settings';
 // 会话级设置的公共保存边界：身份校验 → 相同值回显 → 权威保存 → 同会话广播。
 
 type WsClient = { readyState?: number };
@@ -107,7 +108,7 @@ export function createSessionSettingHandler<
 
     if ((config.getSetting(session) ?? null) === value) {
       // 重复选择也回显一次，保证失败重试后的 UI 能拿到权威确认。
-      wsSend(ws, config.changedMessage(session, value));
+      wsSend(ws, { ...config.changedMessage(session, value), settings: projectSessionSettings(session) });
       return;
     }
 
@@ -115,7 +116,7 @@ export function createSessionSettingHandler<
     session.updated = new Date().toISOString();
     saveSession(session);
 
-    const changedMessage = config.changedMessage(session, value);
+    const changedMessage = { ...config.changedMessage(session, value), settings: projectSessionSettings(session) };
     wsSend(ws, changedMessage);
     for (const client of getAuthenticatedClients()) {
       if (client === ws || client?.readyState !== 1) continue;

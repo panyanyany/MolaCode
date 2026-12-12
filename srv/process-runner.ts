@@ -1,8 +1,10 @@
 // @ts-nocheck
 
+import { createSessionSettingsReader, projectSessionSettings } from './session-settings';
 import { createAgyPermissions } from './agy-permissions';
 import { createAgyTurnStarter } from './agy-turn-starter';
 import { AgyAcpClient } from './agy-acp';
+import { agyCacheErrorChain } from './agy-options-cache';
 import { createAgySettingsController } from './agy-settings-controller';
 import type { AgySessionOptions } from '../src/shared/agy-session-options';
 import { createOpenCodeTurnStarter } from './opencode-turn-starter';
@@ -129,6 +131,7 @@ export function setupProcessRunner(deps) {
     collectLiveSessionViewers,
     sendSessionSnapshot,
   } = createSessionBroadcast({
+    getAgySessionOptions: getCachedAgyOptions,
     activeProcesses,
     initialHistoryCount,
     addViewer,
@@ -199,39 +202,87 @@ export function setupProcessRunner(deps) {
       if (wsSessionMap.get(ws) === sessionId) sendAgyPermissions(ws, sessionId);
     }
   });
+  // 打开设置仅需元数据，避免加载整个会话历史。
+  const readSettingsMeta = sessionStore?.getSessionMeta?.bind(sessionStore) ?? loadSession;
+  const probeCwd = deps.agyOptionsCachePath ? path.join(path.dirname(deps.agyOptionsCachePath), 'agy-probe') : rootDir;
+  // 缓存错误按阶段归类，不记录原生返回的消息或目录内容。
+  const warnAgyCache = (stage: string, error: unknown, sessionId?: string) => {
+    plog?.('WARN', 'agy_options_cache', { stage, sessionId, causes: agyCacheErrorChain(error) });
+  };
   const agySettings = createAgySettingsController({
-    loadSession, saveSession, nativeId: getRuntimeSessionId, setNativeId: deps.setRuntimeSessionId,
+    warn: warnAgyCache,
+    getSessionMeta: readSettingsMeta,
+    loadSession,
+    saveSession,
+    updateSessionMeta: deps.sessionStore?.updateSessionMeta
+      ? (id, mutate) => deps.sessionStore.updateSessionMeta(id, mutate)
+      : undefined,
+    nativeId: getRuntimeSessionId,
+    setNativeId: deps.setRuntimeSessionId,
     cwd: (session) => path.resolve(session.cwd || rootDir),
+    defaultCwd: probeCwd,
+    defaultCachePath: deps.agyOptionsCachePath,
     isRunning: (id) => activeProcesses.has(id),
     isResetting: (id) => contextReset.isResetting(id),
     createClient: (cwd) => new AgyAcpClient({ cwd, command: process.env.WEBCODING_AGY_COMMAND || 'agy' }),
   });
 
   // 返回给发起方，并让其他正在查看该会话的设备同步原生确认结果。
-  function publishAgyOptions(sessionId: string, options: AgySessionOptions, requester) {
-    const packet = { type: 'agy_session_options', sessionId, options };
+  function publishSettings(sessionId: string, packet, requester?) {
     if (requester) wsSend(requester, packet);
     for (const client of getAuthenticatedClients()) {
       if (client !== requester && wsSessionMap.get(client) === sessionId) wsSend(client, packet);
     }
   }
 
+  function publishAgyOptions(sessionId: string, options: AgySessionOptions, requester?) {
+    const meta = readSettingsMeta(sessionId);
+    if (meta?.agent !== 'agy') return;
+    const settings = projectSessionSettings(meta, getCachedAgyOptions(meta) ?? options);
+    publishSettings(sessionId, { type: 'agy_session_options', sessionId, options: settings.agyOptions, settings }, requester);
+  }
+
+  // ACP 适配器复用正在运行的回合，空闲时才按需核验。
+  const readSettings = createSessionSettingsReader({
+    readMeta: readSettingsMeta,
+    adapters: {
+      agy: {
+        async refresh(id) {
+          if (!activeProcesses.has(id)) await agySettings.resolveForView(id, fresh => publishAgyOptions(id, fresh));
+        },
+        project: meta => projectSessionSettings(meta, getCachedAgyOptions(meta)),
+      },
+    },
+  });
+
+  /** 查询只读取设置，不改变会话绑定。保留旧页面的 ACP 回执格式。 */
+  async function handleSessionSettings(ws, message) {
+    const { sessionId, requestId } = message;
+    const legacy = message.type === 'get_agy_session_options';
+    const reply = legacy ? { type: 'agy_session_options', sessionId } : { type: 'session_settings', sessionId, requestId };
+    try {
+      if (typeof sessionId !== 'string' || (!legacy && typeof requestId !== 'string')) throw new Error('设置查询参数无效');
+      const settings = await readSettings(sessionId, legacy ? 'agy' : message.agent);
+      wsSend(ws, { ...reply, settings, ...(legacy ? { options: settings.agyOptions } : {}) });
+    } catch (error) {
+      wsSend(ws, { ...reply, error: condenseRuntimeError(error instanceof Error ? error.message : error) });
+    }
+  }
+
+  /** 供快照构建器同步读取反重力选项（运行中回合优先，其次会话/默认缓存）。 */
+  function getCachedAgyOptions(session) {
+    if (!session || session.agent !== 'agy') return null;
+    const active = activeProcesses.get(session.id);
+    if (active?.agent === 'agy' && active.agyOptions) return active.agyOptions;
+    return agySettings.getCached(session)?.options ?? null;
+  }
+
   async function handleAgySettings(ws, message) {
     const sessionId = typeof message.sessionId === 'string' ? message.sessionId : '';
     try {
-      let selection;
-      if (message.type === 'set_agy_session_option') {
-        if ((message.kind !== 'model' && message.kind !== 'effort') || typeof message.value !== 'string') {
-          throw new Error('无效 Antigravity 会话设置。');
-        }
-        selection = { kind: message.kind, value: message.value };
-      }
-      // 已运行的回合直接回传启动时的选项；初始化中的回合会在就绪时广播。
-      const active = activeProcesses.get(sessionId);
-      if (!selection && active?.agent === 'agy') {
-        wsSend(ws, { type: 'agy_session_options', sessionId, options: active.agyOptions });
-        return;
-      }
+      if (message.type !== 'set_agy_session_option' || (message.kind !== 'model' && message.kind !== 'effort')
+        || typeof message.value !== 'string') throw new Error('无效 Antigravity 会话设置。');
+      const selection = { kind: message.kind, value: message.value };
       publishAgyOptions(sessionId, await agySettings.open(sessionId, selection), ws);
     } catch (error) {
       wsSend(ws, { type: 'agy_session_options', sessionId, error: condenseRuntimeError(error instanceof Error ? error.message : error) });
@@ -243,7 +294,10 @@ export function setupProcessRunner(deps) {
     runDir, outputPath, activeProcesses, buildStreamingEntry, collectLiveSessionViewers,
     broadcastRunningSessionStart, loadSession, saveSession, getRuntimeSessionId,
     setRuntimeSessionId: deps.setRuntimeSessionId, processRuntimeEvent,
-    waitForSettings: agySettings.wait, publishOptions: publishAgyOptions, permissions: agyPermissions,
+    waitForSettings: agySettings.wait,
+    publishOptions: publishAgyOptions,
+    rememberOptions: agySettings.remember,
+    permissions: agyPermissions,
     publishTurnModel: (session, entry) => broadcastSessionSnapshot(session, entry, {}, { tailCount: initialHistoryCount }),
     finalizeProcess: (...args) => finalizeProcess(...args),
   });
@@ -323,6 +377,7 @@ export function setupProcessRunner(deps) {
 
   // Slash command adapter：处理 /clear、/rebuild、/model、/compact 等指令。
   const slashCommands = createProcessSlashCommands({
+    publishModel: (ws, session, packet) => publishSettings(session.id, packet, ws),
     activeProcesses,
     loadSession,
     getSessionAgent,
@@ -954,7 +1009,16 @@ export function setupProcessRunner(deps) {
     contextReset,
     closeOpenCodeServices: () => openCodeStarter.closeAll(),
     closeAgyServices: () => Promise.all([agyStarter.closeAll(), agySettings.closeAll()]),
+    getCachedAgyOptions,
+    warmupAgyOptions: () => {
+      if (deps.agyOptionsCachePath) {
+        try { fs.mkdirSync(probeCwd, { recursive: true }); }
+        catch (error) { return warnAgyCache('probe_directory', error); }
+      }
+      return agySettings.warmupDefaults();
+    },
     handleAgySettings,
+    handleSessionSettings,
     broadcastResetSnapshot: (session) => broadcastSessionSnapshot(session, null, { authoritative: true, replaceMessages: true }),
     addViewer,
     isSessionClearing: contextReset.isResetting,

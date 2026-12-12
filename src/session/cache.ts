@@ -20,7 +20,9 @@ import { logSessionLoadDebug } from '../ui/session-debug';
 import { pruneSessionMemoryCache } from './session-cache-budget';
 import { invalidateSnapshotRequest, retainSnapshotRequests } from './http-session-lifecycle';
 import { persistSessionCache, readPersistedSessionCache, removePersistedSessionCache } from './session-cache-persistence';
+import type { SettingsRuntime } from './settings-query';
 import type { SessionCacheEntry, CachedSessionSnapshot } from './session-cache-types';
+import { mergeSettings, sessionSettings, type SessionSettings } from '../shared/session-settings';
 import type { ChatMessage } from '../ui/chat/types';
 import { assessSessionCache } from './session-cache-read-policy';
 import { estimateSessionSnapshotWeight } from './session-cache-weight';
@@ -251,11 +253,13 @@ export function normalizeSessionSnapshot(payload: any, options: { complete?: boo
     title: payload.title || '新会话',
     mode,
     ...(typeof payload.permissionModeRevision === 'number' ? { permissionModeRevision: payload.permissionModeRevision } : {}),
+    settingsRevision: payload.settingsRevision ?? 0,
     model: payloadModel,
     ...(payload.turnModel ? { turnModel: payload.turnModel } : {}),
     reasoningEffort: payload.reasoningEffort ?? null,
     codexProviderOverride: payload.codexProviderOverride ?? null,
     claudeProviderOverride: payload.claudeProviderOverride ?? null,
+    ...(agent === 'agy' && payload.agyOptions && typeof payload.agyOptions === 'object' ? { agyOptions: deepClone(payload.agyOptions) } : {}),
     displayModel: payloadDisplayModel || normalizedRuntime?.displayModel || '',
     activeRuntime: normalizedRuntime,
     activeChannelKey: payload.activeChannelKey || normalizedRuntime?.channelKey || null,
@@ -320,6 +324,14 @@ export function cacheSessionSnapshot(snapshot: CachedSessionSnapshot, options: {
   const previousEntry = sessionState.sessionCache.get(cachedSnapshotId(snapshot));
   const previousSnapshot = previousEntry?.snapshot;
   const cachedSnapshot = preserveLoadedHistory(previousSnapshot, snapshot);
+  // 设置版本独立于正文，保留先到达的新设置及增量通知未携带的原生选项。
+  if (previousSnapshot && previousSnapshot.agent === cachedSnapshot.agent) {
+    const incoming = sessionSettings(cachedSnapshot);
+    const merged = mergeSettings(sessionSettings(previousSnapshot), incoming, true);
+    if (merged.settingsRevision > incoming.settingsRevision || cachedSnapshot.agent === 'agy') {
+      Object.assign(cachedSnapshot, merged);
+    }
+  }
   // 内容权威随条目固化：只有「本次是 lossy 且没有可保留的权威正文」时，正文才降级为 lossy。
   // 错误示范：只看 projection 不看是否保留了旧权威正文——preview 覆盖长缓存时会把权威正文误标 lossy。
   const previousAuthoritativeBody = !!previousSnapshot
@@ -372,6 +384,20 @@ export function updateCachedSession(sessionId: string, updater: (snapshot: Cache
   return nextSnapshot;
 }
 
+/** 单独同步设置，不推进正文版本或清除 HTTP ETag。 */
+export function cacheSessionSettings(settings: SessionSettings, runtime?: SettingsRuntime): void {
+  const { sessionId } = settings;
+  const entry = sessionState.sessionCache.get(sessionId);
+  if (!entry || entry.snapshot.agent !== settings.agent) return;
+  const previous = sessionSettings(entry.snapshot);
+  const next = mergeSettings(previous, settings);
+  if (previous.settingsRevision > settings.settingsRevision) return;
+  if (!runtime && JSON.stringify(previous) === JSON.stringify(next)) return;
+  entry.snapshot = cacheUpdates.produce(entry.snapshot, draft => { Object.assign(draft, next, runtime); });
+  entry.weight = estimateSessionSnapshotWeight(entry.snapshot);
+  if (!entry.snapshot.isRunning) persistSessionCache(sessionId, entry);
+}
+
 export function reconcileSessionCacheWithSessions(): void {
   const knownIds = new Set(sessionState.sessions.map((s) => s.id));
   retainSnapshotRequests(knownIds);
@@ -414,6 +440,10 @@ export function buildCachedSessionSnapshot(sessionId: string): CachedSessionSnap
     snapshot.title = meta.title || snapshot.title;
     snapshot.agent = normalizeAgent(meta.agent || snapshot.agent);
     snapshot.hasUnread = !!meta.hasUnread;
+    // 其他设备可能刚改过模式，旧正文只能合并更高版本的权限。
+    if (snapshot.agent === 'agy' && meta.mode && (meta.permissionModeRevision ?? -1) > (snapshot.permissionModeRevision ?? -1)) {
+      rememberSessionPermissionMode(sessionId, meta.mode, meta.permissionModeRevision);
+    }
     // 正文版本不能被较新的侧边栏元数据冒领；后台校验仍按条目真实版本进行。
     snapshot.isRunning = !!meta.isRunning;
   }

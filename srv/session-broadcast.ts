@@ -1,3 +1,4 @@
+import type { AgySessionOptions } from '../src/shared/agy-session-options';
 import { projectTurnModel } from './turn-model';
 import { buildRunningAssistantMessage } from './running-assistant-projection';
 // 会话广播 adapter：集中维护 ordered event、旧式 session_info 回退和 viewer 去重。
@@ -55,6 +56,7 @@ type SessionBroadcastDeps = {
   getAuthenticatedClients: () => Iterable<ViewerLike>;
   getSessionListSnapshot?: (options: JsonRecord) => unknown[] | null;
   getSessionAgent: (session: SessionLike) => string;
+  getAgySessionOptions?: (session: SessionLike) => AgySessionOptions | null;
   logCodexSteeringDebug: (entry: JsonRecord, event: string, payload?: JsonRecord) => void;
   plog?: PlogFn;
   resolveSessionDisplayModel?: (session: SessionLike) => string | null;
@@ -150,7 +152,7 @@ export function createSessionBroadcast(deps: SessionBroadcastDeps) {
       eventSequence: session.eventSequence || 0,
       isRunning: computedIsRunning,
       ...(activeEntry ? { turnModel: projectTurnModel(activeEntry) } : {}),
-      ...buildSessionSettingsMeta(session, getSessionAgent(session)),
+      ...buildSessionSettingsMeta(session, getSessionAgent(session), deps.getAgySessionOptions),
       ...buildSessionRuntimeMeta(session),
       ...overrides,
     });
@@ -205,7 +207,7 @@ export function createSessionBroadcast(deps: SessionBroadcastDeps) {
       projection: Number.isFinite(tailCount) && historyTotal > messages.length
         ? (options.turnTerminal ? SNAPSHOT_PROJECTIONS[2] : SNAPSHOT_PROJECTIONS[1])
         : null,
-      ...buildSessionSettingsMeta(session, getSessionAgent(session)),
+      ...buildSessionSettingsMeta(session, getSessionAgent(session), deps.getAgySessionOptions),
       ...buildSessionRuntimeMeta(session), ...overrides,
     };
   }

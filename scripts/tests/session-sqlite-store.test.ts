@@ -252,3 +252,27 @@ test('SQLite 存储边界回归：steer 后 checkpoint 归尾、严格模式拦�
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('设置版本与正文独立，模型和档位联动只升一次，旧回合收尾保留新设置', t => {
+  const sessionsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'settings-revision-'));
+  const store = createSessionSqliteStore({ sessionsDir });
+  t.after(() => { store.close(); fs.rmSync(sessionsDir, { recursive: true, force: true }); });
+  const id = 'settings-revision';
+  store.saveSession({ id, agent: 'opencode', model: 'a', reasoningEffort: 'high', messages: [] });
+  const old = store.loadSession(id)!;
+  const changed = store.loadSession(id)!;
+  changed.model = 'b';
+  changed.reasoningEffort = null;
+  store.saveSession(changed);
+  assert.equal(changed.settingsRevision, 1);
+  store.updateSessionMeta(id, meta => { meta.permissionMode = 'plan'; });
+  store.updateSessionMeta(id, meta => { meta.title = 'rename'; });
+  old.messages.push({ role: 'user', content: 'late' });
+  store.saveSession(old);
+  const saved = store.loadSession(id)!;
+  assert.equal(saved.settingsRevision, 2);
+  assert.equal(saved.permissionMode, 'plan');
+  assert.equal(saved.model, 'b');
+  assert.equal(saved.reasoningEffort, null);
+  assert.equal(saved.messages[0].content, 'late');
+});

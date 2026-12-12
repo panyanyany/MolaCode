@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { createAgySettingsController } from '../../srv/agy-settings-controller';
 import { createAgyTurnStarter } from '../../srv/agy-turn-starter';
 import { projectAgyRuntimeEvent } from '../../srv/agy-runtime';
 
@@ -18,7 +19,18 @@ test('Antigravity 使用同一个原生 ID 续接，失败时不新建或清除'
   const completedModels: unknown[] = [];
   let promptResult: Record<string, unknown> = { stopReason: 'end_turn' };
   const results: [number | null, string | null, string][] = [];
+  // 注入真实设置控制器，仅让可恢复的缓存写入失败。
+  const warnings: string[] = [];
+  const settings = createAgySettingsController({
+    loadSession: () => session, saveSession: () => assert.fail('不应全量写入'),
+    updateSessionMeta: () => { throw new Error('disk full'); },
+    warn: stage => warnings.push(stage),
+    nativeId: () => nativeId, setNativeId: () => assert.fail('缓存不能修改身份'),
+    cwd: () => cwd, isRunning: () => true, isResetting: () => false,
+    createClient: () => assert.fail('缓存不能再次打开 ACP'),
+  });
   const starter = createAgyTurnStarter({
+    rememberOptions: settings.remember,
     runDir: () => cwd,
     outputPath: () => path.join(cwd, 'out'),
     activeProcesses,
@@ -62,6 +74,8 @@ test('Antigravity 使用同一个原生 ID 续接，失败时不新建或清除'
     const start = () => starter.start(viewer, session, { cwd }, '问题', () => {});
     await start();
     await start();
+    assert.deepEqual(warnings, ['snapshot_write', 'snapshot_write']);
+    assert.equal(calls.filter(([method]) => method === 'session/prompt').length, 2);
     assert.deepEqual(completedModels, [['gemini-test', 'Gemini Test'], ['gemini-test', 'Gemini Test']]);
     const recorded = JSON.parse(fs.readFileSync(path.join(cwd, 'out'), 'utf8').split('\n')[0]);
     const recovered = { sessionId: session.id };

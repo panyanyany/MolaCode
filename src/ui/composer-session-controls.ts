@@ -1,3 +1,4 @@
+import { settingCommand } from '../shared/session-settings';
 // Composer 会话控制：权限模式、思考强度和 Codex Provider 的工具栏面板。
 
 import type { AgySessionOptionsMessage } from '../shared/agy-session-options';
@@ -123,7 +124,8 @@ export function getComposerSessionControlState(
       ...(providerMissing ? [{ value: providerOverride, label: `${providerOverride}（缺失）`, disabled: true }] : []),
     ];
   // 工具栏已有图标承载控件含义；按钮文本只显示当前值，避免移动端横向挤压。
-  const modeDisplayValue = labelMode(session?.currentMode || 'yolo');
+  const currentMode = session?.currentMode || (isAgy ? 'default' : 'yolo');
+  const modeDisplayValue = labelMode(currentMode);
   const effortDisplayValue = !hasSession
     ? reason
     : effortSupported
@@ -164,7 +166,7 @@ export function getComposerSessionControlState(
       displayValue: modeDisplayValue,
       ariaLabel: modeAriaLabel,
       options: MODE_CONTROL_OPTIONS,
-      currentValue: session?.currentMode || 'yolo',
+      currentValue: currentMode,
     },
     effort: {
       enabled: effortSupported,
@@ -199,7 +201,7 @@ function labelEffort(value: string | null, agent: string): string {
 }
 
 type ComposerControlDeps = {
-  sessionModelOptions?: Pick<ReturnType<typeof import('./session-model-options').createSessionModelOptions>, 'refresh' | 'select'>;
+  refreshSettings?: () => void;
   modeButton: HTMLElement | null;
   modeLabel: HTMLElement | null;
   modePanel: HTMLElement | null;
@@ -331,17 +333,8 @@ export function createComposerSessionControls(deps: ComposerControlDeps): Compos
       'data-effort-value',
       (effort) => {
         if (!deps.sessionState.currentSessionId) return;
-        if (deps.sessionState.currentAgent === 'agy') {
-          deps.sessionModelOptions?.select('effort', effort);
-          return;
-        }
-        // 不做乐观更新；只有服务端 reasoning_effort_changed 回显后才允许按钮变值。
-        deps.send({
-          type: 'set_session_reasoning_effort',
-          sessionId: deps.sessionState.currentSessionId,
-          agent: deps.sessionState.currentAgent || 'codex',
-          reasoningEffort: effort,
-        });
+        deps.send(settingCommand(deps.sessionState.currentSessionId,
+          deps.sessionState.currentAgent || 'codex', 'effort', effort));
       },
     );
   }
@@ -362,12 +355,7 @@ export function createComposerSessionControls(deps: ComposerControlDeps): Compos
         if (String(deps.sessionState.currentAgent || '') === 'opencode') {
           // 「跟随 OpenCode 默认」清空会话模型，由 opencode 自己的配置决定模型。
           if (provider === null) {
-            deps.send({
-              type: 'set_session_model',
-              sessionId: deps.sessionState.currentSessionId,
-              agent: 'opencode',
-              model: 'default',
-            });
+            deps.send(settingCommand(deps.sessionState.currentSessionId, 'opencode', 'provider', null));
             return;
           }
           const target = getOpencodeProviders(getOpencodeDirectory())
@@ -377,21 +365,11 @@ export function createComposerSessionControls(deps: ComposerControlDeps): Compos
           const nextModel = formatOpencodeModelRef(target.id, target.models[0]);
           // 投影层保证 id 与 models[0] 非空；这里防御的是投影规则被改坏的回归。
           if (!nextModel) return;
-          deps.send({
-            type: 'set_session_model',
-            sessionId: deps.sessionState.currentSessionId,
-            agent: 'opencode',
-            model: nextModel,
-          });
+          deps.send(settingCommand(deps.sessionState.currentSessionId, 'opencode', 'provider', nextModel));
           return;
         }
-        // 不做乐观更新；只有 codex_provider_changed 权威回显后才改变按钮值。
-        deps.send({
-          type: 'set_session_provider',
-          sessionId: deps.sessionState.currentSessionId,
-          agent: deps.sessionState.currentAgent || 'codex',
-          provider,
-        });
+        deps.send(settingCommand(deps.sessionState.currentSessionId,
+          deps.sessionState.currentAgent || 'codex', 'provider', provider));
       },
     );
   }
@@ -455,7 +433,7 @@ export function createComposerSessionControls(deps: ComposerControlDeps): Compos
       // 目录只在认证时拉过一次；用户刚在 opencode.json 里加完 variants 时，必须重新拉取才看得到。
       // 这是异步请求，首帧会用旧目录渲染一次，响应到达后 update() 再纠正。
       if (deps.sessionState.currentAgent === 'agy') {
-        deps.sessionModelOptions?.refresh();
+        deps.refreshSettings?.();
       } else if (deps.sessionState.currentAgent === 'opencode') deps.onRequestOpencodeDirectory?.();
       renderEffortPanel();
       if (deps.effortPanel) deps.effortPanel.hidden = false;

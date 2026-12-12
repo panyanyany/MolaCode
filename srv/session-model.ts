@@ -1,5 +1,6 @@
 // @ts-nocheck
 
+import { projectSessionSettings } from './session-settings';
 import { clearUnavailableEffort } from './session-effort-fallback';
 
 export function setupSessionModel(deps) {
@@ -39,7 +40,7 @@ export function setupSessionModel(deps) {
 
   function broadcastModelChanged(ws, session) {
     sendToSessionViewers(ws, session.id, {
-      type: 'model_changed',
+      type: 'model_changed', settings: projectSessionSettings(session),
       sessionId: session.id,
       model: session.model || '',
       ...buildSessionRuntimeMeta(session),
@@ -84,7 +85,7 @@ export function setupSessionModel(deps) {
     saveSession(session);
     broadcastModelChanged(ws, session);
     if (clearedEffort) {
-      sendToSessionViewers(ws, session.id, { type: 'reasoning_effort_changed', sessionId: session.id, reasoningEffort: null });
+      sendToSessionViewers(ws, session.id, { type: 'reasoning_effort_changed', settings: projectSessionSettings(session), sessionId: session.id, reasoningEffort: null });
     }
     broadcastSessionList();
   }

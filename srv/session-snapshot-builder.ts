@@ -3,8 +3,8 @@ import { buildRunningAssistantMessage } from './running-assistant-projection';
 // 会话快照构建器：让 WebSocket 权威加载与后续 HTTP 快照共用同一条构建路径。
 import { buildSessionMessageWindow } from './session-message-window';
 import { buildSessionTransportWindow } from './session-transport-window';
-import { normalizeReasoningEffort } from './session-reasoning-effort';
-import { normalizeSessionProvider } from './codex-session-runtime';
+import { projectSessionSettings } from './session-settings';
+import type { AgySessionOptions } from '../src/shared/agy-session-options';
 
 type SessionLike = Record<string, any> | null | undefined;
 type RuntimeEntry = Record<string, any>;
@@ -20,17 +20,15 @@ type SnapshotBuilderDeps = {
   refreshAttachments: (messages: unknown) => unknown;
   /** 模型目录解析优先；旧数据退回会话模型字段。 */
   resolveDisplayModel: (session: SessionLike) => string;
+  /** 可选读取 Antigravity 已缓存的模型/思考强度选项，随会话快照首帧透传。 */
+  getAgySessionOptions?: (session: SessionLike) => AgySessionOptions | null;
 };
 
-/** 会话设置供加载、事件及兼容广播共用；运行线程被清理不代表设置恢复默认。 */
-export function buildSessionSettingsMeta(session: SessionLike, agent: string) {
-  return {
-    codexProviderOverride: normalizeSessionProvider(session?.codexProviderOverride),
-    claudeProviderOverride: normalizeSessionProvider(session?.claudeProviderOverride),
-    // 错误示范：省略档位字段会被前端按 null 应用，OpenCode Max 也必须按对应 Agent 归一。
-    reasoningEffort: normalizeReasoningEffort(session?.reasoningEffort, agent),
-    ...(agent === 'agy' ? { permissionModeRevision: session.permissionModeRevision ?? 0 } : {}),
-  };
+/** 重置后的有序事件与兼容广播都要使用当前目录，避免客户端继续保留旧上下文的选项。 */
+export function buildSessionSettingsMeta(session: SessionLike, agent: string, getOptions?: SnapshotBuilderDeps['getAgySessionOptions']) {
+  const options = agent === 'agy' ? getOptions?.(session) : undefined;
+  const { sessionId, agent: _, mode, model, ...fields } = projectSessionSettings({ ...session, agent }, options);
+  return fields;
 }
 
 /** 计算 runtime 元数据；字段形状必须与旧 session_info 完全一致。 */
@@ -108,17 +106,20 @@ export function createSessionSnapshotBuilder(deps: SnapshotBuilderDeps) {
 
   function buildSessionInfoPayload(session: SessionLike, overrides: Record<string, unknown> = {}) {
     const session1 = deps.normalizeSession(session) as Record<string, any>;
-    const activeEntry = deps.activeProcesses.get(session1.id);
+    const agent = deps.getAgent(session1);
+    const activeEntry = deps.activeProcesses.get(session1.id) as Record<string, any> | undefined;
     const displayModel = deps.resolveDisplayModel(session1) || '';
+    const options = agent === 'agy'
+      ? (activeEntry?.agent === 'agy' ? activeEntry.agyOptions : null) ?? deps.getAgySessionOptions?.(session1)
+      : undefined;
+    const settings = projectSessionSettings({ ...session1, agent }, options);
     return {
       type: 'session_info',
-      sessionId: session1.id,
       title: session1.title,
-      mode: session1.permissionMode || 'yolo',
-      model: session1?.model ? String(session1.model) : null,
-      ...buildSessionSettingsMeta(session1, deps.getAgent(session1)),
+      ...settings,
+      // 旧快照契约使用 null 表示跟随默认模型。
+      model: settings.model || null,
       displayModel,
-      agent: deps.getAgent(session1),
       cwd: session1.cwd || null,
       projectId: session1.projectId || null,
       totalCost: session1.totalCost || 0,

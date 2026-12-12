@@ -1,4 +1,5 @@
 import type { QuestionHistorySegment } from './shared/question-history';
+import type { AgySessionOptions } from './shared/agy-session-options';
 import type { TurnModel } from './shared/turn-model';
 import type { SessionCacheEntry, CachedSessionSnapshot } from './session/session-cache-types';
 
@@ -56,11 +57,13 @@ export interface WsSessionInfoMessage {
   title?: string;
   agent: string;
   mode?: string;
+  settingsRevision?: number;
   permissionModeRevision?: number;
   model?: string;
   reasoningEffort?: string | null;
   codexProviderOverride?: string | null;
   claudeProviderOverride?: string | null;
+  agyOptions?: AgySessionOptions;
   cwd?: string;
   isRunning?: boolean;
   hasUnread?: boolean;
@@ -190,6 +193,7 @@ export interface SessionMeta {
   reasoningEffort?: string | null;
   codexProviderOverride?: string | null;
   claudeProviderOverride?: string | null;
+  permissionModeRevision?: number;
   cwd?: string;
   isRunning?: boolean;
   hasUnread?: boolean;

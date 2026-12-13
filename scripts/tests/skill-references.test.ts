@@ -92,3 +92,26 @@ test('服务端拒绝示例和代码内强制绑定的技能', () => {
     assert.throws(() => resolveSkillReferences(text, 'codex', [review], [{ id: 'a', start, end: start + 7 }]), { code: 'stale' });
   }
 });
+
+test('反重力斜杠技能支持行首手打与正文任意位置菜单绑定，不误判普通路径', () => {
+  const items = [
+    { ...review, id: 's1', name: 'rope-go', reference: '/rope-go' },
+    { ...review, id: 's2', name: 'rope-review-fix', reference: '/rope-review-fix' },
+    { ...review, id: 's3', name: 'review v2', reference: '/review v2' },
+  ];
+  assert.equal(shouldCheckSkillReferences('/rope-go 执行任务', 'agy'), true);
+  assert.equal(shouldCheckSkillReferences('查看 /home/ubuntu/webcoding', 'agy'), false);
+  assert.deepEqual(resolveSkillReferences('/rope-go 执行任务', 'agy', items), [
+    { id: 's1', start: 0, end: 8 },
+  ]);
+  const text = '请按 /rope-go 处理，再跑 /rope-review-fix';
+  const bindings = [
+    { id: 's1', start: text.indexOf('/rope-go'), end: text.indexOf('/rope-go') + '/rope-go'.length },
+    { id: 's2', start: text.indexOf('/rope-review-fix'), end: text.indexOf('/rope-review-fix') + '/rope-review-fix'.length },
+  ];
+  assert.deepEqual(resolveSkillReferences(text, 'agy', items, bindings), bindings);
+  // 不支持技能的通道不得落入斜杠分支。
+  assert.deepEqual(resolveSkillReferences('/rope-go 执行任务', 'relay', items), []);
+  // 行首含空格技能名改写后失去右边界，必须抛出 stale 而不是误通过。
+  assert.throws(() => resolveSkillReferences('/review v2x', 'agy', items, [{ id: 's3', start: 0, end: 10 }]), { code: 'stale' });
+});

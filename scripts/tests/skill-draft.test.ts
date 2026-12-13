@@ -192,7 +192,7 @@ test('普通技能拒绝携带原始消息身份，不得结束已经切换的�
 
 test('未支持显式技能通道的 Agent 手打斜杠文本直接普通发送', async () => {
   const { input, context, sent, ready, prepare, reply } = fixture();
-  context.agent = 'claude';
+  context.agent = 'relay';
   input.value = '/foo 参数';
   const attempt = prepare();
   reply({ error: '此通道不支持' });
@@ -234,7 +234,7 @@ test('切换会话后原项目技能不能默认为新项目唯一同名项，�
 test('切到不支持技能的 Agent 后，不把菜单选中的引用静默改成普通消息', async () => {
   const { draft, input, context, prepare, reply, errors, ready } = fixture();
   draft.select(local);
-  context.agent = 'claude';
+  context.agent = 'relay';
   draft.reset();
   const pending = prepare();
   reply({ items: [], unsupported: '不支持技能' });
@@ -387,9 +387,15 @@ test('强制刷新能立即加载新技能，刷新失败保留上次结果，�
   assert.equal((await retry).items.length, 2);
   draft.reset();
   assert.equal(draft.cached(), undefined);
-  context.agent = 'agy';
+  context.agent = 'relay';
   await draft.prefetch();
   assert.equal(sent.length, 3);
+  context.agent = 'agy';
+  const agyPrefetch = draft.prefetch();
+  assert.equal(sent.length, 4);
+  reply({ items: [review] });
+  await agyPrefetch;
+  assert.deepEqual(draft.cached()?.items, [review]);
 });
 
 test('预取故障静默降级，首次点击可重试，切换工作目录不显示旧技能', async () => {

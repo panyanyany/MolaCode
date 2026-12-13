@@ -1,7 +1,7 @@
 import { QueryClient } from '@tanstack/query-core';
 import type { SkillBinding, SkillItem, SkillList, SkillUsageUpdate } from '../shared/skill-menu';
 import { applySkillUsage } from '../shared/skill-ranking';
-import { SkillReferenceError, resolveSkillReferences, inspectSkillDraft } from '../shared/skill-references';
+import { SkillReferenceError, resolveSkillReferences, inspectSkillDraft, isSkillAgent } from '../shared/skill-references';
 import { waitForWsEvent } from '../ws/events';
 
 type SkillSession = { sessionId: string | null; agent: string; cwd?: string | null };
@@ -102,7 +102,7 @@ export function createSkillDraft(options: Options) {
   /** 预取与打开共用在途请求。若用户已先打开过菜单，不再追加一次预取。 */
   function prefetch() {
     const { sessionId, agent } = options.context();
-    if (!sessionId || agent !== 'codex' || !options.connected() || catalog.getQueryState(menuKey())) return;
+    if (!sessionId || !isSkillAgent(agent) || !options.connected() || catalog.getQueryState(menuKey())) return;
     return catalog.prefetchQuery(menuQuery());
   }
 

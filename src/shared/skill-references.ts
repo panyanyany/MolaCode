@@ -1,16 +1,69 @@
 import type { SkillBinding, SkillItem } from './skill-menu';
 
-/** 只在支持精确投递的通道识别手打引用。客户端预检和服务端入口共用。 */
-const skillPrefixes = { codex: '$' } as const;
+/** 只在支持技能引用的通道识别引用。客户端预检和服务端入口共用。 */
+const skillPrefixes = {
+  codex: '$',
+  agy: '/',
+  claude: '/',
+  opencode: '/',
+  hermes: '/',
+  genericagent: '/',
+} as const;
 export type SkillAgent = keyof typeof skillPrefixes;
+
+/** 判断当前 Agent 是否支持技能菜单与引用校验。 */
+export function isSkillAgent(agent: string): agent is SkillAgent {
+  return Object.prototype.hasOwnProperty.call(skillPrefixes, agent);
+}
+
+/** 计算给定位置是否位于反引号或波浪线代码段内，避免把代码示例当成技能引用。 */
+function isInsideCodeSpan(text: string, target: number): boolean {
+  const fences = /`+|~{3,}/g;
+  let code = '';
+  let match: RegExpExecArray | null;
+  while ((match = fences.exec(text)) && match.index < target) {
+    if (!code) code = match[0];
+    else if (code === match[0]) code = '';
+  }
+  return Boolean(code);
+}
+
+/** 校验技能引用左右分隔边界及示例引导词，供斜杠与 $ 两套前缀共用。 */
+function hasValidReferenceBoundary(text: string, start: number, end: number): boolean {
+  if (end > text.length) return false;
+  if (start && !/[\s，、。；：,;:]/.test(text[start - 1])) return false;
+  if (end < text.length && !/[\s，、。；：？！,;:!?.]/.test(text[end])) return false;
+  if (/(?:示例|例如|例子|example|e\.g\.)[\s:：]*$/i.test(text.slice(Math.max(0, start - 32), start))) return false;
+  return true;
+}
 
 /** 排除示例、Markdown 代码、路径和常见环境变量，保留最终文本的 UTF-16 偏移。 */
 function* references(text: string, agent: string, selected?: ReadonlyMap<number, SkillBinding>) {
+  if (!isSkillAgent(agent)) return;
   if (skillPrefixes[agent] !== '$') {
+    const yieldedStarts = new Set<number>();
     const first = /^\s*(\/[\w-]+(?::[\w-]+)?)(?=\s|$)/.exec(text);
-    if (!first || /^\/(?:clear|model|mode|cost|compact|help)$/i.test(first[1])) return;
-    const end = first[0].length;
-    yield { token: first[1], start: end - first[1].length, end };
+    if (first && !/^\/(?:clear|model|mode|cost|compact|help)$/i.test(first[1])) {
+      const start = first[0].length - first[1].length;
+      const binding = selected?.get(start);
+      const end = Math.max(binding?.end ?? 0, first[0].length);
+      if (hasValidReferenceBoundary(text, start, end)) {
+        yieldedStarts.add(start);
+        yield { token: text.slice(start, end), start, end };
+      }
+    }
+    if (!selected?.size) return;
+    // 菜单显式插入的斜杠技能允许位于消息任意位置或单条消息多次出现，避免误伤正文的普通路径。
+    const ordered = [...selected.values()].sort((a, b) => a.start - b.start);
+    for (const binding of ordered) {
+      if (yieldedStarts.has(binding.start)) continue;
+      const { start, end } = binding;
+      if (end > text.length || text[start] !== '/') continue;
+      if (isInsideCodeSpan(text, start)) continue;
+      if (!hasValidReferenceBoundary(text, start, end)) continue;
+      yieldedStarts.add(start);
+      yield { token: text.slice(start, end), start, end };
+    }
     return;
   }
 
@@ -28,9 +81,7 @@ function* references(text: string, agent: string, selected?: ReadonlyMap<number,
     }
     const binding = selected?.get(start);
     const end = Math.max(binding?.end ?? 0, tokens.lastIndex);
-    if (code || (start && !/[\s，、。；：,;:]/.test(text[start - 1]))) continue;
-    if (end < text.length && !/[\s，、。；：？！,;:!?.]/.test(text[end])) continue;
-    if (/(?:示例|例如|例子|example|e\.g\.)[\s:：]*$/i.test(text.slice(Math.max(0, start - 32), start))) continue;
+    if (code || !hasValidReferenceBoundary(text, start, end)) continue;
     if (!binding && /^\$[A-Z0-9_]*$/.test(match[0])) continue;
     if (binding) tokens.lastIndex = end;
     yield { token: text.slice(start, end), start, end };

@@ -11,8 +11,8 @@ import { setupWsDispatch } from '../../srv/ws-dispatch';
 function fixture(t: TestContext) {
   const sessionsDir = mkdtempSync(join(tmpdir(), 'menu-handler-'));
   const sessionStore = createSessionSqliteStore({ sessionsDir });
-  for (const id of ['a', 'b', 'empty', 'broken', 'agy', 'partial', 'invalid', 'old']) {
-    sessionStore.saveSession({ id, projectId: id, agent: id === 'agy' ? id : 'codex', cwd: '/private/' + id, messages: [] });
+  for (const id of ['a', 'b', 'empty', 'broken', 'relay', 'partial', 'invalid', 'old']) {
+    sessionStore.saveSession({ id, projectId: id, agent: id === 'relay' ? id : 'codex', cwd: '/private/' + id, messages: [] });
   }
   const clock = { value: Date.UTC(2026, 11, 13) };
   const wsSend = (ws: any, reply: any) => ws.replies.push(reply);
@@ -73,8 +73,8 @@ test('空目录、暂不支持与读取失败各有回执，错误不泄漏本�
   const empty = await query({ sessionId: 'empty' });
   assert.deepEqual(empty.items, []);
   assert.equal(empty.error ?? empty.unsupported, undefined);
-  const unsupported = await query({ sessionId: 'agy', agent: 'agy' });
-  assert.match(unsupported.unsupported, /反重力/);
+  const unsupported = await query({ sessionId: 'relay', agent: 'relay' });
+  assert.match(unsupported.unsupported, /中转沙箱/);
   assert.equal(unsupported.error, undefined);
   const failure = await query({ sessionId: 'broken' });
   assert.match(failure.error, /重试/);
@@ -97,20 +97,40 @@ test('发送前只解析服务端技能，确认后另一设备看到七天减�
   assert.equal(b.items[0].lastUsed, Date.UTC(2026, 11, 13));
 });
 
-test('普通文本、命令和非 Codex 手打内容同步直通，绑定必须按实际会话重验', async t => {
+test('普通文本、命令和不支持通道的手打内容同步直通，绑定必须按实际会话重验', async t => {
   const { skillMenu, query } = fixture(t);
   assert.equal(skillMenu.prepare({ text: '你好', sessionId: 'broken' }), undefined);
   assert.equal(skillMenu.prepare({ text: '$local', command: true, sessionId: 'a' }), undefined);
   assert.equal(skillMenu.prepare({ text: '/clear', sessionId: 'a' }), undefined);
-  assert.equal(skillMenu.prepare({ text: '$local', sessionId: 'agy', agent: 'codex' }), undefined);
+  assert.equal(skillMenu.prepare({ text: '$local', sessionId: 'relay', agent: 'codex' }), undefined);
+  assert.equal(skillMenu.prepare({ text: '/foo', sessionId: 'relay', agent: 'relay' }), undefined);
   const id = (await query()).items[0].id;
   const bound = { sessionId: 'a', text: '$local', skillBindings: [{ id, start: 0, end: 6 }] };
   assert.equal((await skillMenu.prepare(bound)).skills[0].path, '/private/a/SKILL.md');
-  for (const changes of [{ sessionId: 'b' }, { sessionId: 'agy' }, { sessionId: 'missing' },
+  for (const changes of [{ sessionId: 'b' }, { sessionId: 'relay' }, { sessionId: 'missing' },
     { text: '普通文本' }, { command: true }, { skillBindings: {} }]) {
     await assert.rejects(skillMenu.prepare({ ...bound, ...changes }), /技能|会话/);
   }
   await assert.rejects(skillMenu.prepare({ text: '$local', sessionId: 'broken' }), /技能读取失败/);
+});
+
+test('斜杠 Agent 通过本地目录完成准备校验并记录使用得分', async t => {
+  const { skillMenu, sessionStore, sessionsDir, updates } = fixture(t);
+  const projectDir = join(sessionsDir, 'agy-proj');
+  const skillDir = join(projectDir, '.agents', 'skills', 'demo-skill');
+  mkdirSync(join(projectDir, '.git'), { recursive: true });
+  mkdirSync(skillDir, { recursive: true });
+  const { writeFileSync } = await import('node:fs');
+  writeFileSync(join(skillDir, 'SKILL.md'), '---\nname: demo-skill\ndescription: 示例技能\n---\n', 'utf8');
+  sessionStore.saveSession({ id: 'agy-s1', projectId: 'p-agy', agent: 'agy', cwd: projectDir, messages: [] });
+
+  const prepared = await skillMenu.prepare({ sessionId: 'agy-s1', clientMessageId: 'm-agy-1', text: '/demo-skill 请执行' });
+  assert.equal(prepared?.agent, 'agy');
+  assert.equal(prepared?.skills.length, 1);
+  assert.equal(prepared?.skills[0].reference, '/demo-skill');
+  prepared?.recordAccepted();
+  assert.equal(updates.length, 1);
+  assert.equal(Object.keys(updates[0].scores).length, 1);
 });
 
 test('统计库不可访问时提示排序降级，技能可选且受理后不抛错', async t => {

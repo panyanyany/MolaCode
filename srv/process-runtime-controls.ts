@@ -325,7 +325,7 @@ export function createRuntimeControls(deps: RuntimeControlsDeps) {
       logCodexSteeringDebug(entry, 'rejected', {
         clientMessageId: clientMessageId || null,
         message: error instanceof Error ? error.message : String(error),
-        ...(prepared?.skills.length ? { errorKind: classifyCodexTurnError(error) } : {
+        ...(agent === 'codex' && prepared?.skills.length ? { errorKind: classifyCodexTurnError(error) } : {
           code: (error as any)?.code || null,
           stack: error instanceof Error ? error.stack : null,
         }),

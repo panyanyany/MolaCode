@@ -4,7 +4,7 @@ import { captureCodexTurnSettings, resolveCodexTurnModelContext, applyCodexTurnM
 import { spawn } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
 import { deleteCodexThreadRecords } from './codex-history-delete';
-import { buildCodexTurnInput, type CodexTurnRequest } from './codex-turn-input';
+import { buildCodexSkillInputs, buildCodexTurnInput, type CodexTurnRequest } from './codex-turn-input';
 import { buildTurnEndedError, classifyCodexTurnError, isTurnEndedError } from './codex-turn-error';
 import { createSteerRequestQueue } from './steer-request-queue';
 import { isCodexUserMessageItem } from '../lib/codex-item-types.js';
@@ -161,6 +161,8 @@ export function createCodexAppServerManager(options = {}) {
     idleTimeoutMs = 5 * 60 * 1000,
   } = options;
   const sessions = new Map();
+  // 浏览多个项目仅保留最近完成查询的空闲维护进程，普通会话沿用各自的生命周期。
+  let idleSkillId: string | undefined;
   const closingSessions = new Map();
   const startingRequests = new Map();
   let requestCounter = 0;
@@ -224,6 +226,11 @@ export function createCodexAppServerManager(options = {}) {
 
   function handleMessage(state, message) {
     if (state.userInputFailure) return;
+    if (state.runtimeSpec?.skillsOnly && message?.method) {
+      // 维护连接不参与会话事件投递。变更发生时在途列表不能继续使用。
+      if (message.method === 'skills/changed') state.skillsChanged = true;
+      return;
+    }
     const turn = state.turnState.snapshot;
     const entry = turn.activeTurnId && state.entry?.codexTurnId === turn.activeTurnId
       && state.entry?.codexTurnGeneration === turn.generation && !state.entry.finalized ? state.entry : null;
@@ -468,7 +475,7 @@ export function createCodexAppServerManager(options = {}) {
     });
     // 先登记退出等待，再通知业务层；close/error 重入由 terminated 守卫隔离。
     if (details.stopProcess && sessions.get(state.sessionId) === state) close(state.sessionId);
-    if (!expectedClose && hasActiveWork && typeof handlers.onProcessError === 'function') {
+    if (!state.runtimeSpec?.skillsOnly && !expectedClose && hasActiveWork && typeof handlers.onProcessError === 'function') {
       handlers.onProcessError(state, error);
     }
     if (sessions.get(state.sessionId) === state) sessions.delete(state.sessionId);
@@ -646,6 +653,10 @@ export function createCodexAppServerManager(options = {}) {
         effort,
         input: buildCodexTurnInput(turnRequest),
         clientUserMessageId: turnRequest.clientMessageId || null,
+      }).catch(error => {
+        if (!turnRequest.skills?.length) throw error;
+        // 仅把安全提示带回前端，原生路径只留在服务端的错误原因中。
+        throw Object.assign(new Error('Codex 发送技能失败，请检查引用后重试。', { cause: error }), { code: error?.code });
       });
       const turnId = result?.turn?.id || null;
       if (state.entry?.codexStartCancelled) {
@@ -675,7 +686,7 @@ export function createCodexAppServerManager(options = {}) {
   }
 
   // 运行中追加消息按入队顺序发送；旧 turn 已结束时只自动续接一次新 turn。
-  async function steer(sessionId, text, clientMessageId) {
+  async function steer(sessionId, text, clientMessageId, skills?: CodexTurnRequest['skills']) {
     const state = sessions.get(sessionId);
     if (!state) throw new Error('Codex app-server session is not running');
     return state.steerRequestQueue.enqueue(async () => {
@@ -689,7 +700,7 @@ export function createCodexAppServerManager(options = {}) {
         const requestParams = {
           threadId: snapshot.threadId,
           expectedTurnId: snapshot.activeTurnId,
-          input: [{ type: 'text', text: asText(text), text_elements: [] }],
+          input: [{ type: 'text', text: asText(text), text_elements: [] }, ...buildCodexSkillInputs(skills)],
         };
         handlers.onSteerEvent?.(state, 'rpc-request', {
           clientMessageId: clientMessageId || null,
@@ -710,18 +721,25 @@ export function createCodexAppServerManager(options = {}) {
         return response;
       } catch (error) {
         const errorKind = classifyCodexTurnError(error);
+        const ended = isTurnEndedError(error);
+        // 调试事件也会转发给浏览器，不能直接传递含技能路径的原生错误或堆栈。
+        const message = ended ? '原回合已结束，正在续接。'
+          : errorKind === 'invalid-request' || error?.code === -32602
+          ? '当前 Codex 追加不支持此技能引用，请等回合结束后再发送。'
+          : 'Codex 追加技能失败，请检查引用后重试。';
         handlers.onSteerEvent?.(state, 'rpc-error', {
           clientMessageId: clientMessageId || null,
           method: 'turn/steer',
           durationMs: Date.now() - startedAt,
-          code: error?.code || null,
-          message: error?.message || String(error),
-          stack: error?.stack || null,
+          ...(skills?.length ? { message } : {
+            code: error?.code || null, message: error?.message || String(error), stack: error?.stack || null,
+          }),
           errorKind,
         });
         // 只有 Codex 明确表示旧 turn 已结束时，才用相同消息启动新 turn。
-        if (isTurnEndedError(error)) {
-          const turnId = await startTurn({ ...state.session, ...codexContinuationSettings(state.turnModelContext) }, state.runtimeSpec, text, clientMessageId);
+        if (ended) {
+          const turnId = await startRequest({ ...state.session, ...codexContinuationSettings(state.turnModelContext) },
+            state.runtimeSpec, { text, clientMessageId, attachments: [], skills });
           handlers.onSteerEvent?.(state, 'fallback-turn-started', {
             clientMessageId: clientMessageId || null,
             previousTurnId: snapshot.activeTurnId || null,
@@ -729,6 +747,9 @@ export function createCodexAppServerManager(options = {}) {
             errorKind,
           });
           return { queued: false, turnId, fallback: true };
+        }
+        if (skills?.length) {
+          throw Object.assign(new Error(message, { cause: error }), { code: error?.code });
         }
         throw error;
       } finally {
@@ -828,6 +849,38 @@ export function createCodexAppServerManager(options = {}) {
     for (const sessionId of sessions.keys()) close(sessionId);
   }
 
+  /** 冒号不能出现在业务会话 ID 中。独立维护连接不打开线程，也不替换会话 Provider。 */
+  async function listSkills(cwd: string) {
+    const id = `skills:${cwd}`;
+    const state = getOrCreate({ id, cwd }, { skillsOnly: true });
+    // 浏览器缓存公开目录。原生入口只合并在途请求，刷新目录和提交消息时都重新核验。
+    if (state.skillRequest) return state.skillRequest;
+    clearTimeout(state.idleTimer);
+    state.skillRequest = state.ready.then(async () => {
+      // 仅立即重读一次，持续变更时留给菜单显示重试。
+      for (let attempt = 0; attempt < 2; attempt++) {
+        state.skillsChanged = false;
+        const reply = await request(state, 'skills/list', { cwds: [cwd], forceReload: true });
+        if (!state.skillsChanged) return reply;
+      }
+      throw new Error('Codex 技能目录持续变更');
+    });
+    try {
+      return await state.skillRequest;
+    } catch (error) {
+      if (sessions.get(id) === state) close(id);
+      throw error;
+    } finally {
+      state.skillRequest = null;
+      if (sessions.get(id) === state) {
+        scheduleIdleClose(state);
+        const previous = sessions.get(idleSkillId);
+        idleSkillId = id;
+        if (previous && previous !== state && !previous.skillRequest) close(previous.sessionId);
+      }
+    }
+  }
+
   /** 删除前等待旧进程退出；维护连接只 initialize/delete，不 resume/start/turn，不触发模型任务。 */
   async function deleteThreads(session, ids) {
     close(session.id);
@@ -860,6 +913,7 @@ export function createCodexAppServerManager(options = {}) {
     close,
     closeAll,
     deleteThreads,
+    listSkills,
     closeAndWait: async (sessionId) => { close(sessionId); await waitForClosed(sessionId); },
     isAvailable: () => true,
   };

@@ -7,10 +7,13 @@ import { buildManualRetryPrompt } from './codex-carryover';
 import { classifyCodexTurnError } from './codex-turn-error';
 import { createMessageId } from './message-identity';
 import { requestProcessStop } from './process-stop';
+import { createSkillCheckQueue, type PreparedSkills, type SkillMenuService } from './skill-menu-handler';
 import type { MessageSubmissionResult } from './message-submission';
 import type { PlogFn, RuntimeEntryLike, SessionLike, ViewerLike, WsSendFn } from './process-runner-types';
 
 type RuntimeControlsDeps = {
+  skillMenu?: SkillMenuService;
+  cancelPendingSkillChecks?: (sessionId: string) => void;
   stopRelaySession?: (session: SessionLike, id?:string) => Promise<unknown>;
   contextReset: SessionContextReset;
   activeProcesses: Map<string, RuntimeEntryLike>;
@@ -51,10 +54,15 @@ export function createRuntimeControls(deps: RuntimeControlsDeps) {
     handleMessage,
   } = deps;
 
+  const checks = createSkillCheckQueue<RuntimeEntryLike | string>(deps.skillMenu);
+
   function handleAbort(ws: ViewerLike, msg: Record<string, any>) {
     const sessionId = String(msg?.sessionId || wsSessionMap.get(ws) || '').trim();
     if (!sessionId) return wsSend(ws, { type: 'error', message: 'Session not selected' });
+    // 目录校验阶段尚无进程，也要阻止用户停止后再启动。
+    deps.cancelPendingSkillChecks?.(sessionId);
     const entry = activeProcesses.get(sessionId);
+    checks.cancel(entry ?? sessionId);
     plog?.('INFO', 'process_abort_request', {
       sessionId,
       hasEntry: !!entry,
@@ -189,6 +197,34 @@ export function createRuntimeControls(deps: RuntimeControlsDeps) {
       });
       return wsSend(ws, { type: 'steer_result', sessionId, accepted: false, message: '运行中追加消息不能为空。', clientMessageId, text });
     }
+    // 先核验发送文本和来源，失败时把原消息身份交还草稿，不广播未通过的输入。
+    const input = { sessionId, text, clientMessageId };
+    const reject = (message: string) => wsSend(ws, { type: 'steer_result', ...input, accepted: false, message });
+    const entry = activeProcesses.get(sessionId);
+    // 投递前的读写可能同步抛错。异步目录回调须自行收口，避免未处理的拒绝。
+    const dispatch = (prepared?: PreparedSkills) => {
+      try {
+        return dispatchSteer(ws, input, prepared);
+      } catch (error) {
+        plog?.('ERROR', 'steer_dispatch_failed', { sessionId, clientMessageId,
+          message: error instanceof Error ? error.message : String(error),
+          stack: error instanceof Error ? error.stack : null });
+        return reject('追加消息失败，请重试。');
+      }
+    };
+    const { activeTurnId, generation } = entry?.codexTurnState?.snapshot ?? {};
+    return checks.run(entry ?? sessionId, { ...input, skillBindings: msg.skillBindings }, prepared => {
+      const current = entry?.codexTurnState?.snapshot;
+      if (entry !== activeProcesses.get(sessionId) || current?.activeTurnId !== activeTurnId || current?.generation !== generation) {
+        return reject('原回合已切换，请确认后重试。');
+      }
+      return dispatch(prepared);
+    }, reject) ?? dispatch();
+  }
+
+  /** 保留原有追加通道的持久化、投递和回执顺序。 */
+  function dispatchSteer(ws: ViewerLike, input: { sessionId: string; text: string; clientMessageId: string }, prepared?: PreparedSkills) {
+    const { sessionId, text, clientMessageId } = input;
     const session = loadSession(sessionId);
     const entry = activeProcesses.get(sessionId);
     const agent = session && getSessionAgent(session);
@@ -204,6 +240,9 @@ export function createRuntimeControls(deps: RuntimeControlsDeps) {
         activeTurnId: entry?.codexTurnState?.snapshot?.activeTurnId || null,
       });
       return wsSend(ws, { type: 'steer_result', sessionId, accepted: false, message: '当前会话不支持运行中追加消息。', clientMessageId, text });
+    }
+    if (prepared?.skills.length && agent !== prepared.agent) {
+      return wsSend(ws, { type: 'steer_result', ...input, accepted: false, message: '当前 Agent 不支持追加指定来源的技能。' });
     }
     if (steerAgy && !clientMessageId) {
       return wsSend(ws, { type: 'steer_result', sessionId, accepted: false, message: 'Antigravity 追加缺少消息身份。', clientMessageId, text });
@@ -225,7 +264,8 @@ export function createRuntimeControls(deps: RuntimeControlsDeps) {
       activeTurnId: entry.codexTurnState?.snapshot?.activeTurnId || null,
       threadId: entry.codexTurnState?.snapshot?.threadId || null,
     });
-    addViewer(entry, ws);
+    // 目录返回时页面可能已断开或切至另一会话，不能把旧订阅重新加回。
+    if (ws.readyState === 1 && wsSessionMap.get(ws) === sessionId) addViewer(entry, ws);
     const pendingSession = loadSession(sessionId) || session;
     pendingSession.messages = Array.isArray(pendingSession.messages) ? pendingSession.messages : [];
     const alreadyPersisted = pendingSession.messages.some((message: any) => message?.clientMessageId === clientMessageId);
@@ -245,8 +285,12 @@ export function createRuntimeControls(deps: RuntimeControlsDeps) {
       broadcastSessionListForSession(sessionId, entry);
     }
     const delivery = steerAgy ? steerAgy(text, clientMessageId, alreadyPersisted)
-      : steerOpenCode ? steerOpenCode(text, clientMessageId) : codexAppServer.steer(sessionId, text, clientMessageId);
+      : steerOpenCode ? steerOpenCode(text, clientMessageId)
+      : prepared?.skills.length ? codexAppServer.steer(sessionId, text, clientMessageId, prepared.skills)
+      : codexAppServer.steer(sessionId, text, clientMessageId);
     return delivery.then((result: any) => {
+      // 历史写入早于投递，唯有原生通道确认后才能记录使用。
+      prepared?.recordAccepted();
       plog?.('INFO', `debug-${agent}-turn:steer-accepted`, {
         sessionId,
         clientMessageId: clientMessageId || null,
@@ -281,8 +325,10 @@ export function createRuntimeControls(deps: RuntimeControlsDeps) {
       logCodexSteeringDebug(entry, 'rejected', {
         clientMessageId: clientMessageId || null,
         message: error instanceof Error ? error.message : String(error),
-        code: (error as any)?.code || null,
-        stack: error instanceof Error ? error.stack : null,
+        ...(prepared?.skills.length ? { errorKind: classifyCodexTurnError(error) } : {
+          code: (error as any)?.code || null,
+          stack: error instanceof Error ? error.stack : null,
+        }),
       });
       wsSend(ws, {
         type: 'steer_result',

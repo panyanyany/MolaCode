@@ -108,6 +108,8 @@ import {
 } from './ui/settings';
 import { applyTheme, getStoredTheme, toggleMolaCodeLightDark } from './ui/theme';
 import { createSessionExportController } from './ui/session-export';
+import type { SkillBinding } from './shared/skill-menu';
+import { setupSkillComposer } from './ui/skill-composer';
 import { createQuickMessagesController } from './ui/quick-messages';
 import { createVoiceInputController } from './ui/voice-input';
 import { createWorkspaceUiController } from './ui/workspace-insights';
@@ -321,6 +323,7 @@ const exportSessionBtn = $('#export-session-btn');
 const attachmentTray = $('#attachment-tray');
 const quickMessagePanel = $('#quick-message-panel');
 const quickMessageList = $('#quick-message-list');
+const skillToggle = $('#skill-toggle') as HTMLButtonElement;
 const quickMessageToggle = $('#quick-message-toggle');
 const commandToggle = $('#command-toggle');
 const saveQuickMessageBtn = $('#save-quick-message-btn');
@@ -354,6 +357,7 @@ let loginPending = false;
 let loginAttemptToken = 0;
 let loginTimeoutId = null;
 let composerUi: {
+  openSkills: (query?: string) => void;
   sessionControls: {
     update: () => void;
     applyServerReasoningEffort: (sessionId: string | null, effort: string | null) => boolean;
@@ -396,6 +400,7 @@ function retryPendingOutgoingMessage(reason = 'retry') {
     mode: pendingOutgoingMessage.mode,
     agent: pendingOutgoingMessage.agent,
     clientMessageId: pendingOutgoingMessage.clientMessageId,
+    ...(pendingOutgoingMessage.skillBindings ? { skillBindings: pendingOutgoingMessage.skillBindings } : {}),
     retryReason: reason,
   });
 }
@@ -565,6 +570,17 @@ const quickMessagesController = createQuickMessagesController({
   autoResize: () => autoResize(),
   sendMessage: () => sendMessage(),
 });
+const skills = setupSkillComposer({
+  input: msgInput, button: skillToggle, panel: $('#skill-menu-panel'),
+  choose: query => composerUi?.openSkills(query),
+  getPending: () => pendingOutgoingMessage, clearPending: clearPendingOutgoingMessage,
+  refreshDraft() {
+    renderPendingAttachments();
+    autoResize();
+    quickMessagesController.updateSaveButton();
+  },
+});
+
 const voiceInputController = createVoiceInputController({
   input: msgInput,
   button: voiceInputBtn,
@@ -777,6 +793,7 @@ async function handleSelectedImageFiles(fileList) {
 }
 
 function updateAgentScopedUI() {
+  skills.syncContext();
   const selectedAgentLabel = AGENT_LABELS[selectedAgent] || selectedAgent;
   const currentAgentLabel = sessionState.currentSessionId ? (AGENT_LABELS[sessionState.currentAgent] || sessionState.currentAgent) : '未开始';
   document.querySelectorAll('.agent-tab').forEach((btn) => {
@@ -1094,6 +1111,11 @@ chatTitle.addEventListener('click', () => {
 // --- Send Message ---
 function sendMessage() {
   if (voiceInputController.isActive()) voiceInputController.stop({ keepText: true, refocus: false });
+  if (!isBlockingSessionLoad()) skills.prepareSend(submitPreparedMessage);
+}
+
+/** 仅确认过的技能来源随请求进入原有发送路径。 */
+function submitPreparedMessage(skillBindings?: SkillBinding[]) {
   const text = msgInput.value.trim();
   const isPlanModeActive = sessionState.currentMode === 'plan' && sessionState.currentAgent === 'claude';
   const hasRenderedMessages = !!document.querySelector('#messages .msg');
@@ -1104,8 +1126,11 @@ function sendMessage() {
         appendError('运行中追加消息暂不支持图片附件，请等待当前任务完成后再发送。');
         return;
       }
-      sendRuntimeSteeringMessage(sessionState.currentSessionId, text, { nextLocalId, appendUserMessage, send });
+      sendRuntimeSteeringMessage(sessionState.currentSessionId, text, {
+        nextLocalId, appendUserMessage, skillBindings, send: skills.sendSteer,
+      });
       msgInput.value = '';
+      skills.resetDraft();
       autoResize();
       quickMessagesController.updateSaveButton();
     }
@@ -1165,7 +1190,11 @@ function sendMessage() {
       });
     });
   }
+  const references = skillBindings ? { skillBindings } : {};
   setPendingOutgoingMessage({
+    ...references,
+    rawText: msgInput.value,
+    workspace: skills.contextKey(),
     clientMessageId,
     text,
     attachments,
@@ -1175,8 +1204,9 @@ function sendMessage() {
   });
   scrollToBottom();
 
-  send({ type: 'message', text, command: false, attachments, sessionId: sessionState.currentSessionId, mode: sessionState.currentMode, agent: sessionState.currentAgent, clientMessageId });
+  send({ type: 'message', text, command: false, ...references, attachments, sessionId: sessionState.currentSessionId, mode: sessionState.currentMode, agent: sessionState.currentAgent, clientMessageId });
   msgInput.value = '';
+  skills.resetDraft();
   composeState.pendingAttachments = [];
   renderPendingAttachments();
   autoResize();
@@ -1434,6 +1464,8 @@ composerUi = bindComposerUi({
   voiceInputBtn,
   modelPickerBtn,
   quickMessageToggle,
+  skillToggle,
+  skillMenu: skills.menu,
   commandToggle,
   modeControlButton,
   modeControlLabel,
@@ -1471,6 +1503,8 @@ composerUi = bindComposerUi({
   },
   sendMessage: () => sendMessage(),
   sendAbort: () => {
+    // 停止立即废弃尚未发到服务端的追加预检，保留输入框原文和来源。
+    skills.resetDraft();
     recordTraffic('action', { name: 'abort', sessionId: sessionState.currentSessionId || null }, sessionState.currentSessionId ? { sessionId: sessionState.currentSessionId } : {});
     send({ type: 'abort', sessionId: sessionState.currentSessionId || null });
   },

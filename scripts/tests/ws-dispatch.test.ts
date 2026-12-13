@@ -23,6 +23,32 @@ test('清理期间拒绝会话变更和项目删除，仍允许读取快照', ()
   assert.equal(calls.length, 5); assert.equal(calls.at(-1), 'read');
 });
 
+test('清理中拒绝带技能的普通发送和追加，回执携带原消息身份以恢复草稿', () => {
+  const replies: any[] = [];
+  const dispatch = setupWsDispatch({
+    isSessionClearing: () => true,
+    wsSend: (_ws: unknown, reply: unknown) => replies.push(reply),
+    handleMessage: () => assert.fail('不能启动任务'),
+    handleSteer: () => assert.fail('不能追加消息'),
+  });
+  const request = { sessionId: 'busy', text: '$review', skillBindings: [{ id: 'x', start: 0, end: 7 }] };
+  dispatch({}, { ...request, type: 'message', clientMessageId: 'm' });
+  dispatch({}, { ...request, type: 'steer', clientMessageId: 's' });
+  assert.equal(replies.length, 2);
+  const [ordinary, steer] = replies;
+  assert.equal(ordinary.type, 'error');
+  assert.equal(ordinary.code, 'skill_rejected');
+  assert.equal(ordinary.clientMessageId, 'm');
+  assert.equal(steer.type, 'steer_result');
+  assert.equal(steer.accepted, false);
+  assert.equal(steer.clientMessageId, 's');
+  assert.equal(steer.text, '$review');
+  for (const reply of replies) {
+    assert.equal(reply.sessionId, 'busy');
+    assert.match(reply.message, /清理/);
+  }
+});
+
 test('preload_session 调用预加载处理器，不退化为完整加载', async () => {
   const calls: string[] = [];
   const dispatch = setupWsDispatch({

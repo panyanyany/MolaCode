@@ -377,6 +377,7 @@ export function createProcessFinalizer(deps: ProcessFinalizerDeps) {
           wsSend(entry.ws, { type: 'system_message', sessionId, message: '自动 /compact 重试已达到上限，请手动缩短输入内容后再试。' });
         } else {
           pendingCompactRetries.set(sessionId, {
+            ...(pendingRetry?.skillBindings ? { skillBindings: pendingRetry.skillBindings } : {}),
             text: pendingRetry?.text || '',
             mode: pendingRetry?.mode || session.permissionMode || 'yolo',
             reason: 'auto',
@@ -461,21 +462,19 @@ export function createProcessFinalizer(deps: ProcessFinalizerDeps) {
     }
     cleanupRunDir(sessionId);
     const primaryViewer = getPrimaryViewer(entry);
-    if (shouldReplayWithCarryover && primaryViewer && session) {
+    if ((shouldReplayWithCarryover || shouldReplayPrevious) && primaryViewer && session) {
       const retry = pendingCompactRetries.get(sessionId);
       if (retry?.text) {
         pendingCompactRetries.delete(sessionId);
-        handleMessage(primaryViewer, { text: retry.text, sessionId, mode: retry.mode || session.permissionMode || 'yolo' }, {
+        // 两种重放传递相同的来源绑定，原生路径始终由当前目录重新解析。
+        handleMessage(primaryViewer, {
+          text: retry.text, sessionId, mode: retry.mode || session.permissionMode || 'yolo',
+          ...(retry.skillBindings ? { skillBindings: retry.skillBindings } : {}),
+        }, shouldReplayWithCarryover ? {
           hideInHistory: true,
           forceThreadCarryover: true,
           threadResetReason: 'context_compacted_lost_prompt',
-        });
-      }
-    } else if (shouldReplayPrevious && primaryViewer && session) {
-      const retry = pendingCompactRetries.get(sessionId);
-      if (retry?.text) {
-        pendingCompactRetries.delete(sessionId);
-        handleMessage(primaryViewer, { text: retry.text, sessionId, mode: retry.mode || session.permissionMode || 'yolo' });
+        } : undefined);
       }
     } else if (shouldAutoCompact && primaryViewer && session) {
       pendingSlashCommands.set(sessionId, { kind: 'compact' });

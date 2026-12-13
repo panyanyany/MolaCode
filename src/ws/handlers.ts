@@ -173,6 +173,12 @@ let _d: MessageHandlerDeps | null = null;
 const previewQueue = createSessionPreviewQueue();
 let previewAuthListenerInstalled = false;
 const streamingReconciler = new StreamingTurnReconciler();
+/** 只暴露回合身份，流式增量序号变化不影响输入区待发送的追加。 */
+export function getActiveTurnIdentity(id: string) {
+  const cursor = streamingReconciler.getCursor(id);
+  return [cursor?.runtimeId, cursor?.turnSegmentStart];
+}
+
 const terminalAssistantKeys = new Set<string>();
 const assistantKey = (sessionId: string, messageId: string): string => `${sessionId}\0${messageId}`;
 const sessionSynchronizer = new SessionSynchronizer();
@@ -1570,12 +1576,15 @@ function handleSteerResultMessage(msg: any): void {
     isGenerating: !!_d!.composeState.isGenerating,
     message: msg.message || null,
   });
-  if (msg.accepted || (msg.sessionId && msg.sessionId !== _d!.sessionState.currentSessionId)) return;
-  if (msg.message) _d!.appendError(msg.message);
-  if (msg.clientMessageId && msg.text && !_d!.msgInput.value.trim()) {
+  const current = isActiveSessionScopedMessage(msg);
+  if (current && !msg.accepted && msg.message) _d!.appendError(msg.message);
+  const restored = !!(current && !msg.accepted && msg.clientMessageId && msg.text && !_d!.msgInput.value.trim());
+  if (restored) {
     _d!.msgInput.value = msg.text;
     _d!.autoResize();
   }
+  // 后台会话也要释放在途绑定，只有实际回填原文时才能恢复来源。
+  emitWsEvent('steer_result', { sessionId: msg.sessionId, clientMessageId: msg.clientMessageId, accepted: msg.accepted, restored });
 }
 
 function handleModelChangedMessage(msg: any): void {
@@ -1679,6 +1688,8 @@ function handleResumeGeneratingMessage(msg: any): void {
 }
 
 function handleErrorMessage(msg: any): void {
+  // 技能拒绝由发送入口按客户端消息身份恢复，迟到回执不能终止后续任务。
+  if (msg?.code === 'skill_rejected') return emitWsEvent('error', msg);
   logSessionDebug('stop-debug:error', {
     sessionId: msg?.sessionId || null,
     currentSessionId: _d!.sessionState.currentSessionId || null,
@@ -1921,6 +1932,8 @@ function handleSessionTruncatedForEditMessage(msg: any): void {
 
 const SERVER_MESSAGE_HANDLERS: Record<string, (msg: any) => void | SnapshotApplicationResult> = Object.freeze({
   session_settings: (msg) => emitWsEvent('session_settings', msg),
+  session_skills: (msg) => emitWsEvent('session_skills', msg),
+  skill_usage: (msg) => emitWsEvent('skill_usage', msg),
   agy_session_options: (msg) => emitWsEvent('agy_session_options', msg),
   agy_permission_rejected: (msg) => emitWsEvent('agy_permission_rejected', msg),
   agy_permission_state: (msg) => emitWsEvent('agy_permission_state', msg),

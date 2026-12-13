@@ -12,7 +12,19 @@ export function setupWsDispatch(handlers) {
     // 专用诊断信封独立于会话命令与权威事件同步，不进入业务分支。
     if (handlers.handleDiagnosticMessage?.(ws, msg)) return;
     if (sessionMutations.has(msg?.type) && handlers.isSessionClearing?.(String(msg.sessionId || ''))) {
-      handlers.wsSend(ws, { type: 'system_message', sessionId: msg.sessionId, message: '会话正在重置或清理，请稍后再操作。' });
+      const message = '会话正在重置或清理，请稍后再操作。';
+      const { sessionId, clientMessageId } = msg;
+      // 技能草稿已在浏览器乐观清空，即使未进入发送处理器也必须按原消息身份拒绝。
+      if (Array.isArray(msg.skillBindings) && msg.skillBindings.length) {
+        if (msg.type === 'message') {
+          return handlers.wsSend(ws, { type: 'error', code: 'skill_rejected', sessionId, clientMessageId, message });
+        }
+        if (msg.type === 'steer') {
+          return handlers.wsSend(ws, { type: 'steer_result', accepted: false, sessionId, clientMessageId,
+            text: typeof msg.text === 'string' ? msg.text : '', message });
+        }
+      }
+      handlers.wsSend(ws, { type: 'system_message', sessionId, message });
       return;
     }
     if (msg?.type === 'delete_project' && handlers.isProjectClearing?.(msg.projectId || msg.id)) {
@@ -52,6 +64,9 @@ export function setupWsDispatch(handlers) {
         break;
       case 'get_projects':
         handlers.wsSend(ws, { type: 'projects_config', projects: handlers.loadProjectsConfig().projects });
+        break;
+      case 'get_session_skills':
+        void handlers.skillMenu.handle(ws, msg);
         break;
       case 'get_quick_messages':
         handlers.handleGetQuickMessages(ws, msg);

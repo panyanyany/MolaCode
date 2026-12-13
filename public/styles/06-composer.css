@@ -114,6 +114,58 @@
   flex-direction: column;
   overflow: hidden;
 }
+/* 技能菜单的搜索和来源切换常驻，只有候选列表滚动。 */
+.skill-menu-panel {
+  width: 100%; gap: 7px;
+  max-height: min(50dvh, 395px);
+}
+.skill-search {
+  flex: none; min-width: 0; height: 34px; padding: 0 10px;
+  border: 1px solid var(--input-border); border-radius: 8px;
+  color: var(--text-primary); background: var(--input-background);
+  font: 400 13px/1.4 var(--font-ui);
+}
+.skill-search::placeholder { color: var(--text-muted); }
+.skill-search:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+.skill-filters { display: flex; flex: none; align-items: center; gap: 4px; }
+.skill-filter {
+  min-height: 27px; padding: 3px 9px; border-radius: 7px;
+  border: 1px solid transparent; cursor: pointer; background: transparent;
+  color: var(--text-secondary); font: 550 12px/1.4 var(--font-ui);
+}
+.skill-filter:hover { background: var(--surface); }
+.skill-filter[aria-pressed="true"], .skill-status .skill-filter {
+  color: var(--accent); background: var(--accent-light);
+}
+.skill-status, .skill-count { font: 400 12px/1.5 var(--font-ui); color: var(--text-secondary); }
+.skill-count { margin-inline-start: auto; padding-right: 5px; font-variant-numeric: tabular-nums; }
+.skill-status { text-align: center; overflow-wrap: anywhere; overflow: auto; }
+.skill-status:empty, .skill-results:empty { display: none; }
+.skill-status button { margin-inline-start: 8px; }
+.skill-results { min-height: 0; overflow: auto; overscroll-behavior: contain; }
+.skill-option {
+  display: grid; grid-template-columns: minmax(0, 1fr) fit-content(46%);
+  align-items: center; gap: 2px 10px; padding: 8px 10px;
+  border-radius: 8px; cursor: pointer; font: 400 13px/1.45 var(--font-ui);
+}
+.skill-option:hover { background: var(--surface); }
+.skill-option[aria-selected="true"] { background: var(--accent-light); }
+.skill-name { color: var(--text-primary); font-weight: 650; overflow-wrap: anywhere; }
+.skill-source {
+  padding: 1px 6px; font-size: 11px; color: var(--text-secondary);
+  background: var(--surface); border: 1px solid var(--line); border-radius: 6px;
+  overflow-wrap: anywhere;
+}
+.skill-description {
+  grid-column: 1 / -1; color: var(--text-secondary); font-size: 12px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+@media (pointer: coarse), (max-width: 560px) {
+  .skill-search { font-size: 16px; height: 36px; }
+  .skill-filter { min-height: 32px; }
+  .skill-option { min-height: 46px; padding: 8px 6px; }
+}
+
 .input-toolbar {
   --toolbar-icon-size: 34px;
   --toolbar-state-width: 82px;
@@ -140,6 +192,7 @@
 }
 .attach-btn.input-toolbar-btn,
 .quick-message-toggle.input-toolbar-btn,
+[id="skill-toggle"].input-toolbar-btn,
 .command-toggle.input-toolbar-btn,
 .voice-input-btn.input-toolbar-btn {
   flex: 0 0 var(--toolbar-icon-size); width: var(--toolbar-icon-size); min-width: var(--toolbar-icon-size);
@@ -388,6 +441,8 @@
   border-color: var(--blue);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--blue) 18%, transparent);
 }
+[id="skill-toggle"]:hover,
+[id="skill-toggle"][aria-expanded="true"],
 .quick-message-toggle:hover,
 .quick-message-toggle[aria-expanded="true"],
 .command-toggle:hover,

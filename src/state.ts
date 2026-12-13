@@ -47,6 +47,8 @@ let pendingAttachments: AttachmentItem[] = [];
 let uploadingAttachments: AttachmentItem[] = [];
 let currentCwd: string | null = null;
 let currentSessionRunning = false;
+// 仅用于识别首个流式游标到达前的回合切换，不属于可回放的会话快照。
+export let sessionRunRevision = 0;
 export let skipDeleteConfirm = localStorage.getItem('webcoding-skip-delete-confirm') === '1';
 let pendingInitialSessionLoad = false;
 export let projects: any[] = [];
@@ -173,7 +175,10 @@ export const sessionState = {
   get currentCwd() { return currentCwd; },
   set currentCwd(value: string | null) { currentCwd = value; scheduleWorkspaceContextChange(); },
   get currentSessionRunning() { return currentSessionRunning; },
-  set currentSessionRunning(value: boolean) { currentSessionRunning = value; },
+  set currentSessionRunning(value: boolean) {
+    if (currentSessionRunning !== value) sessionRunRevision++;
+    currentSessionRunning = value;
+  },
 };
 
 export const composeState = {

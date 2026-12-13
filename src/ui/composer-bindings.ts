@@ -12,6 +12,8 @@ type ComposerBindingsOptions = {
   abortBtn: HTMLElement;
   voiceInputBtn: HTMLElement | null;
   quickMessageToggle: HTMLElement | null;
+  skillToggle: HTMLButtonElement;
+  skillMenu: ToolbarPanelController & { open(query?: string): Promise<void> };
   commandToggle: HTMLElement | null;
   modeControlButton: HTMLElement | null;
   modeControlLabel: HTMLElement | null;
@@ -91,6 +93,7 @@ export function bindComposerUi(options: ComposerBindingsOptions) {
       closePanel: () => options.quickMessagesController.setPanelOpen(false),
       isPanelOpen: () => options.quickMessagesController.isPanelOpen(),
     },
+    skills: options.skillMenu,
     commands: {
       closePanel: options.hideCmdMenu,
       isPanelOpen: () => !options.cmdMenu.hidden,
@@ -145,6 +148,16 @@ export function bindComposerUi(options: ComposerBindingsOptions) {
     options.sessionDebugPanelController?.closePanel();
     options.quickMessagesController.setPanelOpen(!options.quickMessagesController.isPanelOpen());
   });
+  /** 同名消歧和手动打开共用同一互斥入口。 */
+  function openSkills(query = '') {
+    panelCoordinator.closeOthers('skills');
+    void options.skillMenu.open(query);
+  }
+  options.skillToggle.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (options.skillMenu.isPanelOpen()) options.skillMenu.closePanel();
+    else openSkills();
+  });
   options.commandToggle?.addEventListener('click', (e) => {
     e.stopPropagation();
     // 工具栏面板互斥展开，保持指令菜单与快捷消息的交互一致。
@@ -154,6 +167,7 @@ export function bindComposerUi(options: ComposerBindingsOptions) {
   });
   options.saveQuickMessageBtn?.addEventListener('click', () => {
     if (options.quickMessagesController.save(options.msgInput.value)) {
+      panelCoordinator.closeOthers('quickMessages');
       options.quickMessagesController.setPanelOpen(true);
     }
   });
@@ -298,6 +312,12 @@ export function bindComposerUi(options: ComposerBindingsOptions) {
       e.preventDefault();
       return;
     }
+    if (options.skillMenu.isPanelOpen()) {
+      options.skillMenu.closePanel();
+      options.skillToggle.focus({ preventScroll: true });
+      e.preventDefault();
+      return;
+    }
     if (options.quickMessagesController.isPanelOpen()) {
       options.quickMessagesController.setPanelOpen(false);
       e.preventDefault();
@@ -316,6 +336,10 @@ export function bindComposerUi(options: ComposerBindingsOptions) {
       // 调试按钮属于同一工具栏，打开它时先关闭其他主面板。
       panelCoordinator.closeOthers('debug');
       return;
+    }
+    if (options.skillMenu.isPanelOpen()
+      && !isEventWithinPanel(e, !!target.closest('#skill-menu-panel'), 'skill-menu-panel')) {
+      options.skillMenu.closePanel();
     }
     if (options.quickMessagesController.isPanelOpen()
       && !target.closest('#quick-message-panel')
@@ -341,5 +365,5 @@ export function bindComposerUi(options: ComposerBindingsOptions) {
 
   options.quickMessagesController.render();
   options.voiceInputController.updateButton();
-  return { sessionControls };
+  return { sessionControls, openSkills };
 }

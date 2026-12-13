@@ -6,12 +6,19 @@ export type CodexTurnRequest = {
   text: string;
   clientMessageId: string;
   attachments: CodexResolvedImage[];
+  skills?: { name: string; path: string }[];
 };
+
+/** 只投影服务端目录解析出的名称和路径，保留用户文字里的可见引用。 */
+export function buildCodexSkillInputs(skills: CodexTurnRequest['skills']) {
+  return (skills || []).map(({ name, path }) => ({ type: 'skill', name, path }));
+}
 
 /** 图片与文字共享原生协议输入；纯图片不需要空文字项。 */
 export function buildCodexTurnInput(request: CodexTurnRequest) {
   return [
     ...(request.text ? [{ type: 'text', text: request.text, textElements: [] }] : []),
     ...request.attachments.map(({ path }) => ({ type: 'localImage', path })),
+    ...buildCodexSkillInputs(request.skills),
   ];
 }

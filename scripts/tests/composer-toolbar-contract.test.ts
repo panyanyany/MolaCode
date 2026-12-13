@@ -14,6 +14,7 @@ function buttonBlock(id: string): string {
 test('icon-only toolbar buttons preserve accessible names without visible labels', () => {
   const iconButtons = new Map([
     ['quick-message-toggle', '快捷消息'],
+    ['skill-toggle', '技能'],
     ['command-toggle', '指令'],
     ['voice-input-btn', '语音输入'],
     ['attach-btn', '上传文件'],
@@ -46,6 +47,7 @@ test('输入工具栏保持固定的动作顺序', () => {
   // 锁定用户可见顺序，避免后续插入新按钮时无意改变图片、模型、思考强度的相对位置。
   const order = [
     'quick-message-toggle',
+    'skill-toggle',
     'command-toggle',
     'voice-input-btn',
     'attach-btn',

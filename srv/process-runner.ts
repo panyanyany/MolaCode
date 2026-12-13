@@ -309,7 +309,12 @@ export function setupProcessRunner(deps) {
       await agySettings.wait(session.id);
       await codexAppServer.closeAndWait(session.id);
     },
-    onCommitted: (session) => userInput.reset(session.id),
+    onCommitted: (session) => {
+      // 已提交的重置使旧上下文中尚未完成的技能校验和压缩重试失效。
+      cancelPendingSkillChecks(session.id);
+      if (pendingCompactRetries.get(session.id)?.skillBindings) pendingCompactRetries.delete(session.id);
+      userInput.reset(session.id);
+    },
     onPostCommitError: (sessionId, error, stage) => plog?.('ERROR', 'session_context_reset_post_commit_failed', {
       sessionId, stage, message: error instanceof Error ? error.message : String(error), stack: error instanceof Error ? error.stack : null,
     }),
@@ -332,7 +337,8 @@ export function setupProcessRunner(deps) {
   });
 
   // Message handler 通过 late-bound callback 访问后续初始化的 slash command。
-  const { handleMessage, submitMessage } = createProcessMessageHandler({
+  const { handleMessage, submitMessage, handleCheckedMessage, cancelPendingSkillChecks } = createProcessMessageHandler({
+    skillMenu: deps.skillMenu,
     activeProcesses,
     pendingSlashCommands,
     pendingCompactRetries,
@@ -435,7 +441,9 @@ export function setupProcessRunner(deps) {
     formatRuntimeError,
     getPrimaryViewer,
     hasLiveViewers,
-    handleMessage,
+    // 只有携带来源的重放需要重新查目录。自动 /compact 和其他内部消息仍走同步入口。
+    handleMessage: (ws, msg, options) => msg.skillBindings
+      ? handleCheckedMessage(ws, msg, options ?? {}) : handleMessage(ws, msg, options),
     isCodexCompactFailure,
     isCodexCompactionLostPrompt,
     isContextLimitError,
@@ -451,6 +459,8 @@ export function setupProcessRunner(deps) {
     handleRetryFailedSession,
     handleSteer,
   } = createRuntimeControls({
+    skillMenu: deps.skillMenu,
+    cancelPendingSkillChecks,
     contextReset,
     activeProcesses,
     codexAppServer,
@@ -1023,7 +1033,7 @@ export function setupProcessRunner(deps) {
     addViewer,
     isSessionClearing: contextReset.isResetting,
     handleAbort,
-    handleMessage,
+    handleMessage: handleCheckedMessage,
     submitMessage,
     handleSteer,
     handleRetryFailedSession,

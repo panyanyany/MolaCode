@@ -33,6 +33,7 @@ import { setupTunnel } from './srv/tunnel';
 import { setupUpdate } from './srv/update';
 import { importRelayReadHistory } from './srv/relay-session-history';
 import { setupRelaySessionActions } from './srv/relay-session-actions';
+import { createSkillMenu } from './srv/skill-menu-handler';
 import { setupWsDispatch } from './srv/ws-dispatch';
 import { readOpencodeProviderDirectory } from './srv/opencode-provider-directory';
 import { getOpencodeEffortVariants, listOpencodeModelRefs } from './src/shared/opencode-directory';
@@ -550,7 +551,16 @@ const {
   handleImportCodexSession,
 } = importApi;
 
+const skillMenu = createSkillMenu({
+  sessionsDir: SESSIONS_DIR, sessionStore, codexAppServer, wsSend,
+  broadcastUsage(update) {
+    for (const client of wss.clients) {
+      if (client.readyState === 1 && client.isAuthenticated === true) wsSend(client, { type: 'skill_usage', ...update });
+    }
+  },
+});
 const processRunnerApi = setupProcessRunner({
+  skillMenu,
   initialHistoryCount: INITIAL_HISTORY_COUNT,
   activeProcesses,
   rootDir: ROOT_DIR,
@@ -879,6 +889,7 @@ const relaySessionActions = setupRelaySessionActions({loadSession,saveSession,ws
   importHistory:(session:any,id:string,events:any[])=>{const changed=importRelayReadHistory(session,id,events,(entry:any,event:any)=>runtimeServices.runtime.processCodexEvent(entry,event,session.id),{live:activeProcesses.has(session.id)});saveSession(session);if(changed)processRunnerApi.broadcastResetSnapshot(session);},
   activeProcesses,isSessionClearing:processRunnerApi.isSessionClearing});
 const dispatchWsMessage = setupWsDispatch({
+  skillMenu,
   handleDiagnosticMessage: diagnosticsRuntime.handleDiagnosticMessage,
   handleDiagnosticDisconnect: diagnosticsRuntime.handleDiagnosticDisconnect,
   handleRelaySessionAction:relaySessionActions.handleRelaySessionAction,
@@ -1052,6 +1063,7 @@ server.on('close', () => {
   if (watchedStyleAssetInterval) clearInterval(watchedStyleAssetInterval);
   clearInterval(sessionCleanupInterval);
   clearInterval(logCleanupInterval);
+  skillMenu.close();
   sessionStore.close();
 });
 

@@ -9,6 +9,7 @@ import { chromium } from 'playwright';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const suites = {
+  'skill-composer-regression.js': ['session-traffic-fixture.ts', 8127],
   'files-media-regression.js': ['files-maintenance-fixture.ts', 8135],
   'files-maintenance-regression.js': ['files-maintenance-fixture.ts', 8135],
   'files-review-regression.js': ['files-maintenance-fixture.ts', 8135],

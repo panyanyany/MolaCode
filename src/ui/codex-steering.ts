@@ -1,3 +1,4 @@
+import type { SkillBinding } from '../shared/skill-menu';
 import { sessionState, composeState } from '../state';
 import { updateCachedSession } from '../session/cache';
 import { logCodexSteeringDebug } from './session-debug';
@@ -14,9 +15,10 @@ interface SteeringSnapshot {
 }
 
 interface SteeringOptions {
+  skillBindings?: SkillBinding[];
   nextLocalId: (prefix: string) => string;
   appendUserMessage: typeof appendUserMessage;
-  send: (message: { type: 'steer'; text: string; sessionId: string; clientMessageId: string }) => void;
+  send: (message: { type: 'steer'; text: string; sessionId: string; clientMessageId: string; skillBindings?: SkillBinding[] }) => void;
 }
 
 /** 统一追加消息身份、时间与插入位置；普通发送不经过此入口。 */
@@ -98,6 +100,7 @@ export function sendRuntimeSteeringMessage(sessionId: string, text: string, opti
   });
   options.send({
     type: 'steer',
+    ...(options.skillBindings?.length ? { skillBindings: options.skillBindings } : {}),
     text,
     sessionId,
     clientMessageId,

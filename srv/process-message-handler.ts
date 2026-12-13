@@ -3,6 +3,7 @@
 import crypto from 'node:crypto';
 import { normalizeServerAgent } from './agent-registry';
 import type { MessageSubmissionResult } from './message-submission';
+import { createSkillCheckQueue, type PreparedSkills, type SkillMenuService } from './skill-menu-handler';
 import type { CodexTurnRequest } from './codex-turn-input';
 import { bindSessionView, detachSessionView } from './session-view';
 import { createMessageId } from './message-identity';
@@ -25,6 +26,7 @@ import { appendAttachmentPromptContext, partitionAttachmentsByKind } from './att
 import type { PlogFn, RuntimeEntryLike, SessionLike, ViewerLike } from './process-runner-types';
 
 type MessageHandlerDeps = {
+  skillMenu?: SkillMenuService;
   activeProcesses: Map<string, RuntimeEntryLike>;
   pendingSlashCommands: Map<string, Record<string, any>>;
   pendingCompactRetries: Map<string, Record<string, any>>;
@@ -124,6 +126,8 @@ export function createProcessMessageHandler(deps: MessageHandlerDeps) {
     msg: Record<string, any>,
     options: {
       requireExistingSession?: boolean;
+      prepared?: PreparedSkills;
+      expectedSettingsRevision?: number;
       subscribeToSession?: boolean;
       hideInHistory?: boolean;
       forceThreadCarryover?: boolean;
@@ -131,10 +135,13 @@ export function createProcessMessageHandler(deps: MessageHandlerDeps) {
       carryoverHistoryMessages?: any[] | null;
     } = {},
   ) {
+    const skills = options.prepared?.skills;
     let persisted = false;
     // 对外仍发送原协议消息，内部调用直接读取相同拒绝原因。
     const rejectMessage = (viewer: ViewerLike, payload: Record<string, any>): MessageSubmissionResult => {
-      wsSend(viewer, payload);
+      wsSend(viewer, skills?.length && msg.clientMessageId ? {
+        ...payload, type: 'error', code: 'skill_rejected', clientMessageId: msg.clientMessageId,
+      } : payload);
       return { accepted: false, persisted, reason: payload.message };
     };
     const {
@@ -172,6 +179,12 @@ export function createProcessMessageHandler(deps: MessageHandlerDeps) {
     }
 
     if (!session && options.requireExistingSession) return rejectMessage(ws, { type: 'error', message: '会话不存在或已删除', sessionId });
+    if (options.expectedSettingsRevision !== undefined && (session?.settingsRevision ?? 0) !== options.expectedSettingsRevision) {
+      return rejectMessage(ws, { type: 'error', message: '会话设置已改变，请确认后重新发送。', sessionId });
+    }
+    if (skills?.length && (!session || getSessionAgent(session) !== options.prepared.agent)) {
+      return rejectMessage(ws, { type: 'error', message: '会话已变更，请重新确认技能来源。', sessionId });
+    }
     if (!session) {
       const firstAttachment = resolvedAttachments[0];
       const titlePrefix = firstAttachment?.kind === 'file' ? '文件' : '图片';
@@ -331,9 +344,10 @@ export function createProcessMessageHandler(deps: MessageHandlerDeps) {
         ...buildSessionRuntimeMeta(session),
       });
     }
-    if (!hideInHistory && (!isSystemCommand || normalizedText !== '/compact') && getRuntimeSessionId(session)) {
+    if (!hideInHistory && (!isSystemCommand || normalizedText !== '/compact') && (skills?.length || getRuntimeSessionId(session))) {
       pendingCompactRetries.set(session.id, {
         text: textValue,
+        ...(skills?.length ? { skillBindings: options.prepared.skillBindings } : {}),
         mode: session.permissionMode || 'yolo',
         reason: 'normal',
         autoRetryCount: 0,
@@ -432,7 +446,12 @@ export function createProcessMessageHandler(deps: MessageHandlerDeps) {
       && (!isSystemCommand || normalizedText === '/compact')) {
       if (startCodexAppServerTurn(ws, session, spawnSpec, {
         text: runtimeInputText, clientMessageId, attachments: resolvedImages,
+        ...(skills?.length ? { skills } : {}),
       }, acknowledgeCarryover)) return { accepted: true, sessionId: session.id };
+      // exec 无法绑定同名技能的原生路径，禁止把已选择来源的请求降级成普通文字。
+      if (skills?.length) {
+        return rejectMessage(ws, { type: 'error', message: '当前发送通道无法指定技能，请稍后重试。', sessionId });
+      }
     }
 
     if (sessionAgent === 'opencode' && deps.startOpenCodeTurn) {
@@ -569,14 +588,47 @@ export function createProcessMessageHandler(deps: MessageHandlerDeps) {
     return { accepted: true, sessionId: session.id };
   }
 
-  /** 内部普通消息沿用同一业务入口，不创建浏览器连接，也不事后查询历史猜测结果。 */
-  function submitMessage(msg: { sessionId: string; text: string; clientMessageId: string }): MessageSubmissionResult {
+  /** 后台提交不占用浏览器当前的会话订阅。 */
+  function submitDetached(msg: Record<string, any>, options: Parameters<typeof handleMessage>[2] = {}): MessageSubmissionResult {
     const viewer: ViewerLike = { sessionEventAcks: new Map() };
-    try { return handleMessage(viewer, msg, { requireExistingSession: true }); }
+    try { return handleMessage(viewer, msg, { ...options, requireExistingSession: true }); }
     finally { detachSessionView(wsSessionMap, activeProcesses, viewer, msg.sessionId); }
   }
 
+  /** 内部普通消息沿用同一业务入口，不创建浏览器连接，也不事后查询历史猜测结果。 */
+  function submitMessage(msg: { sessionId: string; text: string; clientMessageId: string }): MessageSubmissionResult {
+    return submitDetached(msg);
+  }
+
+  const checks = createSkillCheckQueue<string>(deps.skillMenu, deps.skillMenu?.settingsRevision);
+
+  /** 网页发送与已绑定来源的压缩重放共用校验。重放不冒充新的用户消息。 */
+  function handleCheckedMessage(ws: ViewerLike, msg: Record<string, any>, replay?: Parameters<typeof handleMessage>[2]) {
+    const sessionId = String(msg.sessionId || '').trim();
+    const initialView = wsSessionMap.get(ws);
+    const reject = (message: string, persisted?: boolean) => {
+      wsSend(ws, { type: 'error', ...(replay ? {} : { code: 'skill_rejected' }), message,
+        sessionId: msg.sessionId, clientMessageId: msg.clientMessageId });
+      return { accepted: false, persisted, reason: message };
+    };
+    return checks.run(sessionId, msg, (prepared, expectedSettingsRevision) => {
+      // 用户在目录校验期间可能已切换会话，后台处理不应夺回订阅。
+      const moved = wsSessionMap.get(ws) !== initialView || ws.readyState === 3;
+      let submission;
+      try {
+        const options = { ...replay, requireExistingSession: true, prepared, expectedSettingsRevision };
+        submission = moved ? submitDetached(msg, options) : handleMessage(ws, msg, options);
+      } catch (error) {
+        plog?.('ERROR', 'skill_submission_failed', { sessionId, error: String(error) });
+        return reject('消息发送异常，请检查会话状态后重试。');
+      }
+      // 消息写入历史后仍可能被拒绝，唯一计次点为服务端受理。
+      if (!replay && submission?.accepted === true) prepared?.recordAccepted();
+      return submission;
+    }, message => reject(message, false)) ?? handleMessage(ws, msg, replay);
+  }
+
   return {
-    handleMessage, submitMessage,
+    handleMessage, submitMessage, handleCheckedMessage, cancelPendingSkillChecks: checks.cancel,
   };
 }

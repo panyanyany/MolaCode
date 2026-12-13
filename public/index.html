@@ -182,6 +182,7 @@
                 <div id="quick-message-group-tabs" class="quick-message-group-tabs" role="tablist" aria-label="快捷消息分组"></div>
                 <div id="quick-message-list" class="quick-message-list"></div>
               </div>
+              <div id="skill-menu-panel" class="quick-message-panel skill-menu-panel" hidden aria-label="技能菜单" role="region"></div>
               <div id="model-picker-panel" class="quick-message-panel model-picker-panel" hidden aria-label="会话模型"></div>
               <div id="mode-control-panel" class="quick-message-panel composer-session-panel" hidden aria-label="权限模式"></div>
               <div id="effort-control-panel" class="quick-message-panel composer-session-panel" hidden aria-label="思考强度"></div>
@@ -190,6 +191,12 @@
                 <button id="quick-message-toggle" class="quick-message-toggle input-toolbar-btn" title="快捷消息" aria-label="快捷消息" type="button" aria-expanded="false">
                   <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
                     <path d="M13 2L4 14h7l-1 8 9-12h-7l1-8z"></path>
+                  </svg>
+                </button>
+                <button id="skill-toggle" class="input-toolbar-btn" title="技能" aria-label="技能" type="button" aria-expanded="false" aria-controls="skill-menu-panel">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M10 4c1.2 6.5 2.5 7.8 9 9-6.5 1.2-7.8 2.5-9 9-1.2-6.5-2.5-7.8-9-9 6.5-1.2 7.8-2.5 9-9Z"></path>
+                    <path d="M19 2v6m-3-3h6"></path>
                   </svg>
                 </button>
                 <button id="command-toggle" class="command-toggle input-toolbar-btn" title="指令" aria-label="指令" type="button" aria-expanded="false" aria-controls="cmd-menu">

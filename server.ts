@@ -1030,6 +1030,7 @@ function shutdown(signal: string): void {
   diagnosticsRuntime.dispose();
   clearInterval(processMonitor);
   codexAppServer.closeAll();
+  processRunnerApi.closeNativeHistoryGc();
   const runtimesClosed = Promise.all([processRunnerApi.closeOpenCodeServices(), processRunnerApi.closeAgyServices()]);
   // 立即接住拒绝，避免等待 HTTP close 时触发 unhandled；最终结果在下方统一记录并决定退出码。
   void runtimesClosed.catch(() => {});

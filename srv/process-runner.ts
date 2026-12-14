@@ -46,6 +46,7 @@ import { createProcessSlashCommands } from './process-slash-commands';
 import { createSessionContextReset } from './session-context-reset';
 import { createSessionClearer } from './session-clear';
 import { createAgentHistoryDeleter } from './agent-history';
+import { createNativeHistoryGc } from './native-history-gc';
 import { createProcessMessageHandler } from './process-message-handler';
 import { describeUnavailableEffort } from './session-effort-fallback';
 import { createCodexTurnStarter } from './codex-turn-starter';
@@ -306,7 +307,7 @@ export function setupProcessRunner(deps) {
   const contextReset = createSessionContextReset({
     activeProcesses, loadSession, saveSession, clearRuntimeSessionId,
     stopRuntime: async (session) => {
-      await agySettings.wait(session.id);
+      await agySettings.cancel(session.id);
       await codexAppServer.closeAndWait(session.id);
     },
     onCommitted: (session) => {
@@ -320,12 +321,30 @@ export function setupProcessRunner(deps) {
     }),
   });
 
-  // 清空会话与原生删除共用一个入口；保持异步期间的会话互斥，结束后再发布空权威快照。
+  // 持久化 Outbox 回收队列：把原生记录删除与会话清空解耦，服务启动时自动恢复未完成回收。
+  const deleteNativeHistory = createAgentHistoryDeleter({
+    deleteCodexThreads: (session, ids) => codexAppServer.deleteThreads(session, ids),
+  });
+  const nativeHistoryGc = createNativeHistoryGc({
+    sessionsDir,
+    deleteNativeHistory,
+    onError: (entry, error) => plog?.('WARN', 'native_history_gc_failed', {
+      sessionId: entry.sessionId,
+      agent: entry.agent,
+      nativeId: entry.nativeId,
+      attempts: entry.attempts,
+      ...(entry.abandoned ? { abandoned: true } : {}),
+      message: error instanceof Error ? error.message : String(error),
+      stack: error instanceof Error ? error.stack : null,
+    }),
+  });
+  nativeHistoryGc.recoverPending();
+
+  // 清空会话与原生删除解耦；本地重置与 Outbox 落盘持有会话互斥，结束后再发布空权威快照。
   const sessionClearer = createSessionClearer({
     contextReset, sessionsDir, attachmentsDir, rootDir, sessionStore, sessionEventStore,
-    deleteNativeHistory: createAgentHistoryDeleter({
-      deleteCodexThreads: (session, ids) => codexAppServer.deleteThreads(session, ids),
-    }),
+    deleteNativeHistory,
+    nativeHistoryGc,
     publish(session) {
       for (const client of getAuthenticatedClients()) {
         wsSend(client, { type: 'session_cleared', sessionId: session.id });
@@ -1019,6 +1038,7 @@ export function setupProcessRunner(deps) {
     contextReset,
     closeOpenCodeServices: () => openCodeStarter.closeAll(),
     closeAgyServices: () => Promise.all([agyStarter.closeAll(), agySettings.closeAll()]),
+    closeNativeHistoryGc: () => nativeHistoryGc.close(),
     getCachedAgyOptions,
     warmupAgyOptions: () => {
       if (deps.agyOptionsCachePath) {

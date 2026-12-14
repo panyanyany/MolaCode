@@ -435,6 +435,30 @@ test('Codex 原生清理等待旧进程退出，维护连接不建立或恢复�
   assert.equal(manager.getState(session.id), null);
 });
 
+test('Codex 后台 Outbox 删除旧线程时使用隔离维护连接，不干扰同会话新开启的活跃回合', async () => {
+  const processes: FakeProcess[] = [];
+  const manager = createCodexAppServerManager({ spawnProcess: () => {
+    const proc = new FakeProcess();
+    const respond = proc.respond.bind(proc);
+    proc.respond = message => {
+      if (message.method === 'thread/delete') proc.emitLine({ id: message.id, result: {} });
+      else respond(message);
+    };
+    proc.kill = signal => { proc.killSignals.push(signal || ''); queueMicrotask(() => proc.emit('close', 0, signal)); };
+    processes.push(proc); return proc;
+  } });
+  const activeSession = { id: 'reused-session', cwd: '/tmp', codexThreadId: 'thread-new' };
+  await manager.startTurn(activeSession, {}, 'new prompt', 'message-new');
+  // 后台回收同一会话清空前遗留的旧线程 thread-old，绝不能杀掉正在运行的新回合进程。
+  await manager.deleteThreads({ id: 'reused-session', cwd: '/tmp' }, ['thread-old']);
+  assert.equal(processes.length, 2);
+  assert.deepEqual(processes[0].killSignals, []);
+  assert.notEqual(manager.getState('reused-session'), null);
+  assert.deepEqual(processes[1].requests.map(r => r.method), ['initialize', 'initialized', 'thread/delete']);
+  assert.deepEqual(processes[1].killSignals, ['SIGTERM']);
+  manager.closeAll();
+});
+
 test('Codex app-server preserves a non-zero exit code and signal', async () => {
   const fakeProcess = new FakeProcess();
   const errors: Error[] = [];

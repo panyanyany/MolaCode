@@ -881,17 +881,25 @@ export function createCodexAppServerManager(options = {}) {
     }
   }
 
-  /** 删除前等待旧进程退出；维护连接只 initialize/delete，不 resume/start/turn，不触发模型任务。 */
+  let deleteConnectionSeq = 0;
+
+  /** 使用冒号隔离键创建临时维护连接，仅关闭正持有目标线程的旧进程，避免后台回收误杀清空后新开的活跃回合。 */
   async function deleteThreads(session, ids) {
-    close(session.id);
-    await waitForClosed(session.id);
-    const state = getOrCreate(session);
+    const idSet = new Set(ids);
+    const active = sessions.get(session.id);
+    const activeThreadId = active?.turnState?.snapshot?.threadId || active?.session?.codexThreadId || null;
+    if (active && activeThreadId && idSet.has(activeThreadId)) {
+      close(session.id);
+      await waitForClosed(session.id);
+    }
+    const maintenanceId = `delete:${session.id}:${++deleteConnectionSeq}`;
+    const state = getOrCreate({ ...session, id: maintenanceId }, { skillsOnly: true });
     try {
       await state.ready;
       await deleteCodexThreadRecords((method, params) => request(state, method, params), ids);
     } finally {
-      close(session.id);
-      await waitForClosed(session.id);
+      close(maintenanceId);
+      await waitForClosed(maintenanceId);
     }
   }
 

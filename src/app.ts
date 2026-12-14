@@ -621,7 +621,18 @@ const commandPickerController = createCommandPickerController({
   getCurrentAgent: () => sessionState.currentAgent,
   getCurrentSessionId: () => sessionState.currentSessionId,
   getCurrentMode: () => sessionState.currentMode,
-  sendMessagePayload: (payload) => send(payload),
+  sendMessagePayload: (payload) => {
+    if (
+      payload.text === '/clear'
+      && payload.sessionId
+      && !composeState.isGenerating
+      && !sessionState.currentSessionRunning
+      && connectionState.ws?.readyState === WebSocket.OPEN
+    ) {
+      showToast('正在清理会话…');
+    }
+    send(payload);
+  },
   openAgyModelPicker: () => {
     if (!modelPickerController.isPanelOpen()) modelPickerController.open();
   },

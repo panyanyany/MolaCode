@@ -309,6 +309,14 @@ export function createAgySettingsController(deps: Dependencies) {
     await tasks.get(id)?.result.catch(() => {});
   }
 
+  /** 主动中止当前会话正在进行的设置探测/核验并等待退出，避免重置或清理干等数秒。 */
+  async function cancel(id: string): Promise<void> {
+    const task = tasks.get(id);
+    if (!task) return;
+    await task.close();
+    await task.result.catch(() => {});
+  }
+
   /** 服务退出期间中止查询并等待所有子进程结束。 */
   async function closeAll(): Promise<void> {
     closing = true;
@@ -319,5 +327,5 @@ export function createAgySettingsController(deps: Dependencies) {
     }));
   }
 
-  return { open, resolveForView, getCached, remember, probeDefaultOptions, warmupDefaults, wait, closeAll };
+  return { open, resolveForView, getCached, remember, probeDefaultOptions, warmupDefaults, wait, cancel, closeAll };
 }

@@ -43,17 +43,19 @@ async function fixture(run: (f: any) => Promise<void>) {
   deps.contextReset = createSessionContextReset(deps);
   const clearer = createSessionClearer(deps);
   try { await run({ root, sessionsDir, attachmentsDir, session, save, calls, deps, clearer, active }); }
-  finally { await rm(root, { recursive: true, force: true }); }
+  finally { clearer.close(); await rm(root, { recursive: true, force: true }); }
 }
 import { readFileSync as requireRead, writeFileSync as requireWrite } from 'node:fs';
 
-test('/clear 删除全部关联线程和独属资源，保留共享附件与会话配置、事件序号', async () => fixture(async f => {
-  await f.clearer.clear('session-1');
+test('/clear 立即清空会话与独属资源并保留配置，原生记录通过 Outbox 后台异步回收', async () => fixture(async f => {
+  const result = await f.clearer.clear('session-1');
+  assert.equal(result.queuedNativeDeletions, 2);
   const saved = JSON.parse(await readFile(join(f.sessionsDir, 'session-1.json'), 'utf8'));
   assert.equal(saved.model, 'custom-model'); assert.equal(saved.reasoningEffort, 'high');
   assert.deepEqual(saved.messages, []); assert.equal(saved.title, '保留标题'); assert.equal(saved.cwd, f.root);
   assert.equal(saved.pendingThreadCarryover, undefined); assert.equal(saved.codexThreadId, null); assert.ok(saved.eventSequence > f.session.eventSequence);
-  assert.deepEqual(f.calls, ['stop', 'codex:thread-old', 'codex:thread-other', 'publish']);
+  await f.clearer.gc.drain({ force: true, sessionId: 'session-1' });
+  assert.deepEqual(f.calls, ['stop', 'publish', 'codex:thread-old', 'codex:thread-other']);
   await assert.rejects(access(join(f.attachmentsDir, 'owned.png')));
   await access(join(f.attachmentsDir, 'shared.png'));
   await assert.rejects(access(join(f.sessionsDir, '_generated-images', 'session-1')));
@@ -61,16 +63,34 @@ test('/clear 删除全部关联线程和独属资源，保留共享附件与会�
   assert.ok(log.length < 1000); assert.equal(JSON.parse(log).type, 'session_checkpoint');
 }));
 
-test('原生删除失败保留消息与线程身份，支持再次重试且暴露原始原因', async () => fixture(async f => {
+test('原生删除失败或慢速不阻塞会话清空，待删记录落盘 Outbox 且支持后续及重启后幂等回收', async () => fixture(async f => {
   const failure = new Error('native deletion failed');
   f.deps.deleteNativeHistory = async () => { throw failure; };
-  await assert.rejects(f.clearer.clear('session-1'), error => error === failure);
+  const result = await f.clearer.clear('session-1');
   assert.equal(f.clearer.isClearing('session-1'), false);
-  assert.equal(f.deps.loadSession('session-1').codexThreadId, 'thread-old');
-  assert.equal(f.deps.loadSession('session-1').messages.length, 1);
-  f.deps.deleteNativeHistory = async () => {};
-  await f.clearer.clear('session-1');
+  // 本地会话已立刻清空并解绑，用户可直接开启新上下文。
+  assert.equal(f.deps.loadSession('session-1').codexThreadId, null);
   assert.equal(f.deps.loadSession('session-1').messages.length, 0);
+  assert.equal(result.queuedNativeDeletions, 2);
+  await f.clearer.gc.drain({ force: true, sessionId: 'session-1' });
+  assert.equal(f.clearer.gc.listPending().length, 2);
+
+  // 模拟服务重启：用同一个 sessionsDir 新建 Outbox 队列，仍能恢复并回收全部遗留记录。
+  const { createNativeHistoryGc } = await import('../../srv/native-history-gc');
+  const recovered: string[] = [];
+  const restartedGc = createNativeHistoryGc({
+    sessionsDir: f.sessionsDir,
+    deleteNativeHistory: async (_s, targets) => { recovered.push(...targets.map(t => `${t.agent}:${t.id}`)); },
+  });
+  try {
+    const drained = await restartedGc.drain({ force: true });
+    assert.equal(drained.deleted, 2);
+    assert.equal(drained.pending, 0);
+    assert.deepEqual(recovered.sort(), ['codex:thread-old', 'codex:thread-other']);
+    assert.equal(restartedGc.listPending().length, 0);
+  } finally {
+    restartedGc.close();
+  }
 }));
 
 test('共享线程与活动任务在任何删除副作用之前拒绝', async () => fixture(async f => {
@@ -82,8 +102,8 @@ test('共享线程与活动任务在任何删除副作用之前拒绝', async ()
 }));
 
 test('清理期间标记互斥，拒绝重复清理；中途删除的会话不得复活', async () => fixture(async f => {
-  let release: () => void;
-  f.deps.deleteNativeHistory = () => new Promise<void>(resolve => { release = resolve; });
+  let release!: () => void;
+  f.deps.stopRuntime = () => new Promise<void>(resolve => { release = resolve; });
   const pending = f.clearer.clear('session-1');
   assert.equal(f.clearer.isClearing('session-1'), true);
   await assert.rejects(f.clearer.clear('session-1'), /清理/);
@@ -108,7 +128,7 @@ test('损坏附件元数据或越界路径不得静默成功，保留正文用�
 test('清理与实时同步分别返回结果，同步失败仍完成资源清理和日志压缩', async () => fixture(async f => {
   f.deps.publish = () => false;
   const result = await f.clearer.clear('session-1');
-  assert.deepEqual(result, { synchronized: false });
+  assert.deepEqual(result, { synchronized: false, queuedNativeDeletions: 2 });
   assert.deepEqual(f.deps.loadSession('session-1').messages, []);
   assert.equal(f.clearer.isClearing('session-1'), false);
   const log = await readFile(join(f.sessionsDir, 'session-1.events.ndjson'), 'utf8');
@@ -141,7 +161,7 @@ test('事件压缩失败独立于广播结果，保留已提交空历史并支�
   const events = f.deps.sessionEventStore;
   f.deps.sessionEventStore = { compact: () => { throw failure; } };
   const result = await f.clearer.clear('session-1');
-  assert.deepEqual(result, { synchronized: true, maintenanceFailed: true });
+  assert.deepEqual(result, { synchronized: true, maintenanceFailed: true, queuedNativeDeletions: 2 });
   assert.deepEqual(f.deps.loadSession('session-1').messages, []);
   assert.deepEqual(errors, [{ id: 'session-1', error: failure, stage: 'afterCommit' }]);
   assert.equal(f.clearer.isClearing('session-1'), false);
@@ -153,8 +173,14 @@ test('广播抛错仍执行事件压缩，错误阶段保持 publish', async () 
   const errors: any[] = [];
   f.deps.onPostCommitError = (_id: string, error: unknown, stage: string) => errors.push({ error, stage });
   f.deps.publish = () => { throw new Error('broadcast failed'); };
-  assert.deepEqual(await f.clearer.clear('session-1'), { synchronized: false });
+  assert.deepEqual(await f.clearer.clear('session-1'), { synchronized: false, queuedNativeDeletions: 2 });
   assert.equal(errors[0].stage, 'publish');
   const log = await readFile(join(f.sessionsDir, 'session-1.events.ndjson'), 'utf8');
   assert.equal(JSON.parse(log).type, 'session_checkpoint');
+}));
+
+test('saveSession 失败中止清理时不得向 Outbox 写入待删原生记录', async () => fixture(async f => {
+  f.deps.saveSession = () => { throw new Error('disk full'); };
+  await assert.rejects(f.clearer.clear('session-1'), /disk full/);
+  assert.equal(f.clearer.gc.listPending().length, 0);
 }));

@@ -3,7 +3,8 @@ import test from 'node:test';
 import { mkdtemp, mkdir, writeFile, rm, access, symlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { createAgentHistoryDeleter } from '../../srv/agent-history';
+import { createAgentHistoryDeleter, getNativeHistoryPolicyKind } from '../../srv/agent-history';
+import { SERVER_AGENT_IDS } from '../../srv/agent-registry';
 import { deleteCodexThreadRecords } from '../../srv/codex-history-delete';
 
 /** 原生文件隔离到临时 HOME，子进程调用记录参数，不执行用户的实际删除。 */
@@ -85,4 +86,30 @@ test('显式 Codex/Claude 根目录无需 HOME；仅默认根缺失时拒绝', a
   assert.deepEqual(f.calls[0].ids, ['thread-1']);
   const missing = createAgentHistoryDeleter({ ...f.deps, env: {} });
   await assert.rejects(missing({ id: 'web-1' }, [{ agent: 'codex', id: 'thread-1' }]), /codex.*HOME/);
+}));
+
+test('Antigravity 调用 agy conversations clean 精确删除并支持 not found 幂等，Relay 显式只解绑', async () => fixture(async f => {
+  for (const agent of SERVER_AGENT_IDS) {
+    assert.notEqual(getNativeHistoryPolicyKind(agent), 'unknown');
+  }
+  assert.equal(getNativeHistoryPolicyKind('relay'), 'detach');
+  assert.equal(getNativeHistoryPolicyKind('agy'), 'delete');
+
+  const remove = createAgentHistoryDeleter({ ...f.deps, env: { ...f.deps.env, WEBCODING_AGY_COMMAND: '/custom/agy' } });
+  await remove({ id: 'web-1' }, [{ agent: 'agy', id: 'conv-123' }, { agent: 'relay', id: 'relay-1' }]);
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.calls[0].command, '/custom/agy');
+  assert.deepEqual(f.calls[0].args, ['conversations', 'clean', '--yes', 'conv-123']);
+
+  // 精确 not found 视为幂等成功。
+  const missingOk = createAgentHistoryDeleter({
+    ...f.deps,
+    run: async () => { throw Object.assign(new Error('not found'), { code: 1, stderr: 'Error: conversation "conv-123" not found\n' }); },
+  });
+  await missingOk({ id: 'web-1' }, [{ agent: 'agy', id: 'conv-123' }]);
+
+  // 非 not found 错误必须原样暴露。
+  const boom = Object.assign(new Error('io error'), { code: 1, stderr: 'permission denied' });
+  const failing = createAgentHistoryDeleter({ ...f.deps, run: async () => { throw boom; } });
+  await assert.rejects(failing({ id: 'web-1' }, [{ agent: 'agy', id: 'conv-123' }]), error => error === boom);
 }));

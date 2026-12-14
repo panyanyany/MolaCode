@@ -3,6 +3,7 @@
 import { projectSessionSettings } from './session-settings';
 import { markPendingThreadCarryover } from './session-thread-carryover';
 import type { SessionContextReset } from './session-context-reset';
+import type { SessionClearResult } from './session-clear';
 import { planRebuildSession } from './rebuild-session';
 import { clearUnavailableEffort } from './session-effort-fallback';
 import { summarizeRebuildRequestedPayload } from './reply-history-debug';
@@ -15,7 +16,7 @@ type SlashCommandDeps = {
   getSessionAgent: (session: SessionLike | null) => string;
   wsSend: (viewer: ViewerLike, message: Record<string, any>) => void;
   contextReset: SessionContextReset;
-  clearSessionHistory: (sessionId: string) => Promise<{ synchronized: boolean; maintenanceFailed?: boolean } | void>;
+  clearSessionHistory: (sessionId: string) => Promise<SessionClearResult | void>;
   saveSession: (session: SessionLike) => void;
   sessionModelLabel: (session: SessionLike) => string;
   buildSessionRuntimeMeta: (session: SessionLike) => Record<string, any>;
@@ -89,13 +90,17 @@ export function createProcessSlashCommands(deps: SlashCommandDeps) {
           }
           return clearSessionHistory(session.id).then((result) => {
             sendSessionList(ws);
-            wsSend(ws, { type: 'system_message', message: result && result.maintenanceFailed
-              ? '会话及关联的 Agent 原生记录已清除，但历史事件日志压缩失败，请再次执行 /clear 重试，并检查服务日志。'
+            const hasQueuedNative = Boolean(result && result.queuedNativeDeletions);
+            const prefix = hasQueuedNative ? '会话已清空（关联原生记录后台清理中）' : '会话及关联的 Agent 原生记录已清除';
+            const message = result && result.maintenanceFailed
+              ? `${prefix}，但历史事件日志压缩失败，请再次执行 /clear 重试，并检查服务日志。`
               : result && result.synchronized === false
-              ? '会话及关联的 Agent 原生记录已清除，但实时同步失败，请重新载入会话。'
-              : '会话及关联的 Agent 原生记录已清除，上下文已重置。', sessionId: session.id });
+              ? `${prefix}，但实时同步失败，请重新载入会话。`
+              : hasQueuedNative
+              ? '会话已清空，上下文已重置，关联的 Agent 原生记录正在后台清理。'
+              : '会话及关联的 Agent 原生记录已清除，上下文已重置。';
+            wsSend(ws, { type: 'system_message', message, sessionId: session.id });
           }).catch(error => {
-            // 不能吞掉删除错误后继续清空身份；部分文件可能已删除，保留目标后可幂等重试。
             console.error('[session-clear] failed', { sessionId: session.id }, error);
             wsSend(ws, { type: 'system_message', sessionId: session.id,
               message: `清理未全部完成：${error instanceof Error ? error.message : String(error)}。可再次执行 /clear 重试。` });

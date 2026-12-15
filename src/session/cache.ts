@@ -23,6 +23,7 @@ import { persistSessionCache, readPersistedSessionCache, removePersistedSessionC
 import type { SettingsRuntime } from './settings-query';
 import type { SessionCacheEntry, CachedSessionSnapshot } from './session-cache-types';
 import { mergeSettings, sessionSettings, type SessionSettings } from '../shared/session-settings';
+import { resolveSessionDisplayModel } from '../shared/turn-model';
 import type { ChatMessage } from '../ui/chat/types';
 import { assessSessionCache } from './session-cache-read-policy';
 import { estimateSessionSnapshotWeight } from './session-cache-weight';
@@ -191,8 +192,8 @@ export function normalizeActiveRuntime(runtime: any, fallbackAgent: string, fall
 
 export function normalizeSessionSnapshot(payload: any, options: { complete?: boolean; preferIncomingMessages?: boolean } = {}): CachedSessionSnapshot {
   const payloadDisplayModel = typeof payload?.displayModel === 'string' ? payload.displayModel.trim() : '';
-  const normalizedRuntime = normalizeActiveRuntime(payload.activeRuntime, payload.agent, payloadDisplayModel || payload.model || '');
   const payloadModel = typeof payload?.model === 'string' ? payload.model.trim() : '';
+  const normalizedRuntime = normalizeActiveRuntime(payload.activeRuntime, payload.agent, payloadModel || payloadDisplayModel || '');
   const incomingMessages = cloneMessages(payload.messages || []);
   const messages = options.preferIncomingMessages
     ? incomingMessages
@@ -260,7 +261,11 @@ export function normalizeSessionSnapshot(payload: any, options: { complete?: boo
     codexProviderOverride: payload.codexProviderOverride ?? null,
     claudeProviderOverride: payload.claudeProviderOverride ?? null,
     ...(agent === 'agy' && payload.agyOptions && typeof payload.agyOptions === 'object' ? { agyOptions: deepClone(payload.agyOptions) } : {}),
-    displayModel: payloadDisplayModel || normalizedRuntime?.displayModel || '',
+    displayModel: resolveSessionDisplayModel({
+      model: payloadModel,
+      displayModel: payloadDisplayModel,
+      activeRuntime: normalizedRuntime,
+    }),
     activeRuntime: normalizedRuntime,
     activeChannelKey: payload.activeChannelKey || normalizedRuntime?.channelKey || null,
     runtimeCount: Number.isFinite(payload.runtimeCount)
@@ -329,7 +334,7 @@ export function cacheSessionSnapshot(snapshot: CachedSessionSnapshot, options: {
     const incoming = sessionSettings(cachedSnapshot);
     const merged = mergeSettings(sessionSettings(previousSnapshot), incoming, true);
     if (merged.settingsRevision > incoming.settingsRevision || cachedSnapshot.agent === 'agy') {
-      Object.assign(cachedSnapshot, merged);
+      applySessionSettingsDraft(cachedSnapshot, merged);
     }
   }
   // 内容权威随条目固化：只有「本次是 lossy 且没有可保留的权威正文」时，正文才降级为 lossy。
@@ -384,6 +389,41 @@ export function updateCachedSession(sessionId: string, updater: (snapshot: Cache
   return nextSnapshot;
 }
 
+/**
+ * 统一的会话模型/设置归约写入口：
+ * 保证 `displayModel` 始终从规范真源 `model` 与最新 `activeRuntime` 派生，
+ * 并在空闲状态下清理上一回合遗留的 `turnModel`，避免旧模型泄漏到下一轮流式气泡。
+ */
+function applySessionSettingsDraft(
+  draft: CachedSessionSnapshot,
+  patch: Partial<SessionSettings>,
+  runtime?: SettingsRuntime,
+): void {
+  const previousModel = typeof draft.model === 'string' ? draft.model.trim() : '';
+  Object.assign(draft, patch, runtime);
+  const nextModel = typeof draft.model === 'string' ? draft.model.trim() : '';
+  if (runtime?.activeRuntime) {
+    draft.activeRuntime = deepClone(runtime.activeRuntime);
+  } else if (draft.activeRuntime && previousModel !== nextModel) {
+    // 乐观更新尚未返回新 runtime 时，同步当前 runtime 的模型派生值，防止旧 runtime.displayModel 反向覆盖新 model。
+    draft.activeRuntime = {
+      ...draft.activeRuntime,
+      model: nextModel,
+      explicitModel: nextModel,
+      displayModel: nextModel || draft.activeRuntime.defaultModel || '',
+    };
+  }
+  draft.displayModel = resolveSessionDisplayModel({
+    model: nextModel,
+    displayModel: previousModel !== nextModel ? '' : draft.displayModel,
+    activeRuntime: draft.activeRuntime,
+  });
+  // 运行中切换设置不得改写当前回合的 turnModel；仅在非运行态清除已过期的 turnModel。
+  if (!draft.isRunning && draft.turnModel) {
+    delete draft.turnModel;
+  }
+}
+
 /** 单独同步设置，不推进正文版本或清除 HTTP ETag。 */
 export function cacheSessionSettings(settings: SessionSettings, runtime?: SettingsRuntime): void {
   const { sessionId } = settings;
@@ -393,7 +433,20 @@ export function cacheSessionSettings(settings: SessionSettings, runtime?: Settin
   const next = mergeSettings(previous, settings);
   if (previous.settingsRevision > settings.settingsRevision) return;
   if (!runtime && JSON.stringify(previous) === JSON.stringify(next)) return;
-  entry.snapshot = cacheUpdates.produce(entry.snapshot, draft => { Object.assign(draft, next, runtime); });
+  entry.snapshot = cacheUpdates.produce(entry.snapshot, (draft) => {
+    applySessionSettingsDraft(draft, next, runtime);
+  });
+  entry.weight = estimateSessionSnapshotWeight(entry.snapshot);
+  if (!entry.snapshot.isRunning) persistSessionCache(sessionId, entry);
+}
+
+/** WS `model_changed` 旁路统一收口到同一设置归约逻辑，避免多处手写快照字段导致派生值失步。 */
+export function cacheSessionModelChange(sessionId: string, model: string, runtime?: SettingsRuntime): void {
+  const entry = sessionState.sessionCache.get(sessionId);
+  if (!entry) return;
+  entry.snapshot = cacheUpdates.produce(entry.snapshot, (draft) => {
+    applySessionSettingsDraft(draft, { model: model || '' }, runtime);
+  });
   entry.weight = estimateSessionSnapshotWeight(entry.snapshot);
   if (!entry.snapshot.isRunning) persistSessionCache(sessionId, entry);
 }

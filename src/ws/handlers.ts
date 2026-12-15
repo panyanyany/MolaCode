@@ -12,10 +12,16 @@ import {
 } from '../state';
 import {
   normalizeSessionSnapshot, normalizeActiveRuntime, cacheSessionSnapshot,
-  cloneMessages, updateCachedSession, reconcileSessionCacheWithSessions,
+  cloneMessages, updateCachedSession, cacheSessionModelChange, reconcileSessionCacheWithSessions,
   invalidateSessionCache,
   getSessionMeta, getAgentModeStorageKey, getSessionCacheDisposition, getSessionContentAuthority,
 } from '../session/cache';
+import { resolveStreamingDisplayModel } from '../shared/turn-model';
+import {
+  isAskQuestionToolSegment,
+  isDuplicateAskQuestionFallbackPrefix,
+  normalizeAskQuestionList,
+} from '../shared/ask-question-tool';
 import { rememberSessionPermissionMode, retainSessionPermissionModes } from '../session/session-permission-mode';
 import { markStreamingAssistantMessage, resolveTurnStartedAtIso } from '../session/streaming-placeholder';
 import { deepClone } from '../utils';
@@ -27,7 +33,7 @@ import { StreamingTurnReconciler, type StreamingCursor } from '../session/stream
 import { reconcileRunningAssistantState } from '../session/streaming-recovery-applier';
 import { streamingRenderScheduler } from '../ui/chat/streaming-render-scheduler';
 import { showToast, showBrowserNotification } from '../ui/toast';
-import { CUSTOM_MODEL_OPTION_VALUE, MODE_LABELS } from '../constants';
+import { CUSTOM_MODEL_OPTION_VALUE, MODE_LABELS, SESSION_INITIAL_PRELOAD_LIMIT } from '../constants';
 import {
   isCodexBubbleDebugEnabled,
   logCodexBubbleDebug,
@@ -236,14 +242,7 @@ function getPreviewQueueOptions() {
 }
 
 function streamingSnapshotDisplayModel(snapshot: any): string {
-  if (snapshot?.turnModel) return snapshot.turnModel.displayModel || snapshot.turnModel.model || '';
-  return String(
-    snapshot?.activeRuntime?.displayModel
-      || snapshot?.activeRuntime?.model
-      || snapshot?.displayModel
-      || snapshot?.model
-      || '',
-  ).trim();
+  return resolveStreamingDisplayModel(snapshot);
 }
 
 function ensureCachedStreamingAssistantMessage(snapshot: any): any {
@@ -545,12 +544,13 @@ function handleSessionListMessage(msg: any): void {
   _d!.renderSessionList();
   const preloadSessionIds: string[] = [];
   for (const session of (_d!.sessionState.sessions || [])) {
+    if (preloadSessionIds.length >= SESSION_INITIAL_PRELOAD_LIMIT) break;
     const sessionId = String(session?.id || '').trim();
     if (!sessionId || sessionId === _d!.sessionState.currentSessionId) continue;
     const cacheDisposition = getSessionCacheDisposition(sessionId);
     if (cacheDisposition === 'strong') continue;
     if (cacheDisposition === 'miss') previewQueue.forget(sessionId);
-    // 每次提交最新期望，队列统一处理成功去重、在途版本变化与完成后补取。
+    // 仅自动预热顶部活跃会话（Top-K），其余冷门会话交由悬停/聚焦意图按需预取，避免全量扫描挤爆缓存与抢占首屏带宽。
     preloadSessionIds.push(sessionId);
   }
   if (preloadSessionIds.length > 0) {
@@ -941,6 +941,26 @@ function applySessionInfoMessage(msg: any, isSnapshotRecovery = false): Snapshot
     forceRender: recoverMissingUserMessages,
     loadContext,
   });
+  // 服务端权威回合模型到达时立即同步到正在流式渲染的占位气泡，避免早期本地猜测值锁死底栏。
+  if (
+    !isStaleSnapshot
+    && msg.isRunning !== false
+    && preserveStreaming
+    && viewSnapshot.turnModel
+    && msg.sessionId === _d!.sessionState.currentSessionId
+  ) {
+    const syncedSnapshot = updateCachedSession(msg.sessionId, (cached) => {
+      cached.turnModel = deepClone(viewSnapshot.turnModel);
+      const lastMessage = Array.isArray(cached.messages) ? cached.messages[cached.messages.length - 1] : null;
+      if (lastMessage?.role === 'assistant' && lastMessage.status === 'streaming') {
+        Object.assign(lastMessage, viewSnapshot.turnModel);
+      }
+    });
+    const lastMessage = syncedSnapshot?.messages?.[syncedSnapshot.messages.length - 1];
+    if (lastMessage?.role === 'assistant' && lastMessage.status === 'streaming') {
+      _d!.updateStreamingAssistantMeta(lastMessage);
+    }
+  }
   // 问答挂载与运行态流式对账共用通过归属检查的正文，避免 preserveStreaming 吞掉服务端运行态进展。
   if (!isStaleSnapshot && shouldReplaceMessages) {
     const isAuthoritativeSnapshot = msg.orderedEvent === true || snapshot.authoritative === true;
@@ -1407,29 +1427,57 @@ function handleTextDeltaMessage(msg: ChatTextDelta): void {
       })),
     });
   }
-  if (phase !== 'process' && !separateTextSegment) _d!.composeState.pendingText += msg.text;
   if (phase !== 'process') _d!.recordStreamingDeltaMetrics(String(msg.text || '').length);
   const nowIso = new Date().toISOString();
+  let suppressAskFallbackStream = false;
+  let flushNonFallbackFromSegments = false;
   const updatedMessage = syncCachedStreamingState(msg.sessionId || _d!.sessionState.currentSessionId, (_snapshot, message) => {
     touchAssistantMessageTimes(message, nowIso);
     const segments = Array.isArray(message.segments) ? message.segments : [];
     const lastSegment = segments[segments.length - 1];
+    let targetSegment: any;
+    let previousText = '';
     if (!separateTextSegment && lastSegment?.type === 'text' && (!phase || lastSegment.phase === phase)) {
-      lastSegment.text = `${lastSegment.text || ''}${msg.text || ''}`;
+      previousText = String(lastSegment.text || '');
+      lastSegment.text = `${previousText}${msg.text || ''}`;
+      targetSegment = lastSegment;
     } else {
-      segments.push({ type: 'text', text: msg.text || '', ...(phase ? { phase } : {}),
-        ...(separateTextSegment ? { format: 'user-input-failure' } : {}) });
+      targetSegment = { type: 'text', text: msg.text || '', ...(phase ? { phase } : {}),
+        ...(separateTextSegment ? { format: 'user-input-failure' } : {}) };
+      segments.push(targetSegment);
     }
     message.segments = segments;
+    // 流式阶段实时检测紧跟在 Run ask_question 之后的 Antigravity 纯文本兜底：命中前缀时抑制渲染，
+    // 若后续增量转为真实补充正文，则通过整段重绘无缝补回，避免漏字。
+    if (!separateTextSegment && phase !== 'process') {
+      let prevIdx = segments.length - 2;
+      while (prevIdx >= 0 && segments[prevIdx]?.type === 'text' && !String(segments[prevIdx].text || '').trim()) {
+        prevIdx -= 1;
+      }
+      const prevSegment = prevIdx >= 0 ? segments[prevIdx] : null;
+      if (prevSegment && isAskQuestionToolSegment(prevSegment)) {
+        const questions = normalizeAskQuestionList(prevSegment.input);
+        if (isDuplicateAskQuestionFallbackPrefix(targetSegment.text, questions)) {
+          suppressAskFallbackStream = true;
+        } else if (previousText && isDuplicateAskQuestionFallbackPrefix(previousText, questions)) {
+          flushNonFallbackFromSegments = true;
+        }
+      }
+    }
   });
   if (separateTextSegment) {
     _d!.appendStreamingTextSegment(msg.text);
     return;
   }
-  if (phase === 'process' && updatedMessage?.segments) {
+  if (suppressAskFallbackStream) {
+    return;
+  }
+  if ((phase === 'process' || flushNonFallbackFromSegments) && updatedMessage?.segments) {
+    _d!.composeState.pendingText = '';
     _d!.renderStreamingSegments(updatedMessage.segments);
     return;
   }
+  _d!.composeState.pendingText += msg.text;
   _d!.scheduleRender();
 }
 
@@ -1455,7 +1503,10 @@ function handleToolStartMessage(msg: any): void {
   if (shouldIgnoreStreamingDelta(msg, 'tool_start')) return;
   if (!_d!.composeState.isGenerating) _d!.startGenerating('tool_start');
   if (_d!.composeState.pendingText) _d!.flushRender();
-  _d!.markStreamingProcessTextSegments();
+  // 结构化提问工具属于收尾交互内容，不应把其前面的结论正文降级为 process 灰态。
+  if (!isAskQuestionToolSegment({ type: 'tool_call', name: msg.name, input: msg.input })) {
+    _d!.markStreamingProcessTextSegments();
+  }
   // 渲染器直接读取工具对象；错误示范：只用 Map 键保存身份，更新生图卡片时 tool.id 会丢失。
   _d!.composeState.activeToolCalls.set(msg.toolUseId, { id: msg.toolUseId, name: msg.name, input: msg.input, kind: msg.kind || null, meta: msg.meta || null, done: false });
   const nowIso = new Date().toISOString();
@@ -1596,13 +1647,12 @@ function handleModelChangedMessage(msg: any): void {
     ? msg.runtimeCount
     : (normalizedRuntime?.runtimeCount || 0);
   if (_d!.sessionState.currentSessionId) {
-    updateCachedSession(_d!.sessionState.currentSessionId, (snapshot) => {
-      snapshot.model = msg.model || '';
-      snapshot.activeRuntime = normalizedRuntime ? deepClone(normalizedRuntime) : null;
-      snapshot.activeChannelKey = msg.activeChannelKey || normalizedRuntime?.channelKey || null;
-      snapshot.runtimeCount = Number.isFinite(msg.runtimeCount)
+    cacheSessionModelChange(_d!.sessionState.currentSessionId, msg.model || '', {
+      activeRuntime: normalizedRuntime ? deepClone(normalizedRuntime) : null,
+      activeChannelKey: msg.activeChannelKey || normalizedRuntime?.channelKey || null,
+      runtimeCount: Number.isFinite(msg.runtimeCount)
         ? msg.runtimeCount
-        : (normalizedRuntime?.runtimeCount || 0);
+        : (normalizedRuntime?.runtimeCount || 0),
     });
   }
   _d!.updateAgentScopedUI();
@@ -2107,4 +2157,19 @@ export function handleServerMessage(msg: unknown): void | SnapshotApplicationRes
   }
   const handler = SERVER_MESSAGE_HANDLERS[m?.type];
   if (typeof handler === 'function') return handler(m);
+}
+
+/** 意图驱动预取：侧边栏悬停/聚焦冷门会话时按需触发单条轻量预览，已缓存或当前会话直接跳过。 */
+export function requestSessionPreviewIntent(sessionId: string): void {
+  const safeId = String(sessionId || '').trim();
+  if (!safeId || !_d || safeId === _d.sessionState.currentSessionId) return;
+  if (getSessionCacheDisposition(safeId) !== 'miss') return;
+  const meta = getSessionMeta(safeId);
+  if (!meta) return;
+  // 缓存 miss 时需清除队列内旧 completed 记录，确保曾被淘汰的会话再次悬停仍可重新预取。
+  previewQueue.forget(safeId);
+  previewQueue.enqueue([{
+    id: safeId,
+    version: meta.updated ? `${meta.updated}:${!!meta.isRunning}` : null,
+  }], getPreviewQueueOptions());
 }

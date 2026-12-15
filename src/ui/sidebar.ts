@@ -2,6 +2,7 @@
 // Session/project list rendering, sidebar open/close/swipe/resize, width helpers
 
 import { send } from '../ws/connection';
+import { requestSessionPreviewIntent } from '../ws/handlers';
 import { createSessionTitleEditor } from './session-title-editor';
 import { createSessionRow } from './sidebar-session-row';
 import { showToast } from '../ui/toast';
@@ -389,6 +390,7 @@ function buildSessionItem(session: any): HTMLElement {
     resetChatView: agent => _resetChatView?.(agent),
     showDeleteConfirm: (agent, confirm) => _showDeleteConfirm?.(agent, confirm),
     openSession: (id, options) => _openSession?.(id, options),
+    prefetchSession: requestSessionPreviewIntent,
     startRename: sessionTitleEditor.start,
     showMenu: showSidebarContextMenu,
   });

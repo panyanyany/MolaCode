@@ -56,6 +56,11 @@ export const SESSION_CACHE_LIMIT = 64;
 export const PRELOAD_PREVIEW_MESSAGE_COUNT = 3;
 export const SESSION_CACHE_MAX_ENTRY_WEIGHT = 5_000_000;
 export const SESSION_CACHE_MAX_WEIGHT = 12_000_000;
+/** 侧边栏投机预览（lossy）拥有独立小配额，绝不与用户真实打开的权威正文竞争缓存槽位。 */
+export const SESSION_PREVIEW_CACHE_LIMIT = 32;
+export const SESSION_PREVIEW_CACHE_MAX_WEIGHT = 4_000_000;
+/** 会话列表到达时仅自动预热顶部活跃会话（严格小于预览配额），避免全量扫描自我淘汰。 */
+export const SESSION_INITIAL_PRELOAD_LIMIT = 20;
 export const SIDEBAR_SWIPE_TRIGGER = 72;
 export const SIDEBAR_SWIPE_MAX_VERTICAL_DRIFT = 42;
 export const SIDEBAR_WIDTH_STORAGE_KEY = 'webcoding-sidebar-width';

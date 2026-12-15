@@ -1,3 +1,4 @@
+import { isAskQuestionToolName } from '../../shared/ask-question-tool';
 import { createAskUserQuestionView, extractAskUserQuestions } from './ask-user-question';
 import { renderMarkdown } from './markdown';
 import { stringifyToolValue, toolKind } from './tool-model';
@@ -93,7 +94,7 @@ function renderDefaultToolContent(tool: ToolCallSegment): HTMLElement {
 }
 
 export function buildToolContentElement(tool: ToolCallSegment): HTMLElement {
-  if (tool.name === 'AskUserQuestion') {
+  if (isAskQuestionToolName(tool.name)) {
     const questions = extractAskUserQuestions(tool.input);
     if (questions.length > 0) {
       return createAskUserQuestionView(questions);

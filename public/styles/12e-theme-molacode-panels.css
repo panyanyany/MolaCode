@@ -354,10 +354,7 @@ html[data-theme^="molacode"] :is(
   .modal-btn-primary,
   .project-picker-action-btn.primary,
   .fc-submit-btn,
-  .dir-browser-crumb-current,
-  .ask-confirm-btn:active,
-  .ask-option-item.ask-option-selected,
-  .ask-option-item.ask-option-selected :is(.ask-option-label, .ask-option-desc)
+  .dir-browser-crumb-current
 ) {
   color: var(--button-primary-text);
 }

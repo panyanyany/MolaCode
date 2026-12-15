@@ -1,10 +1,16 @@
 import { TOOL_GROUP_THRESHOLD } from '../../constants';
+import {
+  isAskQuestionToolSegment,
+  isDuplicateAskQuestionFallbackText,
+  normalizeAskQuestionList,
+} from '../../shared/ask-question-tool';
 import { isImageGenerationKind } from '../../shared/generated-images';
 import { questionHistorySegmentSchema } from '../../shared/question-history';
 import { toolKind } from './tool-model';
 import { createAssistantMetaBar } from '../message-meta-bar';
 import { appendMessageAttachments } from './attachments';
 import { copyText } from './clipboard';
+import { createAskQuestionSegmentElement } from './ask-user-question';
 import { createTextSegmentElement } from './message-element';
 import { createRuntimeActivityElement } from '../runtime-activity';
 import { createQuestionHistoryElement } from '../user-input-card';
@@ -42,10 +48,11 @@ function annotateMessageSegmentPhases(segments: DisplaySegment[]): DisplaySegmen
       break;
     }
   }
-  // 收尾问题属于回复正文，其前面的结论也应保持可见。
+  // 收尾问题（含结构化提问工具）属于回复正文，其前面的结论也应保持可见。
   const conclusionTextIndex = finalTextIndex !== -1
     && !list.slice(finalTextIndex + 1).some((segment) => segment && segment.type !== 'text'
-      && !(segment.type === 'question_history' && segment.mode === 'closing'))
+      && !(segment.type === 'question_history' && segment.mode === 'closing')
+      && !isAskQuestionToolSegment(segment))
     ? finalTextIndex
     : -1;
   return list.map((segment, index) => {
@@ -77,7 +84,7 @@ function collapseToolSegmentsForDisplay(segments: DisplaySegment[]): DisplaySegm
   }
 
   source.forEach((segment) => {
-    if (isToolCallSegment(segment) && !isImageGenerationKind(toolKind(segment))) {
+    if (isToolCallSegment(segment) && !isImageGenerationKind(toolKind(segment)) && !isAskQuestionToolSegment(segment)) {
       toolRun.push(segment);
       return;
     }
@@ -122,7 +129,29 @@ export function normalizeSegmentsForDisplay(segments: AssistantSegment[]): Displ
     })
     .filter((segment): segment is DisplaySegment => segment !== null
       && (segment.type === 'question_history' || isToolCallSegment(segment) || (isTextSegment(segment) && !!segment.text)));
-  return annotateMessageSegmentPhases(collapseToolSegmentsForDisplay(normalized));
+  // Antigravity ACP 在调用 ask_question 后会紧跟吐出一段重复的纯文本问题清单；
+  // 既然已有结构化提问卡片渲染，就过滤掉紧随其后的纯文本重复兜底（忽略夹在中间的纯空白文本段），避免页面重复展示。
+  const deduped: DisplaySegment[] = [];
+  for (let index = 0; index < normalized.length; index += 1) {
+    const segment = normalized[index];
+    if (isTextSegment(segment)) {
+      let prevIdx = deduped.length - 1;
+      while (prevIdx >= 0) {
+        const candidate = deduped[prevIdx];
+        if (!isTextSegment(candidate) || candidate.text.trim()) break;
+        prevIdx -= 1;
+      }
+      const previous = prevIdx >= 0 ? deduped[prevIdx] : null;
+      if (previous && isToolCallSegment(previous) && isAskQuestionToolSegment(previous)) {
+        const questions = normalizeAskQuestionList(previous.input);
+        if (isDuplicateAskQuestionFallbackText(segment.text, questions)) {
+          continue;
+        }
+      }
+    }
+    deduped.push(segment);
+  }
+  return annotateMessageSegmentPhases(collapseToolSegmentsForDisplay(deduped));
 }
 
 function normalizeMessageSegments(message: ChatMessage): DisplaySegment[] {
@@ -155,6 +184,8 @@ export function buildMessageSegmentElement(segment: DisplaySegment, groupId?: st
     return createToolGroupElement(segment.items || [], groupId);
   }
   if (segment.type === 'tool_call') {
+    const askCard = createAskQuestionSegmentElement(segment);
+    if (askCard) return askCard;
     const details = createToolCallElement(segment.id || nextLocalId('saved'), segment, asDone(segment.done));
     details.classList.add('msg-segment');
     return details;

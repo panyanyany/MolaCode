@@ -3,6 +3,7 @@
  * 完整工具日志必须由权威 session snapshot / history chunk 按需提供。
  */
 import { SNAPSHOT_PROJECTIONS } from '../src/session/snapshot-projection';
+import { isAskQuestionToolName } from '../src/shared/ask-question-tool';
 
 /** 预览消息正文上限；足够识别会话主题，同时避免单条长回复拖垮批量响应。 */
 const PREVIEW_TEXT_LIMIT = 800;
@@ -82,6 +83,7 @@ function projectAskUserQuestionInput(value: unknown): unknown {
         question: typeof sourceQuestion.question === 'string' ? truncatePreviewText(sourceQuestion.question, PREVIEW_DETAIL_LIMIT) : sourceQuestion.question,
         options: Array.isArray(sourceQuestion.options)
           ? (sourceQuestion.options as unknown[]).slice(0, PREVIEW_ASK_OPTION_LIMIT).map((option) => {
+            if (typeof option === 'string') return truncatePreviewText(option, PREVIEW_DETAIL_LIMIT);
             if (!option || typeof option !== 'object' || Array.isArray(option)) return option;
             const sourceOption = option as PreviewRecord;
             return {
@@ -102,8 +104,9 @@ function projectAskUserQuestionInput(value: unknown): unknown {
  */
 function summarizePreviewInput(value: unknown, toolName = ''): unknown {
   if (value === null || value === undefined) return value;
+  // 提问工具入参可能是对象或 JSON 字符串，必须先于非对象拦截进入专用白名单投影。
+  if (isAskQuestionToolName(toolName)) return projectAskUserQuestionInput(value);
   if (typeof value !== 'object' || Array.isArray(value)) return summarizePreviewDetail(value);
-  if (toolName === 'AskUserQuestion') return projectAskUserQuestionInput(value);
   return Object.fromEntries(Object.entries(value as Record<string, unknown>)
     .slice(0, PREVIEW_INPUT_ENTRY_LIMIT)
     .map(([key, item]) => [key, summarizePreviewDetail(item)]));

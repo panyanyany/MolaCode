@@ -14,6 +14,7 @@ import {
   toolTitle,
 } from './tool-model';
 import type { ToolCallSegment } from './types';
+import { isAskQuestionToolName } from '../../shared/ask-question-tool';
 import { isImageGenerationKind } from '../../shared/generated-images';
 
 function applyToolSummary(summary: Element, tool: ToolCallSegment, done: boolean): void {
@@ -72,6 +73,10 @@ export function updateToolCallElement(toolUseId: string, result: unknown): void 
     }
     return;
   }
+  if (el instanceof HTMLElement && el.dataset.askQuestionCard === '1') {
+    // 独立渲染的提问卡片不依赖 tool-call 折叠视图，工具回执到达时无需重建卡片。
+    return;
+  }
   const view = toolViews.get(el);
   const tool = composeState.activeToolCalls.get(toolUseId) || view?.tool;
   if (!tool) throw new Error(`Tool view model missing: ${toolUseId}`);
@@ -80,7 +85,7 @@ export function updateToolCallElement(toolUseId: string, result: unknown): void 
   if (view) { view.tool = tool; view.invalidate(); }
   const summary = el.querySelector('summary');
   if (summary) applyToolSummary(summary, tool, true);
-  if (tool.name !== 'AskUserQuestion') view?.render();
+  if (!isAskQuestionToolName(tool.name)) view?.render();
   refreshToolGroupSummary(el.closest('.tool-group'));
 }
 
@@ -114,7 +119,7 @@ export function createToolCallElement(toolUseId: string, tool: ToolCallSegment, 
     renderedTool = view.tool;
   }
   function render(): void | Promise<void> {
-    if (!details.open && tool.name !== 'AskUserQuestion') return;
+    if (!details.open && !isAskQuestionToolName(tool.name)) return;
     // 已取得的完整详情只在此视图存活，后续流式结果优先更新它。
     if (!view.tool.detailRef || hydrated) { renderContent(); return; }
     if (pending) return pending;
@@ -205,7 +210,7 @@ export function createToolGroupElement(toolItems: ToolCallSegment[] = [], groupI
     inner.appendChild(createToolCallElement(tool.id || nextLocalId('saved'), tool, tool.done !== false));
   });
   // 错误示范：折叠分组也创建几千个工具子树，会阻塞缓存显示及网络请求。
-  if (toolItems.length >= 128 && !toolItems.some(item => item.name === 'AskUserQuestion')) {
+  if (toolItems.length >= 128 && !toolItems.some(item => isAskQuestionToolName(item.name))) {
     deferredGroups.set(group, toolItems);
     deferredToolIndex.set(group, new Map(toolItems.flatMap(item => item.id ? [[item.id, item] as const] : [])));
     group.dataset.firstToolId = toolItems[0].id || '';

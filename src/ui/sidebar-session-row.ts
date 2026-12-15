@@ -17,6 +17,7 @@ interface SessionRowActions {
   resetChatView: (agent: string) => void;
   showDeleteConfirm: (agent: string, confirm: () => void) => void;
   openSession: (id: string, options: { focusComposer: boolean; closeSidebarOnApply: boolean }) => void;
+  prefetchSession?: (id: string) => void;
   startRename: (row: HTMLElement, session: SidebarSession) => void;
   showMenu: (anchor: HTMLElement, items: { label: string; danger?: boolean; action: () => void }[]) => void;
 }
@@ -170,6 +171,27 @@ export function createSessionRow(s: SidebarSession, loadedMessageCount: number |
       actions.openSession(s.id, { focusComposer: true, closeSidebarOnApply: true });
     }
   });
+
+  // 桌面端悬停短暂停留（120 ms 防抖）或键盘聚焦时触发单条意图预取，避免鼠标快速划过列表触发无效请求。
+  if (actions.prefetchSession) {
+    let hoverTimer: ReturnType<typeof setTimeout> | null = null;
+    const cancelHover = () => {
+      if (hoverTimer !== null) {
+        clearTimeout(hoverTimer);
+        hoverTimer = null;
+      }
+    };
+    item.addEventListener('pointerenter', (e) => {
+      if (e.pointerType === 'touch') return;
+      cancelHover();
+      hoverTimer = setTimeout(() => {
+        hoverTimer = null;
+        actions.prefetchSession?.(s.id);
+      }, 120);
+    });
+    item.addEventListener('pointerleave', cancelHover);
+    item.addEventListener('focus', () => actions.prefetchSession?.(s.id));
+  }
 
   return item;
 }

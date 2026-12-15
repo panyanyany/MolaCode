@@ -8,6 +8,9 @@ test('toolbar policy permits copying missing paths and never editing directories
   assert.deepEqual(fileActionPolicy({ kind: 'image', path: '/p/x.png', size: 1 }), { copy: true, view: true, edit: false, download: true });
   assert.deepEqual(fileActionPolicy({ kind: 'unsupported', path: '/p/x.bin', size: 1 }), { copy: true, view: true, edit: false, download: true });
   assert.deepEqual(fileActionPolicy({ kind: 'text', path: '/p/a.ts', size: 1, readonly: true }), { copy: true, view: true, edit: false, download: true });
+  // 文件树节点（含指向目录的 symlink）共用同一策略：目录不可下载，普通文件可下载。
+  assert.deepEqual(fileActionPolicy({ kind: 'symlink', isDirectory: true, name: 'link', path: '/p/link', identityPath: '/p/link', size: 0 }), { copy: true, view: true, edit: false, download: false });
+  assert.deepEqual(fileActionPolicy({ kind: 'file', isDirectory: false, name: 'a.xlsx', path: '/p/a.xlsx', identityPath: '/p/a.xlsx', size: 10 }), { copy: true, view: true, edit: true, download: true });
 });
 
 test('toolbar captures context and strips locators before copy or opening', () => {

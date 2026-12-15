@@ -1,11 +1,18 @@
-import type { FileContext, FileDocument, FileMetadata, FileLocation } from '../../shared/files';
+import type { FileContext, FileDocument, FileEntry, FileMetadata, FileLocation } from '../../shared/files';
 import type { FilesApi } from './api';
 import { downloadFile } from './download';
 import { resolveClientFileLocation } from './paths';
 
-/** 未查询时允许尝试打开并显示错误；已知目录、图片及非文本不开放编辑，最终以完整读取为准。 */
-export function fileActionPolicy(file?: FileDocument | FileMetadata): { copy: boolean; view: boolean; edit: boolean; download: boolean } {
-  return { copy: true, view: true, download: file?.kind !== 'directory', edit: !file || (file.kind === 'text' || file.kind === 'file') && !file.readonly };
+/** 全站统一的文件动作策略：聊天气泡、文件树、文档工具栏共用，已知目录与非文本按类型约束可用动作。 */
+export function fileActionPolicy(file?: FileDocument | FileMetadata | FileEntry): { copy: boolean; view: boolean; edit: boolean; download: boolean } {
+  const isDirectory = file?.kind === 'directory' || (file != null && 'isDirectory' in file && file.isDirectory);
+  const readonly = file != null && 'readonly' in file && Boolean(file.readonly);
+  return {
+    copy: true,
+    view: true,
+    download: !isDirectory,
+    edit: !file || (!isDirectory && (file.kind === 'text' || file.kind === 'file') && !readonly),
+  };
 }
 
 /** 捕获消息自己的项目归属，不把异步返回绑定到之后切换的项目。 */

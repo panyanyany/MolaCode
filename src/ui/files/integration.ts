@@ -19,7 +19,7 @@ export function setupChatFileWorkspace() {
     void api.clearContentAccess().catch(error => console.error('[files] clear content access failed', error));
   });
   const tree = setupFileTree({
-    host: panel.treeHost, api, getContext: () => model.current?.context,
+    host: panel.treeHost, api, model, getContext: () => model.current?.context,
     open: (path, mode) => { void panel.open(path, mode, undefined, model.current?.context); },
     onRenamed: (path, newPath, context) => { model.renamed(path, newPath, context); },
     onDeleted: (path, context) => { model.deleted(path, context); },

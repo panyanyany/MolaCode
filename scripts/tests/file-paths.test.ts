@@ -57,3 +57,12 @@ test('plaintext fences retain nesting length and unclosed content without decora
   assert.ok(!result.includes('data-file-path="src/also-hidden.ts"'));
   assert.ok(result.includes('data-file-path="src/visible.ts"'));
 });
+
+test('extractFileLocation 解包 sandbox:/ 本机路径并拒绝远端主机与查询串', () => {
+  assert.deepEqual(extractFileLocation('sandbox:/mnt/data/pvuv-ns.xlsx'), { path: '/mnt/data/pvuv-ns.xlsx' });
+  assert.deepEqual(extractFileLocation('SANDBOX:///mnt/data/my%20report.tsv#L12'), { path: '/mnt/data/my report.tsv', line: 12 });
+  assert.deepEqual(extractFileLocation('sandbox:/C:/Users/demo/a.xlsx'), { path: 'C:/Users/demo/a.xlsx' });
+  assert.equal(extractFileLocation('sandbox://remote-host/mnt/data/a.xlsx'), null);
+  assert.equal(extractFileLocation('sandbox:////remote-host/share/a.xlsx'), null);
+  assert.equal(extractFileLocation('sandbox:/mnt/data/a.xlsx?token=1'), null);
+});

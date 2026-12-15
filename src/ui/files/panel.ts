@@ -2,6 +2,8 @@ import type { FileContext, FileLocation } from '../../shared/files';
 import type { FilesApi } from './api';
 import type { FileMode, FileTab, FileWorkspaceModel } from './model';
 import { resolveClientFileLocation } from './paths';
+import { downloadFile } from './download';
+import { fileActionPolicy } from './path-actions';
 import { createFileDocumentView } from './panel-editor';
 import { filePathName } from '../../shared/file-path-identity';
 
@@ -46,6 +48,7 @@ export function setupFileWorkspace(options: {
           <button type="button" data-action="search">查找 / 替换</button>
           <button type="button" data-action="reload">重新加载</button>
           <button type="button" data-action="copy">复制草稿</button>
+          <button type="button" data-action="download">下载</button>
         </div>
         <div class="files-path"></div><div class="files-editor"></div>
       </section>
@@ -58,6 +61,7 @@ export function setupFileWorkspace(options: {
   let treeRefresh: (context?: FileContext) => void = () => {};
   let directoryOpen: (path: string, context: FileContext) => void = () => {};
   let openGeneration = 0;
+  let downloading = false;
   const active = () => model.current?.tabs.find((tab) => tab.path === model.current.activePath);
   const closeTab = async (tab: FileTab) => {
     const workspace = model.current; const choice = tab.dirty ? await chooseClose(tab) : 'discard';
@@ -81,6 +85,7 @@ export function setupFileWorkspace(options: {
     find<HTMLButtonElement>('[data-action="save"]').disabled = !tab?.dirty || tab.saving || tab.versionPending || tab.mode !== 'edit' || tab.file.kind !== 'text';
     for (const action of ['search', 'copy']) find<HTMLButtonElement>(`[data-action="${action}"]`).disabled = !tab || tab.file.kind !== 'text';
     find<HTMLButtonElement>('[data-action="reload"]').disabled = !tab || tab.saving;
+    find<HTMLButtonElement>('[data-action="download"]').disabled = downloading || !tab || !fileActionPolicy(tab.file).download;
     find('.files-path').textContent = tab?.path || '';
     status.textContent = tab?.error || state?.error || (tab?.saving ? '正在保存…' : tab?.dirty ? '未保存修改 · Ctrl/Cmd+S 保存' : tab ? tab.mode === 'edit' ? '已保存' : '只读查看' : '选择文件开始浏览');
     status.classList.toggle('is-error', !!(tab?.error || state?.error)); documentView.update(state);
@@ -99,6 +104,12 @@ export function setupFileWorkspace(options: {
       if (action === 'save') { if (!await model.save(tab.path)) options.toast(tab.error || '保存失败'); }
       if (action === 'search') documentView.search();
       if (action === 'copy') { await navigator.clipboard.writeText(tab.draft); options.toast('草稿已复制'); }
+      if (action === 'download' && model.current && !downloading) {
+        downloading = true;
+        render();
+        try { await downloadFile(api, model.current.context, tab.path); }
+        finally { downloading = false; render(); }
+      }
       if (action === 'reload' && (!tab.dirty || confirm(`放弃未保存草稿并重新加载？\n${tab.path}`))) await model.reload(tab.path, true);
     } catch (error) { options.toast(error instanceof Error ? error.message : String(error)); }
   });

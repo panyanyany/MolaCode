@@ -2,15 +2,25 @@ import type { FileLocation } from '../../shared/files';
 
 const INLINE_LOCAL_IMAGE_EXT_RE = /\.(?:png|jpe?g|webp|gif)$/i;
 
-/** 将本机 file:// URI（含 file:///...、file://localhost/... 与可选 #L10-L20 行号）规范为普通本地路径；拒绝远端主机与 UNC。 */
+/** 将本机路径 URI（file:// 与 sandbox:/，含可选 #L10-L20 行号）规范为普通本地路径；拒绝远端主机与 UNC。 */
 export function parseLocalFileUri(raw: string): string | null {
   const trimmed = raw.trim();
-  if (!/^file:\/\//i.test(trimmed)) return null;
-  let body = trimmed.slice('file://'.length);
-  if (/^localhost\//i.test(body)) {
-    body = body.slice('localhost'.length);
-  } else if (!body.startsWith('/')) {
-    // 拒绝 file://remote-host/share/... 形式的非本机 URI。
+  let body: string | null = null;
+  if (/^file:\/\//i.test(trimmed)) {
+    body = trimmed.slice('file://'.length);
+    if (/^localhost\//i.test(body)) {
+      body = body.slice('localhost'.length);
+    } else if (!body.startsWith('/')) {
+      // 拒绝 file://remote-host/share/... 形式的非本机 URI。
+      return null;
+    }
+  } else if (/^sandbox:/i.test(trimmed)) {
+    // 兼容 Codex/OpenAI 输出的 sandbox:/mnt/data/... 与 sandbox:///mnt/data/...，拒绝 sandbox://host/...。
+    const rest = trimmed.slice('sandbox:'.length);
+    if (rest.startsWith('///')) body = rest.slice(2);
+    else if (rest.startsWith('/') && !rest.startsWith('//')) body = rest;
+    else return null;
+  } else {
     return null;
   }
   // 拒绝 file:////remote-host/share 或 file://localhost//remote-host/share 形式的 UNC 远端路径。
@@ -45,7 +55,7 @@ export function isInlineLocalImagePath(filePath: string): boolean {
 /** 只识别文件路径语法，不扫描磁盘；网址、邮件与明确的接口地址不成为文件候选。 */
 export function extractFileLocation(raw: string): FileLocation | null {
   const trimmed = raw.trim();
-  const isFileUri = /^file:\/\//i.test(trimmed);
+  const isFileUri = /^(?:file:\/\/|sandbox:)/i.test(trimmed);
   const unwrapped = isFileUri ? parseLocalFileUri(trimmed) : trimmed;
   if (!unwrapped) return null;
   let path = unwrapped;

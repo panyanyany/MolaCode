@@ -1,5 +1,12 @@
 import type { FileContext, FileDocument, FileLocation } from '../../shared/files';
 import { filePathContains, replaceFilePathPrefix } from '../../shared/file-path-identity';
+import {
+  createBrowserFileViewStorage,
+  createDefaultTreeViewState,
+  fileWorkspaceStorageKey,
+  type FileTreeViewState,
+  type FileWorkspaceViewStorage,
+} from './view-state-storage';
 
 export type FileMode = 'view' | 'edit';
 export interface FileTab {
@@ -9,6 +16,7 @@ export interface FileTab {
 }
 export interface FileWorkspaceState {
   context: FileContext; tabs: FileTab[]; activePath: string; visible: boolean; error: string;
+  tree: FileTreeViewState;
 }
 export interface WorkspaceApi {
   read(context: FileContext, path: string): Promise<FileDocument>;
@@ -24,16 +32,76 @@ interface Workspace extends FileWorkspaceState { intent: number; pending: Map<st
 export class FileWorkspaceModel {
   private readonly projects = new Map<string, Workspace>();
   private readonly listeners = new Set<() => void>();
+  private readonly viewStorage: FileWorkspaceViewStorage;
   private selected?: Workspace;
-  constructor(private readonly api: WorkspaceApi) {}
+  constructor(private readonly api: WorkspaceApi, viewStorage?: FileWorkspaceViewStorage) {
+    this.viewStorage = viewStorage ?? createBrowserFileViewStorage();
+  }
   get current(): FileWorkspaceState | undefined { return this.selected; }
   subscribe(listener: () => void): () => void { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; }
   private emit() { for (const listener of this.listeners) listener(); }
+  private persistTree(workspace: Workspace) { this.viewStorage.save(workspace.context, workspace.tree); }
+  private resolveWorkspace(context?: FileContext): Workspace | undefined {
+    return context ? this.projects.get(fileWorkspaceStorageKey(context)) : this.selected;
+  }
   selectProject(context: FileContext | undefined) {
     if (!context) { this.selected = undefined; this.emit(); return; }
-    const key = JSON.stringify([context.projectId, context.root]);
-    if (!this.projects.has(key)) this.projects.set(key, { context: { ...context }, tabs: [], activePath: '', visible: false, error: '', intent: 0, pending: new Map(), reads: new Set() });
+    const key = fileWorkspaceStorageKey(context);
+    if (!this.projects.has(key)) {
+      const tree = this.viewStorage.load(context) ?? createDefaultTreeViewState(context.root);
+      this.projects.set(key, { context: { ...context }, tabs: [], activePath: '', visible: false, error: '', tree, intent: 0, pending: new Map(), reads: new Set() });
+    }
     this.selected = this.projects.get(key); this.emit();
+  }
+  setTreeExpanded(path: string, expanded: boolean, context?: FileContext) {
+    const workspace = this.resolveWorkspace(context);
+    if (!workspace || !path || (workspace.context.root && !filePathContains(workspace.context.root, path))) return;
+    const set = new Set(workspace.tree.expandedPaths);
+    if (expanded) set.add(path);
+    else set.delete(path);
+    workspace.tree.expandedPaths = [...set];
+    this.persistTree(workspace);
+  }
+  addTreeExpanded(paths: readonly string[], context?: FileContext) {
+    const workspace = this.resolveWorkspace(context);
+    if (!workspace || !paths.length) return;
+    const set = new Set(workspace.tree.expandedPaths);
+    for (const path of paths) {
+      if (path && (!workspace.context.root || filePathContains(workspace.context.root, path))) set.add(path);
+    }
+    workspace.tree.expandedPaths = [...set];
+    this.persistTree(workspace);
+  }
+  pruneTreeExpanded(path: string, context?: FileContext) {
+    const workspace = this.resolveWorkspace(context);
+    if (!workspace || !path) return;
+    const next = workspace.tree.expandedPaths.filter((item) => !filePathContains(path, item));
+    if (workspace.context.root && !next.includes(workspace.context.root)) next.unshift(workspace.context.root);
+    if (next.length === workspace.tree.expandedPaths.length) return;
+    workspace.tree.expandedPaths = next;
+    this.persistTree(workspace);
+  }
+  setTreeSelected(path: string, context?: FileContext) {
+    const workspace = this.resolveWorkspace(context);
+    if (!workspace) return;
+    const safePath = path && (!workspace.context.root || filePathContains(workspace.context.root, path)) ? path : workspace.context.root;
+    if (workspace.tree.selectedPath === safePath) return;
+    workspace.tree.selectedPath = safePath;
+    this.persistTree(workspace);
+  }
+  setTreeShowHidden(showHidden: boolean, context?: FileContext) {
+    const workspace = this.resolveWorkspace(context);
+    if (!workspace || workspace.tree.showHidden === showHidden) return;
+    workspace.tree.showHidden = showHidden;
+    this.persistTree(workspace);
+  }
+  setTreeScrollTop(scrollTop: number, context?: FileContext) {
+    const workspace = this.resolveWorkspace(context);
+    if (!workspace) return;
+    const next = Math.max(0, Math.round(scrollTop));
+    if (workspace.tree.scrollTop === next) return;
+    workspace.tree.scrollTop = next;
+    this.persistTree(workspace);
   }
   show() { if (this.selected) { this.selected.visible = true; this.emit(); } }
   hide() { if (this.selected) { this.selected.visible = false; this.emit(); } }
@@ -139,14 +207,15 @@ export class FileWorkspaceModel {
   }
   /** 删除检查使用发起操作时的项目，不读取等待网络期间后来选中的项目。 */
   affected(identityPath: string, context = this.selected?.context): FileTab[] {
-    const workspace = context ? this.projects.get(JSON.stringify([context.projectId, context.root])) : undefined;
+    const workspace = context ? this.projects.get(fileWorkspaceStorageKey(context)) : undefined;
     return workspace?.tabs.filter((tab) => filePathContains(identityPath, tab.path)) ?? [];
   }
   /** 仅在服务器确认管理操作成功后调用，目录后代标签一并更新。 */
   async renamed(path: string, newPath: string, context = this.selected?.context) {
+    const targetKey = context ? fileWorkspaceStorageKey(context) : '';
     const refreshes: Promise<void>[] = [];
-    for (const workspace of this.projects.values()) {
-      if (context && (workspace.context.projectId !== context.projectId || workspace.context.root !== context.root)) continue;
+    for (const [key, workspace] of this.projects.entries()) {
+      if (targetKey && key !== targetKey) continue;
       this.invalidateReads(workspace, path);
       // 错误示范：入口链接路径与规范标签路径比较，会漏掉草稿保护和目录后代同步。
       for (const tab of workspace.tabs) if (filePathContains(path, tab.path)) {
@@ -167,14 +236,28 @@ export class FileWorkspaceModel {
           tab.dirty = tab.draft !== (file.content ?? '');
         }).catch((error) => { if (current()) tab.error = error instanceof Error ? error.message : String(error); }));
       }
+      // 同步重命名文件树中已展开和选中的后代路径，避免重命名目录后展开态丢失。
+      workspace.tree.expandedPaths = [...new Set(workspace.tree.expandedPaths.map((item) => (
+        filePathContains(path, item) ? replaceFilePathPrefix(item, path, newPath) : item
+      )))];
+      if (workspace.tree.selectedPath && filePathContains(path, workspace.tree.selectedPath)) {
+        workspace.tree.selectedPath = replaceFilePathPrefix(workspace.tree.selectedPath, path, newPath);
+      }
+      this.persistTree(workspace);
     }
     this.emit(); await Promise.all(refreshes); this.emit();
   }
   deleted(path: string, context = this.selected?.context) {
-    for (const workspace of this.projects.values()) {
-      if (context && (workspace.context.projectId !== context.projectId || workspace.context.root !== context.root)) continue;
+    const targetKey = context ? fileWorkspaceStorageKey(context) : '';
+    for (const [key, workspace] of this.projects.entries()) {
+      if (targetKey && key !== targetKey) continue;
       this.invalidateReads(workspace, path); workspace.tabs = workspace.tabs.filter((tab) => !filePathContains(path, tab.path));
       if (!workspace.tabs.some((tab) => tab.path === workspace.activePath)) workspace.activePath = workspace.tabs[workspace.tabs.length - 1]?.path ?? '';
+      workspace.tree.expandedPaths = workspace.tree.expandedPaths.filter((item) => !filePathContains(path, item));
+      if (workspace.tree.selectedPath && filePathContains(path, workspace.tree.selectedPath)) {
+        workspace.tree.selectedPath = workspace.context.root;
+      }
+      this.persistTree(workspace);
     }
     this.emit();
   }

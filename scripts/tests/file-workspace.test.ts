@@ -104,3 +104,90 @@ test('迟到打开只补标签，不抢走较新打开或主动切换的当前�
   const opening = model.open('slow.ts'); await model.open('fast.ts'); slow.resolve(document('slow', '/a/slow.ts')); await opening;
   assert.equal(model.current.activePath, '/a/fast.ts'); assert.equal(model.current.tabs.length, 2);
 });
+
+test('文件树视图态归属 FileWorkspaceModel 并支持按项目持久化、重命名同步与删除剪枝', async () => {
+  const { createBrowserFileViewStorage } = await import('../../src/ui/files/view-state-storage');
+  const mem = new Map<string, string>();
+  const backing = { getItem: (k: string) => mem.get(k) ?? null, setItem: (k: string, v: string) => { mem.set(k, v); } };
+  const api = { read: async (_ctx, path) => document('body', path), save: async (_ctx, path, content) => document(content, path) };
+
+  const model = new FileWorkspaceModel(api, createBrowserFileViewStorage(backing));
+  model.selectProject({ projectId: 'a', root: '/a' });
+  model.setTreeExpanded('/a/src', true);
+  model.setTreeExpanded('/a/src/ui', true);
+  model.setTreeSelected('/a/src/ui/app.ts');
+  model.setTreeShowHidden(true);
+  model.setTreeScrollTop(120);
+
+  // 切到项目 B 再切回项目 A，展开态与偏好完整保留。
+  model.selectProject({ projectId: 'b', root: '/b' });
+  assert.deepEqual(model.current?.tree.expandedPaths, ['/b']);
+  model.selectProject({ projectId: 'a', root: '/a' });
+  assert.deepEqual(model.current?.tree.expandedPaths, ['/a', '/a/src', '/a/src/ui']);
+  assert.equal(model.current?.tree.showHidden, true);
+  assert.equal(model.current?.tree.scrollTop, 120);
+
+  // 重命名目录与删除目录同步更新展开路径与选中路径。
+  await model.renamed('/a/src', '/a/source');
+  assert.deepEqual(model.current?.tree.expandedPaths, ['/a', '/a/source', '/a/source/ui']);
+  assert.equal(model.current?.tree.selectedPath, '/a/source/ui/app.ts');
+  model.deleted('/a/source/ui');
+  assert.deepEqual(model.current?.tree.expandedPaths, ['/a', '/a/source']);
+  assert.equal(model.current?.tree.selectedPath, '/a');
+
+  // 模拟页面刷新：新建 FileWorkspaceModel 从持久化存储恢复项目 A 的树状态。
+  const reloaded = new FileWorkspaceModel(api, createBrowserFileViewStorage(backing));
+  reloaded.selectProject({ projectId: 'a', root: '/a' });
+  assert.deepEqual(reloaded.current?.tree.expandedPaths, ['/a', '/a/source']);
+  assert.equal(reloaded.current?.tree.showHidden, true);
+  assert.equal(reloaded.current?.tree.scrollTop, 120);
+
+  // 项目外路径不得持久化，切项目传显式旧 context 保存 scrollTop 不串味到新项目，pruneTreeExpanded 连带清理后代。
+  reloaded.setTreeExpanded('/outside/dir', true);
+  reloaded.setTreeSelected('/outside/dir');
+  assert.deepEqual(reloaded.current?.tree.expandedPaths, ['/a', '/a/source']);
+  assert.equal(reloaded.current?.tree.selectedPath, '/a');
+
+  reloaded.selectProject({ projectId: 'b', root: '/b' });
+  reloaded.setTreeScrollTop(345, { projectId: 'a', root: '/a' });
+  assert.equal(reloaded.current?.tree.scrollTop, 0);
+  reloaded.selectProject({ projectId: 'a', root: '/a' });
+  assert.equal(reloaded.current?.tree.scrollTop, 345);
+
+  reloaded.addTreeExpanded(['/a/source/sub', '/a/source/sub/deep']);
+  reloaded.pruneTreeExpanded('/a/source');
+  assert.deepEqual(reloaded.current?.tree.expandedPaths, ['/a']);
+});
+
+test('view-state-storage 执行 32 项目 LRU 淘汰、200 路径上限及损坏/受限存储静默降级', async () => {
+  const { createBrowserFileViewStorage } = await import('../../src/ui/files/view-state-storage');
+  const mem = new Map<string, string>();
+  const backing = { getItem: (k: string) => mem.get(k) ?? null, setItem: (k: string, v: string) => { mem.set(k, v); } };
+  const storage = createBrowserFileViewStorage(backing);
+
+  // 写入超过 200 个展开路径与项目外路径，验证自动裁剪与过滤。
+  const manyPaths = Array.from({ length: 220 }, (_, i) => `/p0/d${i}`);
+  storage.save({ projectId: 'p0', root: '/p0' }, { expandedPaths: ['/outside', ...manyPaths], selectedPath: '/outside', showHidden: false, scrollTop: 10 });
+  const loaded0 = storage.load({ projectId: 'p0', root: '/p0' });
+  assert.ok(loaded0);
+  assert.ok(loaded0.expandedPaths.length <= 201);
+  assert.equal(loaded0.expandedPaths.includes('/outside'), false);
+  assert.equal(loaded0.selectedPath, '/p0');
+
+  // 写入 35 个项目后只保留最近 32 个。
+  for (let i = 1; i <= 35; i++) {
+    storage.save({ projectId: `p${i}`, root: `/p${i}` }, { expandedPaths: [`/p${i}`], selectedPath: `/p${i}`, showHidden: false, scrollTop: i });
+  }
+  const envelope = JSON.parse(mem.get('webcoding.file-workspace.view.v1') || '{}');
+  assert.equal(Object.keys(envelope.projects || {}).length, 32);
+
+  // 损坏 JSON 与写入抛错静默降级，不抛异常。
+  mem.set('webcoding.file-workspace.view.v1', '{broken');
+  assert.equal(storage.load({ projectId: 'p1', root: '/p1' }), undefined);
+  const throwingStorage = createBrowserFileViewStorage({
+    getItem: () => { throw new Error('denied'); },
+    setItem: () => { throw new Error('quota'); },
+  });
+  assert.doesNotThrow(() => throwingStorage.save({ projectId: 'p1', root: '/p1' }, { expandedPaths: ['/p1'], selectedPath: '/p1', showHidden: false, scrollTop: 0 }));
+  assert.equal(throwingStorage.load({ projectId: 'p1', root: '/p1' }), undefined);
+});

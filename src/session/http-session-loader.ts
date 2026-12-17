@@ -1,6 +1,6 @@
 // HTTP 会话快照加载器：当前会话权威首屏不再依赖 WebSocket 大包。
 import { beginSnapshotRequest, cancelSnapshotRequest, hasSnapshotRequest, resetSnapshotRequests, snapshotEtags } from './http-session-lifecycle';
-import { confirmCachedSessionFocus, getCachedFocusDecision } from './session-cached-focus';
+import { confirmCachedSessionFocusDetailed, getCachedFocusDecision } from './session-cached-focus';
 import { startSnapshotFocus } from './http-session-focus';
 import { createHttpSnapshotDiagnostics, readSnapshotJson, type HttpSnapshotDiagnostics } from './http-snapshot-diagnostics';
 import { createRecordedFetch } from '../diagnostics/recording-http';
@@ -56,7 +56,7 @@ export type HttpSessionSnapshotOptions = {
   fetchJson?: typeof fetch;
   apply: (message: Record<string, unknown>) => void | SnapshotApplicationResult;
   fallback: (message: Record<string, unknown>) => void;
-  onNotChanged?: (input: { sessionId: string; loadRequestId: string; confirmation?: 'focus' }) => void;
+  onNotChanged?: (input: { sessionId: string; loadRequestId: string; confirmation?: 'focus'; eventSequence?: number }) => void;
   /** 成功应用后才允许把响应 validator 绑定到缓存正文。 */
   onValidator?: (etag: string) => void;
   /** 导航、删除或凭据变更取消请求时，按原请求身份收尾加载 UI。 */
@@ -390,25 +390,35 @@ export function requestHttpSessionSnapshot(options: HttpSessionSnapshotOptions):
             && typeof focusVersion.isRunning === 'boolean'
             && (typeof options.cachedVersion.eventSequence !== 'number' || typeof focusVersion.eventSequence === 'number');
           let confirmed: 'current' | 'refresh' | 'cancelled';
+          let confirmedEventSequence: number | undefined;
           if (reusableAck) {
             const decision = getCachedFocusDecision(options.cachedVersion, focusVersion);
             confirmed = decision.current ? 'current' : 'refresh';
+            confirmedEventSequence = typeof focusVersion?.eventSequence === 'number'
+              ? focusVersion.eventSequence
+              : (typeof options.cachedVersion.eventSequence === 'number' ? options.cachedVersion.eventSequence : undefined);
             log('http-session-snapshot:focus-reused-after-failure', { ...identity, reason: decision.reason });
           } else {
-            confirmed = await confirmCachedSessionFocus({ ...identity, ...options.cachedVersion,
+            const detailed = await confirmCachedSessionFocusDetailed({ ...identity, ...options.cachedVersion,
               updated: String(options.cachedVersion.updated),
               eventSequence: typeof options.cachedVersion.eventSequence === 'number' ? options.cachedVersion.eventSequence : undefined,
               isCurrent: options.isCurrent,
               canSend: options.canSendFocus,
               onCancelled: () => application('cancel', () => options.onCancelled?.(identity)),
               send: options.sendFocus, wait: options.waitForFocusAck, log });
+            confirmed = detailed.status;
+            confirmedEventSequence = detailed.status === 'current' ? detailed.eventSequence : undefined;
           }
           // 归属与缓存内容变化是两件事；失效请求不得因缓存不可复用而进入正文兜底。
           if (!options.isCurrent()) return;
           if (confirmed === 'cancelled') return;
           if (confirmed === 'current' && options.canReuseCachedVersion?.()) {
             log('http-session-snapshot:cache-confirmed-after-failure', identity);
-            application('onNotChanged', () => options.onNotChanged?.({ ...identity, confirmation: 'focus' }));
+            application('onNotChanged', () => options.onNotChanged?.({
+              ...identity,
+              confirmation: 'focus',
+              ...(confirmedEventSequence !== undefined ? { eventSequence: confirmedEventSequence } : {}),
+            }));
             return;
           }
         } catch (error) { application('fallback-focus', () => { throw error; }); return; }
@@ -430,7 +440,11 @@ export function requestHttpSessionSnapshot(options: HttpSessionSnapshotOptions):
     }
     if (result.kind === 'unchanged') {
       log('http-session-snapshot:not-changed', { ...identity, ...diagnostics.snapshot(), status: 304 });
-      if (application('onNotChanged', () => options.onNotChanged?.(identity))) {
+      const focusedSeq = typeof focusVersion?.eventSequence === 'number' ? focusVersion.eventSequence : undefined;
+      if (application('onNotChanged', () => options.onNotChanged?.({
+        ...identity,
+        ...(focusedSeq !== undefined ? { eventSequence: focusedSeq } : {}),
+      }))) {
         focus.applied(); appliedSnapshot = { messages: [], ...options.cachedVersion }; revalidateIfOlder();
       }
       return;

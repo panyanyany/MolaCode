@@ -51,7 +51,7 @@ import {
   getActiveHttpSessionDownload,
 } from './http-session-loader';
 import { waitForWsEvent, onWsEvent } from '../ws/events';
-import { handleServerMessage, rememberTerminalMessages, sessionSyncRecovery } from '../ws/handlers';
+import { confirmCachedSessionBaseline, handleServerMessage, rememberTerminalMessages, sessionSyncRecovery } from '../ws/handlers';
 import { recordCompletionScrollStage } from '../ui/chat/completion-scroll-debug';
 import { restoreScrollBookmark } from '../ui/chat/scrollbar';
 import { resolveSessionPermissionMode } from './session-permission-mode';
@@ -876,10 +876,11 @@ function beginSessionSwitch(sessionId: string, options: any = {}): void {
     },
     // focus 最终失败时用一次 WS 权威加载恢复事件路由；HTTP 快照本身仍会先应用。
     onFocusFailure: () => fallback({ type: 'load_session', sessionId, loadRequestId: `${loadRequestId}:focus-recovery`, loadSource: 'focus_recovery', loadKind: 'focus_recovery', authoritative: true }),
-    onNotChanged: ({ confirmation }) => {
+    onNotChanged: ({ confirmation, eventSequence }) => {
       const cached = buildCachedSessionSnapshot(sessionId);
       // 304 等价于「你手里的表示已是最新」；只有权威缓存才配得上这一结论。
       if (!sessionSyncRecovery.needsSnapshot(sessionId) && cached && getSessionContentAuthority(sessionId) === 'authoritative') {
+        confirmCachedSessionBaseline(sessionId, eventSequence ?? cached.eventSequence);
         applySessionSnapshot({ ...cached, authoritative: true }, { immediate: blocking, progressive: blocking, renderSource: confirmation === 'focus' ? 'focus_version_confirmation' : 'http_session_304', receivedAt: Date.now(), loadRequestId });
         finishSessionSwitch(sessionId);
         return;
@@ -913,7 +914,8 @@ function beginSessionSwitch(sessionId: string, options: any = {}): void {
     canReuse: () => !sessionSyncRecovery.needsSnapshot(sessionId) && getSessionContentAuthority(sessionId) === 'authoritative'
       && sessionState.sessionCache.get(sessionId)?.snapshot.updated === cached.updated
       && sessionState.sessionCache.get(sessionId)?.snapshot.eventSequence === cached.eventSequence,
-    onConfirmed: () => {
+    onConfirmed: (confirmedEventSequence) => {
+      confirmCachedSessionBaseline(sessionId, confirmedEventSequence ?? cached.eventSequence);
       sessionLoadTiming.complete({ sessionId, loadRequestId, receivedAt: Date.now(), payloadBytes: null,
         messageCount: cached.messages.length, transport: 'ws' });
       sessionState.loadedHistorySessionId = sessionId;
@@ -1187,7 +1189,8 @@ function openSessionFromMemory(sessionId: string, options: any = {}): void {
           openSession(sessionId, { forceSync: true, blocking: false, continueFromRequestId: loadRequestId,
             context: { reason: 'active_session_refresh' } });
         },
-        onConfirmed: () => {
+        onConfirmed: (confirmedEventSequence) => {
+          confirmCachedSessionBaseline(sessionId, confirmedEventSequence ?? cached.eventSequence);
           sessionLoadTiming.complete({ sessionId, loadRequestId, receivedAt: Date.now(), payloadBytes: null,
             messageCount: cached.messages.length });
           clearSessionLoading(sessionId, loadRequestId, 'cached_window_confirmed');

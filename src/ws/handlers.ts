@@ -30,6 +30,7 @@ import { getAuthStartedAt, getWsConnectionId, send } from './connection';
 import { getSessionInfoFrameBytes } from './frame-size';
 import { reconcileStreamingQuestions } from '../session/streaming-question-history';
 import { StreamingTurnReconciler, type StreamingCursor } from '../session/streaming-reconciler';
+import { SessionReplayDeduplicator } from '../session/session-replay-dedupe';
 import { reconcileRunningAssistantState } from '../session/streaming-recovery-applier';
 import { streamingRenderScheduler } from '../ui/chat/streaming-render-scheduler';
 import { showToast, showBrowserNotification } from '../ui/toast';
@@ -188,6 +189,7 @@ export function getActiveTurnIdentity(id: string) {
 const terminalAssistantKeys = new Set<string>();
 const assistantKey = (sessionId: string, messageId: string): string => `${sessionId}\0${messageId}`;
 const sessionSynchronizer = new SessionSynchronizer();
+const replayDeduplicator = new SessionReplayDeduplicator();
 export const sessionSyncRecovery = createSessionSyncRecovery(sessionSynchronizer, {
   getState: () => _d!.sessionState,
   open: (sessionId, options) => _d!.openSession(sessionId, options),
@@ -215,6 +217,7 @@ export function restoreMessageHandlerCheckpoint(
   previewQueue.restore(checkpoint.previewVersions ?? [], checkpoint.preloadingSessionIds, checkpoint.activePreloadBatch,
     checkpoint.previewFallbacks, getPreviewQueueOptions());
   sessionSynchronizer.restoreCheckpoint(checkpoint.synchronization);
+  replayDeduplicator.clearAll();
   streamingReconciler.restore(checkpoint.streamingCursors);
   terminalAssistantKeys.clear(); for (const key of checkpoint.terminalAssistantKeys ?? []) terminalAssistantKeys.add(key);
 }
@@ -423,10 +426,14 @@ export function setupMessageHandlers(deps: MessageHandlerDeps): void {
       retainSessionPermissionModes();
       previewQueue.reset();
       sessionSynchronizer.restoreCheckpoint([]);
+      replayDeduplicator.clearAll();
       terminalAssistantKeys.clear();
       streamingReconciler.clearAll();
     });
-    onWsEvent('connection_disconnected', () => previewQueue.disconnected());
+    onWsEvent('connection_disconnected', () => {
+      previewQueue.disconnected();
+      replayDeduplicator.clearAll();
+    });
   }
 }
 
@@ -625,6 +632,7 @@ function handleSessionInfoMessage(msg: any): SnapshotApplicationResult {
   }
   const application = applySessionInfoMessage(msg, true);
   if (application.outcome === 'applied') {
+    replayDeduplicator.clear(sessionId);
     const result = sessionSynchronizer.recoverFromSnapshot(sessionId, decision.sequence);
     applySessionSyncResult(sessionId, result, decision.sequence > 0);
   }
@@ -664,6 +672,9 @@ function applySessionInfoMessage(msg: any, isSnapshotRecovery = false): Snapshot
   // 决策读取旧基线后，再按既有顺序更新同步器、缓存和视图。
   if (trackSequence && !resolveSnapshotWritePolicy(msg).lossyContent) {
     sessionSynchronizer.acceptSnapshot(snapshot.sessionId, msg?.eventSequence);
+    if (sessionSynchronizer.getStatus(snapshot.sessionId) === 'synced' && !sessionSynchronizer.needsSnapshot(snapshot.sessionId)) {
+      replayDeduplicator.clear(snapshot.sessionId);
+    }
   }
   const mergedViewSnapshot = shouldReplaceMessages ? snapshot : mergeSnapshotMetadataPreservingMessages(snapshot);
   // 非替换快照不能让活动视图回退到服务端尾部短窗口；以缓存消息数作为最终保护边界。
@@ -1067,7 +1078,20 @@ function publishSessionSyncStatus(sessionId: string, status: SessionSyncStatus):
 function applySessionSyncResult(sessionId: string, result: SessionSyncResult, acknowledgeBaseline = false): void {
   publishSessionSyncStatus(sessionId, result.status);
   if (result.replayAfter !== undefined) {
-    send({ type: 'replay_session_events', sessionId, afterSeq: result.replayAfter });
+    const shouldSend = replayDeduplicator.shouldSend(sessionId, result.replayAfter, Date.now(), () => {
+      // 窗口到期时若该会话仍处于 syncing 且未转入快照校正，则按当前最新水位补发一次重放，避免新缺口永久卡住。
+      if (sessionSynchronizer.getStatus(sessionId) === 'syncing' && !sessionSynchronizer.needsSnapshot(sessionId)) {
+        const latestAfterSeq = sessionSynchronizer.getLastAppliedSeq(sessionId);
+        if (replayDeduplicator.shouldSend(sessionId, latestAfterSeq)) {
+          send({ type: 'replay_session_events', sessionId, afterSeq: latestAfterSeq });
+        }
+      }
+    });
+    if (shouldSend) {
+      send({ type: 'replay_session_events', sessionId, afterSeq: result.replayAfter });
+    }
+  } else {
+    replayDeduplicator.clear(sessionId);
   }
   for (const orderedEvent of result.apply) {
     if (orderedEvent.payload.turnTerminal === true && sessionId === _d?.sessionState.currentSessionId) {
@@ -1133,6 +1157,7 @@ function handleSessionEventMessage(msg: any): void {
 function handleSessionEventCorrectionMessage(msg: any): void {
   const sessionId = String(msg?.sessionId || '').trim();
   if (!sessionId) return;
+  replayDeduplicator.clear(sessionId);
   const status = sessionSynchronizer.requireSnapshot(sessionId);
   logSessionLoadDebug('ws:session-event:snapshot-recovery-required', { sessionId, reason: msg?.message || null });
   publishSessionSyncStatus(sessionId, status);
@@ -2144,7 +2169,7 @@ export function handleServerMessage(msg: unknown): void | SnapshotApplicationRes
     && typeof m.token === 'string' && !!m.token && m.token === _d?.connectionState.authToken;
   if ((m?.type === 'auth_result' && !sameCredentialReconnect) || m?.type === 'force_logout'
     || (m?.type === 'password_changed' && m.success === true)) {
-    resetHttpSessionSnapshotCache(); previewQueue.reset(); chatImageCache.clearAll(); streamingReconciler.clearAll();
+    resetHttpSessionSnapshotCache(); previewQueue.reset(); chatImageCache.clearAll(); streamingReconciler.clearAll(); replayDeduplicator.clearAll();
   }
   // focus ack 不改变 UI；转成事件后供 HTTP loader 等待事件路由绑定结果。
   if (m?.type === 'session_focused') emitWsEvent('session_focused', m);
@@ -2157,6 +2182,26 @@ export function handleServerMessage(msg: unknown): void | SnapshotApplicationRes
   }
   const handler = SERVER_MESSAGE_HANDLERS[m?.type];
   if (typeof handler === 'function') return handler(m);
+}
+
+/**
+ * 复用本地权威缓存并经服务端确认版本一致（focus / 304）后，
+ * 仅在同步器处于空闲已同步态时推进基线并补发 `session_event_ack`（排除 0，同时覆盖同凭据重连后 `nextSeq === previousSeq > 0` 的新连接恢复）。
+ */
+export function confirmCachedSessionBaseline(sessionId: string, eventSequence: unknown): void {
+  const safeId = String(sessionId || '').trim();
+  if (!safeId || typeof eventSequence !== 'number' || !Number.isSafeInteger(eventSequence) || eventSequence < 0) {
+    return;
+  }
+  if (sessionSynchronizer.needsSnapshot(safeId) || sessionSynchronizer.getStatus(safeId) !== 'synced') {
+    return;
+  }
+  sessionSynchronizer.acceptSnapshot(safeId, eventSequence);
+  const nextSeq = sessionSynchronizer.getLastAppliedSeq(safeId);
+  replayDeduplicator.clear(safeId);
+  if (nextSeq > 0) {
+    send({ type: 'session_event_ack', sessionId: safeId, lastAppliedSeq: nextSeq });
+  }
 }
 
 /** 意图驱动预取：侧边栏悬停/聚焦冷门会话时按需触发单条轻量预览，已缓存或当前会话直接跳过。 */

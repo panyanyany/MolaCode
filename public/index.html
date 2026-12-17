@@ -135,8 +135,15 @@
                 <div id="chat-agent-context" class="chat-agent-context">当前对话：Claude · 新建默认：Claude</div>
               </div>
               <div class="chat-toolbar">
-                <button id="export-session-btn" class="chat-toolbar-btn" title="导出当前会话">导出</button>
                 <button id="chat-outline-btn" class="chat-toolbar-btn chat-outline-btn" type="button" title="查看用户消息大纲" aria-expanded="false" aria-controls="chat-outline-panel">大纲</button>
+                <button id="model-usage-btn" class="chat-toolbar-btn" type="button" aria-label="模型用量" title="模型用量" aria-haspopup="dialog" aria-expanded="false">
+                  <svg width="21" height="14" viewBox="0 0 24 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6">
+                    <rect x="1" y="2" width="19" height="12" rx="2.5"/>
+                    <path d="M23 6v4" stroke-linecap="round"/>
+                    <rect data-charge x="3.5" y="4.5" width="0" height="7" rx=".8" fill="currentColor" stroke="none"/>
+                  </svg>
+                  <span>—</span>
+                </button>
                 <select id="mode-select" class="mode-select" title="权限模式" hidden>
                   <option value="yolo">YOLO</option>
                   <option value="default">默认</option>

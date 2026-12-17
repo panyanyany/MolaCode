@@ -19,6 +19,7 @@ interface SessionRowActions {
   openSession: (id: string, options: { focusComposer: boolean; closeSidebarOnApply: boolean }) => void;
   prefetchSession?: (id: string) => void;
   startRename: (row: HTMLElement, session: SidebarSession) => void;
+  exportSession: (sessionId: string, title?: string) => void;
   showMenu: (anchor: HTMLElement, items: { label: string; danger?: boolean; action: () => void }[]) => void;
 }
 
@@ -106,6 +107,7 @@ export function createSessionRow(s: SidebarSession, loadedMessageCount: number |
     };
     actions.showMenu(moreBtn, [
       { label: '✎ 重命名', action: () => actions.startRename(item, s) },
+      { label: '⇩ 导出', action: () => actions.exportSession(s.id, s.title || 'Untitled') },
       { label: '× 删除', danger: true, action: () => { if (actions.getSkipDeleteConfirm()) doDelete(); else actions.showDeleteConfirm(s.agent, doDelete); } },
     ]);
   });

@@ -8,7 +8,7 @@ type OverlayFactory = (options?: any) => { overlay: HTMLElement; panel: HTMLElem
 type SessionExportOptions = {
   getCurrentSessionId: () => string | null;
   getCurrentSnapshot: ExportSnapshotProvider;
-  appendError: (message: string) => void;
+  getExportSnapshot: (sessionId: string) => Promise<any>;
   showToast: (message: string) => void;
   createOverlayPanel: OverlayFactory;
 };
@@ -154,15 +154,37 @@ function downloadTextFile(filename: string, content: string, mime: string) {
 }
 
 export function createSessionExportController(options: SessionExportOptions) {
-  async function exportCurrentSession(format: 'json' | 'markdown', exportOptions: any = {}) {
-    const owner = connectionState.authToken;
-    const rawSnapshot = options.getCurrentSnapshot();
-    const hydrated = rawSnapshot && exportOptions.includeTools === true ? await hydrateExportToolDetails(rawSnapshot) : rawSnapshot;
+  function snapshotNeedsFullHistory(snapshot: any): boolean {
+    if (!snapshot || snapshot.historyPending === true) return true;
+    const messages = Array.isArray(snapshot.messages) ? snapshot.messages : [];
+    return Number.isFinite(snapshot.historyTotal) && snapshot.historyTotal > messages.length;
+  }
+
+  function matchesSession(snapshot: any, sessionId: string): boolean {
+    const snapshotId = snapshot?.sessionId ?? snapshot?.id;
+    return snapshotId === sessionId;
+  }
+
+  async function loadExportSnapshot(sessionId: string, owner: string | null) {
     if (connectionState.authToken !== owner) throw new Error('Export identity changed');
+    const currentSnapshot = sessionId === options.getCurrentSessionId() ? options.getCurrentSnapshot() : null;
+    const rawSnapshot = currentSnapshot && !snapshotNeedsFullHistory(currentSnapshot)
+      ? currentSnapshot
+      : await options.getExportSnapshot(sessionId);
+    if (connectionState.authToken !== owner) throw new Error('Export identity changed');
+    if (!rawSnapshot || snapshotNeedsFullHistory(rawSnapshot) || !matchesSession(rawSnapshot, sessionId)) {
+      throw new Error('Export snapshot unavailable');
+    }
+    return rawSnapshot;
+  }
+
+  async function exportSession(sessionId: string, owner: string | null, format: 'json' | 'markdown', exportOptions: any = {}) {
+    const rawSnapshot = await loadExportSnapshot(sessionId, owner);
+    const hydrated = exportOptions.includeTools === true ? await hydrateExportToolDetails(rawSnapshot) : rawSnapshot;
+    if (connectionState.authToken !== owner || !matchesSession(hydrated, sessionId)) throw new Error('Export identity changed');
     const snapshot = hydrated ? buildExportSnapshot(hydrated, exportOptions) : null;
     if (!snapshot) {
-      options.appendError('当前会话尚未完整加载，暂时无法导出。');
-      return;
+      throw new Error('Export snapshot unavailable');
     }
     if (format === 'json') {
       downloadTextFile(
@@ -170,7 +192,7 @@ export function createSessionExportController(options: SessionExportOptions) {
         `${JSON.stringify(snapshot, null, 2)}\n`,
         'application/json;charset=utf-8',
       );
-      options.showToast('当前会话已导出为 JSON');
+      options.showToast('会话已导出为 JSON');
       return;
     }
     downloadTextFile(
@@ -178,20 +200,25 @@ export function createSessionExportController(options: SessionExportOptions) {
       buildMarkdownExport(snapshot),
       'text/markdown;charset=utf-8',
     );
-    options.showToast('当前会话已导出为 Markdown');
+    options.showToast('会话已导出为 Markdown');
   }
 
-  function showSessionExportModal() {
-    if (!options.getCurrentSessionId()) {
-      options.appendError('请先打开一个会话再导出。');
+  function showSessionExportModal(sessionId: string, title?: string) {
+    const targetSessionId = String(sessionId || '').trim();
+    if (!targetSessionId) {
+      options.showToast('无法导出这个会话，请刷新后重试。');
       return;
     }
+    const owner = connectionState.authToken;
     const { overlay, panel, close } = options.createOverlayPanel({
       overlayId: 'export-session-overlay',
       maxWidth: '420px',
       panelHtml: `
         <div class="tw-flex tw-items-center tw-justify-between tw-gap-3 tw-mb-4">
-          <span class="tw-font-mono tw-text-sm tw-font-bold tw-uppercase tw-tracking-[0.08em] tw-text-slate-900">导出当前会话</span>
+          <div class="tw-min-w-0">
+            <div class="tw-font-mono tw-text-sm tw-font-bold tw-uppercase tw-tracking-[0.08em] tw-text-slate-900">导出会话</div>
+            <div id="export-session-title" class="tw-mt-1 tw-truncate tw-text-xs tw-text-slate-500"></div>
+          </div>
           <button id="export-session-close" class="tw-inline-flex tw-h-8 tw-w-8 tw-items-center tw-justify-center tw-border tw-border-slate-300 tw-bg-white tw-text-slate-500 hover:tw-bg-slate-50 hover:tw-text-slate-900" title="关闭">&times;</button>
         </div>
         <div class="tw-mb-4">
@@ -219,6 +246,8 @@ export function createSessionExportController(options: SessionExportOptions) {
         </div>
       `,
     });
+    const titleElement = panel.querySelector<HTMLElement>('#export-session-title');
+    if (titleElement) titleElement.textContent = title || 'Untitled';
     const formatInputs = panel.querySelectorAll<HTMLInputElement>('input[name="export-format"]');
     const includeToolsCheckbox = panel.querySelector('#export-include-tools') as HTMLInputElement | null;
     panel.querySelector('#export-session-close')?.addEventListener('click', close);
@@ -226,9 +255,8 @@ export function createSessionExportController(options: SessionExportOptions) {
       const selected = Array.from(formatInputs).find((input) => input.checked)?.value || 'markdown';
       const includeTools = !!includeToolsCheckbox?.checked;
       close();
-      void exportCurrentSession(selected === 'json' ? 'json' : 'markdown', { includeTools }).catch(error => {
-        console.error('[session-export] tool details failed', error);
-        options.appendError('工具详情导出失败，请刷新会话后重试。');
+      void exportSession(targetSessionId, owner, selected === 'json' ? 'json' : 'markdown', { includeTools }).catch(() => {
+        options.showToast('导出失败，请确认会话仍可访问后重试。');
       });
     });
     overlay.addEventListener('click', (event) => {

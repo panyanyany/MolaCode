@@ -36,21 +36,9 @@
     padding: 4px 4px 4px 6px;
   }
   html[data-theme^="molacode"] .session-item-more-btn {
-    position: static;
-    transform: none;
     flex: none;
     width: 26px;
     height: 26px;
-    border: 1px solid transparent;
-    background: transparent;
-    color: var(--text-muted);
-  }
-  html[data-theme^="molacode"] .session-item-more-btn:hover {
-    background: var(--molacode-hover-subtle);
-    color: var(--text-primary);
-  }
-  html[data-theme^="molacode"] .session-item.active .session-item-more-btn {
-    color: var(--sidebar-active-meta);
   }
 
   html[data-theme^="molacode"] .app-topbar {

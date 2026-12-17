@@ -13,15 +13,22 @@ async (page) => {
     let fullRequests = 0;
     page.on('request', request => { if (request.url().includes('scope=message')) fullRequests++; });
     const download = async (format, includeTools) => {
-      await page.locator('#export-session-btn').click();
+      const row = page.locator('.session-item[data-id="traffic-other"]');
+      await row.hover();
+      await row.locator('.session-item-more-btn').click();
+      await page.locator('.sidebar-ctx-menu-item').filter({ hasText: '导出' }).click();
       await page.locator(`input[name="export-format"][value="${format}"]`).check();
       if (includeTools) await page.locator('#export-include-tools').check();
       const pending = page.waitForEvent('download');
       await page.locator('#export-session-confirm').click();
       const file = await pending;
-      return (await import('node:fs/promises')).readFile(await file.path(), 'utf8');
+      const stream = await file.createReadStream();
+      let text = '';
+      for await (const chunk of stream) text += chunk;
+      return text;
     };
     const plain = JSON.parse(await download('json', false));
+    if (plain.messages.length !== 14 || plain.messages[0].content !== '合成问题 0') throw new Error('导出缺失早期历史');
     if (plain.messages.some(message => message.toolCalls?.length)) throw new Error('默认导出意外包含工具');
     if (fullRequests !== 0) throw new Error('默认导出意外下载工具正文');
     const full = JSON.parse(await download('json', true));

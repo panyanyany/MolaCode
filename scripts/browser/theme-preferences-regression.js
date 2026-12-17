@@ -47,6 +47,15 @@ async (page) => {
       if (chatBg !== spec.chatBg) errors.push(`${spec.name} 主画布底色不符: ${chatBg} !== ${spec.chatBg}`);
       if (inputBg !== spec.inputBg) errors.push(`${spec.name} 浮动输入台底色不符: ${inputBg} !== ${spec.inputBg}`);
 
+      // 常显「⋯」在选中和未选中行都应透出侧栏底色。
+      const moreButtons = document.querySelectorAll('.session-item-more-btn');
+      if (!moreButtons.length) errors.push('缺少会话更多按钮');
+      for (const button of moreButtons) {
+        const style = getComputedStyle(button);
+        if (parseRgba(style.backgroundColor)[3] || parseRgba(style.borderTopColor)[3]) {
+          errors.push(`${spec.name} 会话更多按钮出现不透明底色或边框`);
+        }
+      }
       const activeItem = document.querySelector('.session-item.active');
       if (!activeItem) {
         errors.push(`${spec.name} 缺少选中会话 .session-item.active`);
@@ -261,7 +270,7 @@ async (page) => {
       const rect = icon.getBoundingClientRect();
       return style.backgroundImage !== 'none' && Math.round(rect.width) === 14 && Math.round(rect.height) === 14;
     }), '手机助手头像 Agent 图标正常加载且尺寸为 14px');
-    for (const id of ['menu-btn', 'file-panel-btn', 'git-panel-btn', 'theme-toggle-btn', 'settings-btn', 'export-session-btn',
+    for (const id of ['menu-btn', 'file-panel-btn', 'git-panel-btn', 'theme-toggle-btn', 'settings-btn', 'model-usage-btn',
       'chat-outline-btn', 'model-picker-btn', 'effort-control-btn', 'mode-control-btn', 'provider-control-btn',
       ...(supportsSpeech ? ['voice-input-btn'] : []), 'attach-btn', 'session-debug-toggle']) {
       const control = view.locator(`#${id}`);

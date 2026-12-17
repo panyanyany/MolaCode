@@ -2,10 +2,11 @@
 import { createToolDetailsHandler } from './session-tool-details';
 import { setupSessionHttpSnapshot } from './session-http-snapshot';
 import { setupSessionHttpPreviews } from './session-http-previews';
-import { createHttpApiResponder } from './http-api-utils';
+import { createHttpApiResponder, readBearerToken } from './http-api-utils';
 
 type SessionHttpRouteDeps = {
   initialHistoryCount: number;
+  loadExportHistory?: (sessionId: string, before: number) => Record<string, unknown> | null;
   hasActiveToken: (token: string) => boolean;
   loadSession: (sessionId: string) => Record<string, any> | null;
   loadSessionTailWindow?: (
@@ -59,6 +60,23 @@ export function createSessionHttpRoutes(deps: SessionHttpRouteDeps) {
   /** 统一判断会话 API；返回 true 表示响应已完成。 */
   function handleSessionHttpRequest(req: any, res: any, url: URL): boolean {
     if (req.method !== 'GET') return false;
+    const history = url.pathname.match(/^\/api\/sessions\/([a-zA-Z0-9-]+)\/export-history$/);
+    if (history && deps.loadExportHistory) {
+      const token = readBearerToken(req);
+      const before = Number(url.searchParams.get('before'));
+      if (!token || !deps.hasActiveToken(token)) api.sendJson(res, 401, { ok: false });
+      else if (!Number.isSafeInteger(before) || before < 1) api.sendJson(res, 400, { ok: false });
+      else {
+        try {
+          const page = deps.loadExportHistory(history[1], before);
+          api.sendJson(res, page ? 200 : 404, page || { ok: false }, { 'Cache-Control': 'private, no-store' });
+        } catch (error) {
+          deps.plog?.('ERROR', 'export_history_failed', { sessionId: history[1], message: String(error) });
+          api.sendJson(res, 500, { ok: false });
+        }
+      }
+      return true;
+    }
     if (/^\/api\/sessions\/[^/]+\/tool-details$/.test(url.pathname)) {
       details(req, res, url);
       return true;

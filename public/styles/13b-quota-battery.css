@@ -1,0 +1,24 @@
+/* 放在动态工具按钮之后。图形与数字都保留，未知额度和耗尽有明确区别。 */
+#model-usage-btn {
+  order: 10;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-width: 72px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  padding: 5px 8px;
+}
+#model-usage-btn svg { color: var(--accent); }
+#model-usage-btn[data-charge-state="unknown"] svg { color: var(--text-muted); }
+#model-usage-btn[data-charge-state="low"] :is(svg,span) { color: var(--danger); }
+#model-usage-btn[aria-expanded="true"] {
+  border-color: var(--accent);
+  background: var(--accent-light);
+}
+#model-usage-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+@media (max-width: 728px) {
+  #model-usage-btn { min-width: 57px; gap: 3px; padding: 3px 5px; }
+  #model-usage-btn svg { width: 17px; height: 12px; }
+}

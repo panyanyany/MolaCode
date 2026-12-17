@@ -40,7 +40,7 @@ export function querySessionTailWindow(db: DatabaseSync, id: string, recentCount
 export function querySessionHistoryChunk(
   db: DatabaseSync,
   id: string,
-  options: { loadedAnchor?: string | null; loadedCount?: number; chunkSize: number },
+  options: { loadedAnchor?: string | null; loadedCount?: number; before?: number; chunkSize: number },
 ): HistoryChunkResult | null {
   const metaRow = db.prepare('SELECT meta_json, message_count FROM sessions WHERE id = ?').get(id) as
     | { meta_json: string; message_count: number }
@@ -48,12 +48,14 @@ export function querySessionHistoryChunk(
   const sessionMeta = parseMetaRow(metaRow);
   if (!sessionMeta) return null;
   const totalCount = Number(metaRow?.message_count ?? 0);
+  if (options.before !== undefined && (!Number.isSafeInteger(options.before) || options.before < 0 || options.before > totalCount)) return null;
   const chunkSize = Math.max(1, Math.floor(options.chunkSize || 24));
   const anchor = typeof options.loadedAnchor === 'string' ? options.loadedAnchor.trim() : '';
 
-  let end = totalCount;
+  // before 是导出分页明确的排他序号边界；不再额外查询同一份会话元数据。
+  let end = options.before ?? totalCount;
   let anchorResolved = false;
-  if (anchor) {
+  if (options.before === undefined && anchor) {
     const byClientId = db.prepare(
       'SELECT seq FROM session_messages WHERE session_id = ? AND client_message_id = ? ORDER BY seq DESC LIMIT 1',
     ).get(id, anchor) as { seq: number } | undefined;
@@ -68,7 +70,7 @@ export function querySessionHistoryChunk(
       anchorResolved = true;
     }
   }
-  if (!anchorResolved) {
+  if (options.before === undefined && !anchorResolved) {
     const safeLoaded = Math.max(0, Math.min(totalCount, Math.floor(options.loadedCount || 0)));
     end = Math.max(0, totalCount - safeLoaded);
   }

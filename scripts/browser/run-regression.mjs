@@ -9,6 +9,9 @@ import { chromium } from 'playwright';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const suites = {
+  'model-usage-regression.js': ['session-traffic-fixture.ts', 8127],
+  'quota-recovery-regression.js': ['session-traffic-fixture.ts', 8127],
+  'session-tool-details-export-regression.js': ['session-traffic-fixture.ts', 8127],
   'skill-composer-regression.js': ['session-traffic-fixture.ts', 8127],
   'files-media-regression.js': ['files-maintenance-fixture.ts', 8135],
   'files-maintenance-regression.js': ['files-maintenance-fixture.ts', 8135],
@@ -24,6 +27,7 @@ const suites = {
   'user-input-regression.js': ['user-input-fixture.ts', 8136],
   'user-input-presentation-regression.js': ['user-input-fixture.ts', 8136],
   'session-rename-regression.js': ['interaction-fixture.ts', 8124, '/sidebar'],
+  'sidebar-more-regression.js': ['interaction-fixture.ts', 8124, '/sidebar'],
 };
 
 /** 拒绝复用未知进程，避免把检查发送到别人的夹具或关闭其服务。 */

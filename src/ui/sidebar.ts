@@ -43,6 +43,7 @@ let _renderWorkspaceInsights: (() => void) | null = null;
 let _showDeleteConfirm: ((agent: string, cb: () => void) => void) | null = null;
 let _getVisibleSessions: (() => any[]) | null = null;
 let _openGitPanel: (() => void) | null = null;
+let _exportSession: ((sessionId: string, title?: string) => void) | null = null;
 
 export function setupSidebarHandlers(handlers: {
   getProjects: () => any[];
@@ -55,6 +56,7 @@ export function setupSidebarHandlers(handlers: {
   renderWorkspaceInsights: () => void;
   showDeleteConfirm: (agent: string, cb: () => void) => void;
   getVisibleSessions: () => any[];
+  exportSession: (sessionId: string, title?: string) => void;
   openGitPanel?: () => void;
 }): void {
   _getProjects = handlers.getProjects;
@@ -67,6 +69,7 @@ export function setupSidebarHandlers(handlers: {
   _renderWorkspaceInsights = handlers.renderWorkspaceInsights;
   _showDeleteConfirm = handlers.showDeleteConfirm;
   _getVisibleSessions = handlers.getVisibleSessions;
+  _exportSession = handlers.exportSession;
   _openGitPanel = handlers.openGitPanel || null;
 }
 
@@ -393,6 +396,7 @@ function buildSessionItem(session: any): HTMLElement {
     prefetchSession: requestSessionPreviewIntent,
     startRename: sessionTitleEditor.start,
     showMenu: showSidebarContextMenu,
+    exportSession: (id, title) => _exportSession?.(id, title),
   });
 }
 

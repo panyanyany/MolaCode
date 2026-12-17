@@ -179,6 +179,14 @@ test('SQLite 存储边界回归：steer 后 checkpoint 归尾、严格模式拦�
     assert.equal(chunk?.end, 1, '纯 timestamp 锚点应命中无 clientMessageId 的 seq=1，而不是同毫秒 seq=2');
     assert.deepEqual(chunk?.messages.map((m: any) => m.content), ['old']);
 
+    // 导出按明确的 before 排他边界读取，并与消息块共用一次读取的元数据版本。
+    const exportChunk = store.getSessionHistoryChunk(anchorId, { before: 2, chunkSize: 1 });
+    assert.equal(exportChunk?.start, 1);
+    assert.equal(exportChunk?.end, 2);
+    assert.equal(exportChunk?.sessionMeta.updated, '2026-12-10T08:01:00.000Z');
+    assert.deepEqual(exportChunk?.messages.map((m: any) => m.content), ['assistant-anchor']);
+    assert.equal(store.getSessionHistoryChunk(anchorId, { before: 4, chunkSize: 1 }), null, '超出总数的导出边界应拒绝');
+
     // 3) F-04：已存在于 SQLite 的会话再次出现同名旧 JSON 时绝不覆写新数据，仅归档旧文件
     const stalePath = path.join(sessionsDir, `${steerId}.json`);
     fs.writeFileSync(stalePath, JSON.stringify({

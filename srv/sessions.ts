@@ -334,6 +334,17 @@ finally:
     else setImmediate(scheduleNext);
   }
 
+  /** 侧边栏导出固定读取目标会话，独立向前翻页，不改变正在查看的会话。 */
+  function loadExportHistory(id: string, before: number) {
+    const chunk = sessionStore.getSessionHistoryChunk(id, { before, chunkSize: 32 });
+    if (!chunk) return null;
+    refreshMessageAttachmentStates(chunk.messages);
+    return {
+      sessionId: id, updated: chunk.sessionMeta.updated, eventSequence: chunk.sessionMeta.eventSequence || 0,
+      start: chunk.start, end: chunk.end, messages: chunk.messages.map(message => projectMessageToolDetails(message, id)),
+    };
+  }
+
   function sendHistoryChunkForLoadedCount(ws, sessionId, loadedCount, requestSeq, requestContext = {}) {
     const startedAt = Date.now();
     // 分页偏移是状态机输入，非法值不能伪装成“从最新消息重新分页”。
@@ -958,6 +969,7 @@ finally:
     invalidateSessionListCache,
     loadSession,
     loadSessionTailWindow,
+    loadExportHistory,
     resolveSessionToolMessage,
     upsertCheckpointMessage,
     saveSession,

@@ -7,6 +7,11 @@ async page => {
   await page.goto('http://127.0.0.1:8124/sidebar');
   const row = page.locator('.session-item[data-id="a1"]');
   const input = row.locator('.session-item-edit-input');
+  // 桌面快捷操作只在悬停或键盘聚焦后可交互，先进入目标行。
+  const clickRename = async target => {
+    await target.hover();
+    await target.getByRole('button', { name: '重命名会话' }).click();
+  };
   const inspect = () => page.evaluate(() => ({ opened: window.sidebarFixture.opened, sent: window.sidebarFixture.sent }));
   const acknowledge = () => page.evaluate(() => window.sidebarFixture.acknowledge());
   const checkSubmission = async (count, title) => {
@@ -18,7 +23,7 @@ async page => {
     ensure(await page.locator('#chat-title').textContent() === title, '保存回执必须更新当前会话标题');
   };
   // 后台列表重绘不得把输入框移除引发的 blur 当作用户确认。
-  await row.getByRole('button', { name: '重命名会话' }).click();
+  await clickRename(row);
   await input.fill('未确认的 草稿');
   await input.evaluate(el => el.setSelectionRange(1, 4));
   await page.evaluate(() => window.sidebarFixture.refresh());
@@ -34,7 +39,7 @@ async page => {
   await input.evaluate(el => el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, keyCode: 229 })));
   ensure(await input.count() === 1, '输入法 229 兼容事件不得提交');
   await input.press('Escape');
-  await row.getByRole('button', { name: '重命名会话' }).click();
+  await clickRename(row);
   await input.click();
   ensure((await inspect()).opened.length === 0, '点击编辑框定位光标不能打开会话');
   await input.fill('Alpha');
@@ -52,11 +57,11 @@ async page => {
 
   // Escape 保留原名称，失焦仍沿用已有保存行为；不更改首尾 trim 或 100 字上限。
   const beforeCancel = (await inspect()).sent.length;
-  await row.getByRole('button', { name: '重命名会话' }).click();
+  await clickRename(row);
   ensure(await input.inputValue() === 'Alpha  B', '再次编辑必须读取已确认的新标题');
   await input.fill('放弃 修改'); await input.press('Escape');
   ensure((await inspect()).sent.length === beforeCancel, 'Escape 不得提交修改');
-  await row.getByRole('button', { name: '重命名会话' }).click();
+  await clickRename(row);
   await input.fill('  中文 会话  '); await input.press('Tab');
   await checkSubmission(2, '中文 会话');
 
@@ -80,14 +85,14 @@ async page => {
 
   // 同会话远端更新不能覆盖本地草稿；取消后显示最新服务端名称。
   await page.setViewportSize({ width: 1440, height: 900 });
-  await row.getByRole('button', { name: '重命名会话' }).click();
+  await clickRename(row);
   await input.fill('本地未提交');
   await page.evaluate(() => window.sidebarFixture.receiveRename('a1', '远端 新标题'));
   ensure(await input.inputValue() === '本地未提交', '远端回执不得覆盖草稿');
   await input.press('Escape');
   ensure(await row.locator('.session-item-title').textContent() === '远端 新标题', '取消应显示最新权威名称');
   const removedRow = page.locator('.session-item[data-id="a2"]');
-  await removedRow.getByRole('button', { name: '重命名会话' }).click();
+  await clickRename(removedRow);
   await removedRow.locator('input').fill('不应保存的删除草稿');
   await page.evaluate(() => window.sidebarFixture.removeSession('a2'));
   ensure(await removedRow.count() === 0 && (await inspect()).sent.length === 3, '删除中的会话不得留下编辑器或提交草稿');

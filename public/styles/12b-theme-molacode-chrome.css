@@ -422,6 +422,17 @@ html[data-theme^="molacode"] .session-item-btn:hover {
   transform: none;
   box-shadow: none;
 }
+/* 常显的更多按钮沿用会话行底色，避免浅色侧栏上出现白色方块。 */
+html[data-theme^="molacode"] .session-item-more-btn {
+  background: transparent;
+  border-color: transparent;
+  color: var(--text-muted);
+}
+html[data-theme^="molacode"] .session-item-more-btn:is(:hover, :focus-visible) {
+  background: var(--molacode-hover-subtle);
+  border-color: transparent;
+  color: var(--text-primary);
+}
 html[data-theme^="molacode"] .session-item-btn.delete:hover {
   background: var(--danger-solid);
   border-color: var(--danger-solid);

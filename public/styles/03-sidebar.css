@@ -244,6 +244,7 @@
   align-items: center;
   gap: 4px;
   flex-shrink: 0;
+  position: relative;
 }
 .session-item-updated {
   --session-meta-font-size: 9px;
@@ -317,21 +318,36 @@
   position: absolute;
   top: 50%;
   transform: translateY(-50%);
+  pointer-events: none;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   box-shadow: var(--button-shadow-soft);
   transition: opacity 140ms, color 140ms, background 140ms, border-color 140ms, transform 140ms;
 }
-.session-item-btn.edit { right: 32px; }
-.session-item-btn.delete { right: 8px; }
+.session-item-btn.edit { right: 52px; }
+.session-item-btn.delete { right: 26px; }
 .session-item:hover .session-item-btn,
 .session-item:focus-within .session-item-btn { opacity: 1; }
+.session-item:hover .session-item-btn.edit,
+.session-item:hover .session-item-btn.delete,
+.session-item:focus-within .session-item-btn.edit,
+.session-item:focus-within .session-item-btn.delete {
+  position: relative;
+  top: auto;
+  right: auto;
+  transform: none;
+  pointer-events: auto;
+}
+/* 与手机隐藏重命名、删除的断点互补，只有快捷按钮出现时才让出时间区域。 */
+@media (width > 728px) {
+  .session-item:is(:hover, :focus-within) .session-item-updated { display: none; }
+}
 .session-item-btn:hover {
   color: var(--text-primary);
   background: var(--yellow);
   border-color: var(--line);
-  transform: translateY(calc(-50% + 1px));
+  transform: translateY(1px);
   box-shadow: none;
 }
 .session-item-btn.delete:hover {
@@ -339,7 +355,18 @@
   background: var(--danger);
   border-color: var(--line);
 }
-.session-item-more-btn { display: none; right: 8px; }
+/* 所有主题和指针类型都把更多按钮放在行内，避免覆盖时间或删除按钮。 */
+.session-item-more-btn {
+  display: inline-flex;
+  position: static;
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+  transform: none;
+  flex: 0 0 22px;
+  opacity: 1;
+  pointer-events: auto;
+}
 .project-group-more-btn { display: none; }
 
 /* Sidebar context menu (mobile actions dropdown) */

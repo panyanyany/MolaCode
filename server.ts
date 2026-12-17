@@ -11,6 +11,7 @@ import { WebSocketServer } from 'ws';
 import { handleClientProbe, setupWsHeartbeat, type HeartbeatSocket } from './srv/ws-heartbeat';
 import { setupAuth } from './srv/auth';
 import { setupHttpHandlers } from './srv/http-handlers';
+import { createModelUsageRoutes } from './srv/model-usage-http';
 import { createSessionHttpRoutes } from './srv/session-http-routes';
 import { createClientDiagnosticsRuntime } from './srv/client-diagnostics-runtime';
 import { setupFileHttpRoutes } from './srv/http-file-routes';
@@ -631,6 +632,7 @@ const sessionHttpApi = createSessionHttpRoutes({
   hasActiveToken,
   loadSession,
   loadSessionTailWindow,
+  loadExportHistory: sessionApi.loadExportHistory,
   buildSessionSnapshot,
   buildSessionMessagesForClient,
   resolveMessageForToolDetails,
@@ -638,6 +640,20 @@ const sessionHttpApi = createSessionHttpRoutes({
   buildSessionPreview,
   plog,
   writeHeadWithSecurity,
+});
+
+// 后台定期扫描网站关联的原生会话，页面请求只读汇总结果。
+const modelUsageApi = createModelUsageRoutes({
+  configDir: CONFIG_DIR, hasActiveToken, writeHeadWithSecurity, listRefs: () => sessionStore.listSessionRuntimeRefs(),
+  reportFailure(stage, error) {
+    // 仅记录阶段和错误类型，原生命令输出、文件路径与凭据不进入日志。
+    const code = (error as NodeJS.ErrnoException | null)?.code;
+    const category = error instanceof Error ? error.name : 'UnknownError';
+    plog('WARN', 'model_usage_background_failed', {
+      stage, category: /^[a-zA-Z]{1,48}$/.test(category) ? category : 'Error',
+      code: typeof code === 'string' && /^[A-Z][A-Z0-9_]{1,47}$/.test(code) ? code : undefined,
+    });
+  },
 });
 
 // 文件操作复用现有登录与安全响应；文件状态不进入会话同步器。
@@ -651,6 +667,7 @@ const diagnosticsRuntime = createClientDiagnosticsRuntime({
 
 function handleRootHttpRequest(req: any, res: any) {
   const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+  if (modelUsageApi.handle(req, res, url)) return;
   if (diagnosticsRuntime.handleHttpRequest(req, res, url)) return;
   if (generatedImageHttpApi.handle(req, res, url)) return;
   if (fileHttpApi.handleFileHttpRequest(req, res, url)) return;
@@ -1031,7 +1048,10 @@ function shutdown(signal: string): void {
   clearInterval(processMonitor);
   codexAppServer.closeAll();
   processRunnerApi.closeNativeHistoryGc();
-  const runtimesClosed = Promise.all([processRunnerApi.closeOpenCodeServices(), processRunnerApi.closeAgyServices()]);
+  // HTTP 排空前停掉定时采集，等待在途额度子进程退出后再结束网站进程。
+  const runtimesClosed = Promise.all([
+    modelUsageApi.close(), processRunnerApi.closeOpenCodeServices(), processRunnerApi.closeAgyServices(),
+  ]);
   // 立即接住拒绝，避免等待 HTTP close 时触发 unhandled；最终结果在下方统一记录并决定退出码。
   void runtimesClosed.catch(() => {});
   for (const client of wss.clients) {
@@ -1056,6 +1076,7 @@ process.once('SIGINT', () => shutdown('SIGINT'));
 process.once('SIGTERM', () => shutdown('SIGTERM'));
 
 server.on('close', () => {
+  if (!isShuttingDown) void modelUsageApi.close();
   diagnosticsRuntime.dispose();
   stopWsHeartbeat();
   fs.unwatchFile(watchedNextAssetPath, handleNextAssetChange);
@@ -1094,6 +1115,8 @@ function collectListenUrls(host: string, port: number): string[] {
 }
 
 server.listen(PORT, HOST, async () => {
+  // 监听成功后再开始额度 CLI 与原生用量后台预热，避免未就绪时启动本机采集。
+  modelUsageApi.start();
   await resumeAfterServerReady({
     configDir: CONFIG_DIR, host: HOST, port: PORT, loadSession, saveSession,
     isBusy: (id) => isShuttingDown || activeProcesses.has(id),

@@ -29,6 +29,14 @@ async function main() {
     activeProcesses: new Map(), refreshAttachments: value => value, resolveDisplayModel: () => '' });
   const toolRoutes = createSessionHttpRoutes({ ...toolBuilder, initialHistoryCount: 12, hasActiveToken: valid,
     loadSession: id => sessions.get(id) || null, buildSessionSnapshot: toolBuilder.buildSessionInfoPayload,
+    // 导出独立读取剩余历史，使用和快照一致的版本及工具投影。
+    loadExportHistory(id, before) {
+      const session = sessions.get(id);
+      if (!session || before > session.messages.length) return null;
+      const start = Math.max(0, before - 32);
+      return { sessionId: id, updated: (session as any).updated, eventSequence: 0, start, end: before,
+        messages: session.messages.slice(start, before).map(msg => projectMessageToolDetails(msg, id)) };
+    },
     buildSessionPreview: () => null, writeHeadWithSecurity: (res, status, headers) => res.writeHead(status, headers) });
   const networkRequests: { snapshots: string[]; previews: string[] } = { snapshots: [], previews: [] };
   const send = (socket: any, message: unknown) => { if (socket.readyState === 1) socket.send(JSON.stringify(message)); };

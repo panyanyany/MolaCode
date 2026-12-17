@@ -107,11 +107,13 @@ import {
   getDirectoryListing,
 } from './ui/settings';
 import { applyTheme, getStoredTheme, toggleMolaCodeLightDark } from './ui/theme';
+import { fetchExportSnapshot } from './ui/export-snapshot';
 import { createSessionExportController } from './ui/session-export';
 import type { SkillBinding } from './shared/skill-menu';
 import { setupSkillComposer } from './ui/skill-composer';
 import { createQuickMessagesController } from './ui/quick-messages';
 import { createVoiceInputController } from './ui/voice-input';
+import { setupUsageControls } from './ui/quota-battery';
 import { createWorkspaceUiController } from './ui/workspace-insights';
 import { createCommandPickerController } from './ui/command-picker';
 import { buildSystemCommandPayload } from './command-payload';
@@ -319,7 +321,6 @@ const topbarProjectBtn = $('#topbar-project-btn');
 const topbarProjectName = $('#topbar-project-name');
 const chatCwd = $('#topbar-chat-cwd');
 const costDisplay = $('#topbar-cost-display');
-const exportSessionBtn = $('#export-session-btn');
 const attachmentTray = $('#attachment-tray');
 const quickMessagePanel = $('#quick-message-panel');
 const quickMessageList = $('#quick-message-list');
@@ -542,7 +543,7 @@ function getCurrentExportSnapshot() {
 const sessionExportController = createSessionExportController({
   getCurrentSessionId: () => sessionState.currentSessionId,
   getCurrentSnapshot: () => getCurrentExportSnapshot(),
-  appendError: (message) => appendError(message),
+  getExportSnapshot: id => fetchExportSnapshot(id, () => connectionState.authToken),
   showToast: (message) => showToast(message),
   createOverlayPanel: (options) => createOverlayPanel(options),
 });
@@ -804,6 +805,7 @@ async function handleSelectedImageFiles(fileList) {
 }
 
 function updateAgentScopedUI() {
+  usageControls?.sync();
   skills.syncContext();
   const selectedAgentLabel = AGENT_LABELS[selectedAgent] || selectedAgent;
   const currentAgentLabel = sessionState.currentSessionId ? (AGENT_LABELS[sessionState.currentAgent] || sessionState.currentAgent) : '未开始';
@@ -819,9 +821,6 @@ function updateAgentScopedUI() {
   if (mms) mms.value = sessionState.currentMode;
   if (chatAgentContext) {
     chatAgentContext.textContent = `当前对话：${currentAgentLabel} · 新建默认：${selectedAgentLabel}`;
-  }
-  if (exportSessionBtn) {
-    exportSessionBtn.disabled = !sessionState.currentSessionId;
   }
   modelPickerController.setLabel(sessionState.currentModel);
   composerUi?.sessionControls.update();
@@ -1469,7 +1468,6 @@ document.addEventListener('click', handleGlobalDocumentClick);
 composerUi = bindComposerUi({
   refreshSettings: settingsQuery.refresh,
   newChatBtn,
-  exportSessionBtn,
   sendBtn,
   abortBtn,
   voiceInputBtn,
@@ -1497,7 +1495,6 @@ composerUi = bindComposerUi({
   quickMessagesController,
   voiceInputController,
   mobileEnterDebug,
-  sessionExportController,
   sessionState,
   providerDirectoryProvider: () => codexConfigCache,
   opencodeProviderDirectoryProvider: () => opencodeConfigCache,
@@ -1537,6 +1534,19 @@ onWsEvent('model_config', (payload) => {
 onWsEvent('codex_config', () => {
   composerUi?.sessionControls.update();
 });
+// 入口仅轮询当前账户；打开面板才读取历史日志。会话身份与设置复用既有状态。
+const usageControls = setupUsageControls({
+  getToken: () => connectionState.authToken || '',
+  getSessionId: () => sessionState.currentSessionId,
+  getAgent: () => sessionState.currentSessionId ? sessionState.currentAgent : selectedAgent,
+  getModel: () => sessionState.currentAgent === 'agy'
+    ? settingsQuery.response?.options?.model?.current || sessionState.currentModel
+    : sessionState.currentModel,
+  hasProviderOverride: () => !!sessionState.currentSessionId && !!sessionState.codexProviderOverride,
+});
+subscribeAuthToken(() => { sessionExportSnapshots.clear(); usageControls.reset(); });
+subscribeWorkspaceContext(usageControls.sync);
+document.addEventListener('webcoding-auth-restored', usageControls.sync);
 subscribeAuthToken(() => settingsQuery.clear());
 subscribeWorkspaceContext(settingsQuery.refresh);
 document.addEventListener('webcoding-auth-restored', settingsQuery.reconnect);
@@ -1667,6 +1677,7 @@ setupSessionManager({
   getSelectedAgent: () => selectedAgent,
 });
 setupSidebarHandlers({
+  exportSession: sessionExportController.showSessionExportModal,
   getProjects: () => projects,
   getSelectedAgent: () => selectedAgent,
   getSavedModeForAgent: (agent) => getSavedModeForAgent(agent),

@@ -7,7 +7,6 @@ import { createComposerSessionControls } from './composer-session-controls';
 type ComposerBindingsOptions = {
   refreshSettings?: () => void;
   newChatBtn: HTMLElement;
-  exportSessionBtn: HTMLElement | null;
   sendBtn: HTMLElement;
   abortBtn: HTMLElement;
   voiceInputBtn: HTMLElement | null;
@@ -35,7 +34,6 @@ type ComposerBindingsOptions = {
   quickMessagesController: any;
   voiceInputController: any;
   mobileEnterDebug: any;
-  sessionExportController: any;
   sessionState: any;
   providerDirectoryProvider: () => any;
   opencodeProviderDirectoryProvider: () => any;
@@ -121,7 +119,6 @@ export function bindComposerUi(options: ComposerBindingsOptions) {
     e.stopPropagation();
     options.openNewChatMenu(options.newChatBtn);
   });
-  options.exportSessionBtn?.addEventListener('click', () => options.sessionExportController.showSessionExportModal());
   options.sendBtn.addEventListener('click', () => {
     if (options.isMobileInputMode()) options.mobileEnterDebug.notifyWillSend(options.msgInput);
     options.sendMessage();

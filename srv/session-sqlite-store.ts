@@ -348,7 +348,7 @@ export class SessionSqliteStore {
 
   getSessionHistoryChunk(
     id: string,
-    options: { loadedAnchor?: string | null; loadedCount?: number; chunkSize: number },
+    options: { loadedAnchor?: string | null; loadedCount?: number; before?: number; chunkSize: number },
   ): HistoryChunkResult | null {
     if (!isValidSessionId(id)) return null;
     this.ensureSessionMigrated(id);

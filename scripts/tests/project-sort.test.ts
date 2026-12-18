@@ -26,6 +26,7 @@ function createSettingsHarness() {
     projectsConfigPath,
     normalizeProjectPathKey: (value: string) => path.resolve(String(value || '').trim()),
     promoteProjectToFront: projectApi.promoteProjectToFront,
+    setProjectPinned: projectApi.setProjectPinned,
     writeCachedJsonConfig: (filePath: string, value: unknown) => {
       fs.writeFileSync(filePath, JSON.stringify(value, null, 2));
     },
@@ -158,6 +159,67 @@ test('保存调试设置会广播给所有已认证客户端并规范化字段',
     assert.equal(received[0].message.settings.renderPerformance, true);
     assert.equal(received[0].message.settings.sessionReply, true);
     assert.equal(JSON.parse(fs.readFileSync(configPath, 'utf8')).unknown, undefined);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('项目置顶与取消置顶会持久化、保留 sortPriority 并广播 projects_config', () => {
+  const { root, projectsConfigPath, sentMessages, handlers, readProjects } = createSettingsHarness();
+  try {
+    fs.writeFileSync(projectsConfigPath, JSON.stringify({
+      projects: [
+        { id: 'project-a', name: 'A', path: '/tmp/a', sortPriority: 15 },
+        { id: 'project-b', name: 'B', path: '/tmp/b', sortPriority: 30 },
+      ],
+    }, null, 2));
+
+    handlers.handleSetProjectPinned({}, { projectId: 'project-a', pinned: true });
+    let projects = readProjects().projects;
+    const pinnedA = projects.find((project: any) => project.id === 'project-a');
+    assert.equal(pinnedA.pinned, true);
+    assert.equal(pinnedA.sortPriority, 15);
+    assert.ok(Number.isFinite(pinnedA.pinnedAt) && pinnedA.pinnedAt > 0);
+    assert.deepEqual(sentMessages.at(-1), { type: 'projects_config', projects });
+
+    handlers.handleSetProjectPinned({}, { projectId: 'project-b', pinned: true });
+    projects = readProjects().projects;
+    const pinnedB = projects.find((project: any) => project.id === 'project-b');
+    assert.ok(pinnedB.pinnedAt > pinnedA.pinnedAt);
+
+    // 排在最前和保存打开项目不应清除既有置顶状态。
+    handlers.handleMoveProjectToFront({}, { projectId: 'project-a' });
+    handlers.handleSaveProject({}, { id: 'project-a', path: '/tmp/a' });
+    projects = readProjects().projects;
+    assert.equal(projects.find((project: any) => project.id === 'project-a')?.pinned, true);
+
+    // 取消置顶清除 pinned/pinnedAt 但保留 sortPriority。
+    handlers.handleSetProjectPinned({}, { projectId: 'project-a', pinned: false });
+    projects = readProjects().projects;
+    const unpinnedA = projects.find((project: any) => project.id === 'project-a');
+    assert.equal(unpinnedA.pinned, undefined);
+    assert.equal(unpinnedA.pinnedAt, undefined);
+    assert.ok(unpinnedA.sortPriority >= 15);
+    assert.deepEqual(sentMessages.at(-1), { type: 'projects_config', projects });
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('未知项目或非布尔置顶参数不会写入或同步 projects_config', () => {
+  const { root, projectsConfigPath, sentMessages, handlers, readProjects } = createSettingsHarness();
+  try {
+    const initialConfig = {
+      projects: [{ id: 'project-a', name: 'A', path: '/tmp/a', sortPriority: 3 }],
+    };
+    fs.writeFileSync(projectsConfigPath, JSON.stringify(initialConfig, null, 2));
+
+    handlers.handleSetProjectPinned({}, { projectId: 'missing-project', pinned: true });
+    handlers.handleSetProjectPinned({}, { projectId: 'project-a' });
+    handlers.handleSetProjectPinned({}, { projectId: 'project-a', pinned: 'false' });
+
+    assert.deepEqual(readProjects(), initialConfig);
+    assert.deepEqual(sentMessages, []);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

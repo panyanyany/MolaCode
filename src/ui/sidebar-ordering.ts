@@ -5,7 +5,7 @@ export type SidebarSortMode = 'default' | 'updated';
 export const SIDEBAR_SORT_STORAGE_KEY = 'webcoding-sidebar-sort';
 type SessionUpdate = { updated?: string | number };
 type ProjectGroup = {
-  project: { name?: string; sortPriority?: number };
+  project: { name?: string; sortPriority?: number; pinned?: boolean; pinnedAt?: number };
   groupSessions: unknown[];
   latestTimestamp: number;
 };
@@ -31,9 +31,19 @@ export function getLatestSessionTimestamp(sessions: Array<SessionUpdate & { id?:
   return sessions.reduce((latest, session) => Math.max(latest, cache?.get(session.id) ?? getSessionUpdatedTimestamp(session)), 0);
 }
 
-/** 默认规则完整保留；更新时间模式先比较时间，同时间才沿用旧规则。 */
+/** 默认规则完整保留；更新时间模式置顶优先、同组内按更新时间倒序，同时间再沿用置顶顺序与旧规则。 */
 export function compareProjectGroups(a: ProjectGroup, b: ProjectGroup, mode: SidebarSortMode): number {
-  if (mode === 'updated' && a.latestTimestamp !== b.latestTimestamp) return b.latestTimestamp - a.latestTimestamp;
+  if (mode === 'updated') {
+    const aPinned = Boolean(a.project.pinned);
+    const bPinned = Boolean(b.project.pinned);
+    if (aPinned !== bPinned) return aPinned ? -1 : 1;
+    if (a.latestTimestamp !== b.latestTimestamp) return b.latestTimestamp - a.latestTimestamp;
+    if (aPinned && bPinned) {
+      const aPinnedAt = Number.isFinite(Number(a.project.pinnedAt)) ? Number(a.project.pinnedAt) : 0;
+      const bPinnedAt = Number.isFinite(Number(b.project.pinnedAt)) ? Number(b.project.pinnedAt) : 0;
+      if (aPinnedAt !== bPinnedAt) return bPinnedAt - aPinnedAt;
+    }
+  }
   const priority = (group: ProjectGroup) => Number.isFinite(Number(group.project.sortPriority)) ? Number(group.project.sortPriority) : 0;
   const difference = priority(b) - priority(a);
   if (difference) return difference;

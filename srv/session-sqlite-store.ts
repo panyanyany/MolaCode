@@ -4,7 +4,7 @@
  * - 编解码/Schema 位于 session-sqlite-codec.ts，只读窗口/分页/引用查询位于 session-sqlite-queries.ts。
  */
 
-import { reconcileStoredSettings } from './session-settings';
+import { reconcileStoredSettings, reconcileTurnIndependentMeta } from './session-settings';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -204,7 +204,11 @@ export class SessionSqliteStore {
   private writeSessionFullInTransaction(db: DatabaseSync, session: JsonRecord): void {
     // 版本比较与写入共享同一写锁，避免两个设备或旧回合回写导致版本倒退。
     const row = db.prepare('SELECT meta_json FROM sessions WHERE id = ?').get(session.id) as { meta_json: string } | undefined;
-    if (row) reconcileStoredSettings(JSON.parse(row.meta_json), session);
+    if (row) {
+      const previousMeta = JSON.parse(row.meta_json) as JsonRecord;
+      reconcileStoredSettings(previousMeta, session);
+      reconcileTurnIndependentMeta(previousMeta, session);
+    }
     const { metaObj, messages } = splitSessionMeta(session);
     const id = String(metaObj.id || '');
     if (!id) throw new Error('session.id is required');

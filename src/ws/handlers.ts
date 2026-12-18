@@ -1357,6 +1357,16 @@ function handleSessionRenamedMessage(msg: any): void {
   _d!.renderSessionList();
 }
 
+/** 同步会话旗子视觉标记：仅更新列表元数据并重绘侧边栏，严禁调用 updateCachedSession 以免清除 HTTP ETag。 */
+function handleSessionFlaggedMessage(msg: any): void {
+  const flagged = Boolean(msg.flagged);
+  _d!.sessionState.sessions = _d!.sessionState.sessions.map(
+    (session) => session.id === msg.sessionId ? { ...session, flagged } : session,
+  );
+  stateSessionState.sessions = _d!.sessionState.sessions;
+  _d!.renderSessionList();
+}
+
 /** 只把服务端助手身份绑定到当前会话的活气泡，给气泡内交互一个稳定挂载点。 */
 function stampStreamingAssistantIdentity(frame: { sessionId?: unknown; messageId?: unknown }): void {
   const { sessionId, messageId } = frame;
@@ -2009,6 +2019,12 @@ const SERVER_MESSAGE_HANDLERS: Record<string, (msg: any) => void | SnapshotAppli
   session_settings: (msg) => emitWsEvent('session_settings', msg),
   session_skills: (msg) => emitWsEvent('session_skills', msg),
   skill_usage: (msg) => emitWsEvent('skill_usage', msg),
+  // 只转发已知资源的失效信号，快照始终通过有鉴权的 HTTP 接口读取。
+  model_usage_updated: (msg) => {
+    if (msg.resource === 'usage' || (msg.resource === 'quota' && (msg.agent === 'codex' || msg.agent === 'agy'))) {
+      emitWsEvent('model_usage_updated', msg);
+    }
+  },
   agy_session_options: (msg) => emitWsEvent('agy_session_options', msg),
   agy_permission_rejected: (msg) => emitWsEvent('agy_permission_rejected', msg),
   agy_permission_state: (msg) => emitWsEvent('agy_permission_state', msg),
@@ -2046,6 +2062,7 @@ const SERVER_MESSAGE_HANDLERS: Record<string, (msg: any) => void | SnapshotAppli
   session_truncated_for_edit: handleSessionTruncatedForEditMessage,
   session_history_chunk: handleSessionHistoryChunkMessage,
   session_renamed: handleSessionRenamedMessage,
+  session_flagged: handleSessionFlaggedMessage,
   text_delta: handleTextDeltaMessage,
   codex_turn_boundary: handleCodexTurnBoundaryMessage,
   tool_start: handleToolStartMessage,

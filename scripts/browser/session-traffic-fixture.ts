@@ -88,6 +88,18 @@ async function main() {
         return;
       }
       if (runtime.handleHttpRequest(req, res, url)) return;
+      // 通过真实 WebSocket 投递采集通知，允许验收页面错过通知后重新认证的恢复路径。
+      if (url.pathname === '/fixture/model-usage' && req.method === 'POST') {
+        const target = url.searchParams.get('target');
+        if (!['codex', 'agy', 'usage', 'disconnect'].includes(target ?? '')) { res.writeHead(400).end(); return; }
+        for (const socket of wss.clients) {
+          if (!(socket as any).isAuthenticated) continue;
+          if (target === 'disconnect') socket.close(1001, 'fixture reconnect');
+          else send(socket, target === 'usage' ? { type: 'model_usage_updated', resource: 'usage' }
+            : { type: 'model_usage_updated', resource: 'quota', agent: target });
+        }
+        res.writeHead(204).end(); return;
+      }
       // 最新窗口验收只操作场景租约内的临时消息；暂停响应可确定性重演 HTTP/WS 同时失联。
       if (url.pathname === '/fixture/window-mode' && req.method === 'POST') {
         const session = sessions.get('traffic-other')! as any;

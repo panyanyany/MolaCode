@@ -3,6 +3,7 @@ import { createHttpApiResponder, readBearerToken, type WriteHeadWithSecurity } f
 import { createUsageScanner } from './model-usage-service';
 import { createModelUsageBackground } from './model-usage-background';
 import type { SessionRuntimeRef } from './session-sqlite-store';
+import type { ModelUsageUpdate } from '../src/shared/model-usage';
 
 interface Options {
   configDir?: string;
@@ -12,6 +13,7 @@ interface Options {
   reportFailure?: (stage: string, error: unknown) => void;
   scanner?: ReturnType<typeof createUsageScanner>;
   quota?: Parameters<typeof createModelUsageBackground>[0]['readQuota'];
+  notifyUpdate?: (update: ModelUsageUpdate) => void;
 }
 
 /** 用量路由只读取后台内存快照；请求参数不触发本机扫描、文件或 CLI I/O。 */
@@ -23,6 +25,7 @@ export function createModelUsageRoutes(options: Options) {
     scanner,
     readQuota: options.quota,
     reportFailure: options.reportFailure,
+    notifyUpdate: options.notifyUpdate,
   });
   const api = createHttpApiResponder(options);
   function handle(req: IncomingMessage, res: ServerResponse, url: URL): boolean {

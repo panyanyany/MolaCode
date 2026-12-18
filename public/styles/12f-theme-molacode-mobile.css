@@ -1,3 +1,16 @@
+@media (max-width: 728px), (hover: none) and (pointer: coarse) {
+  /* 触屏及移动端项目操作按钮与 Git/会话数徽标同行流式排布，避免绝对定位压盖徽标。 */
+  html[data-theme^="molacode"] .project-group-actions {
+    position: static;
+    right: auto;
+    top: auto;
+    transform: none;
+    flex: 0 0 auto;
+    padding: 0;
+    background: transparent;
+  }
+}
+
 /* === 移动端高密度与无溢出适配 === */
 @media (max-width: 728px) {
   html[data-theme^="molacode"] .sidebar {
@@ -19,16 +32,6 @@
     height: 34px;
   }
   html[data-theme^="molacode"] .project-search-input { min-height: 34px; height: 34px; }
-  /* 移动端项目操作按钮与 Git/会话数徽标同行流式排布，避免绝对定位压盖徽标。 */
-  html[data-theme^="molacode"] .project-group-actions {
-    position: static;
-    right: auto;
-    top: auto;
-    transform: none;
-    flex: 0 0 auto;
-    padding: 0;
-    background: transparent;
-  }
 
   /* 移动侧栏：会话时间、计数与更多按钮同行紧凑排布，标题释放更多字数。 */
   html[data-theme^="molacode"] .session-item {

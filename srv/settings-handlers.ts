@@ -34,6 +34,7 @@ export function setupSettingsHandlers(deps) {
     normalizeModelTemplates,
     normalizeProjectPathKey,
     promoteProjectToFront,
+    setProjectPinned,
     saveNotifyConfig,
     sendNotification,
     writeCachedJsonConfig,
@@ -287,11 +288,16 @@ export function setupSettingsHandlers(deps) {
   }
 
   function handleMoveProjectToFront(ws, msg) {
-    const config = loadProjectsConfig();
-    const projects = Array.isArray(config.projects) ? [...config.projects] : [];
     const targetId = String(msg?.projectId || '');
     if (!targetId) return;
-    promoteProjectToFront(targetId, projects);
+    promoteProjectToFront(targetId);
+  }
+
+  /** 处理项目置顶/取消置顶请求并同步到所有已认证客户端。 */
+  function handleSetProjectPinned(ws, msg) {
+    const targetId = String(msg?.projectId || '');
+    if (!targetId || typeof msg?.pinned !== 'boolean') return;
+    setProjectPinned(targetId, msg.pinned);
   }
 
   function handleListCwdSuggestions(ws) {
@@ -367,6 +373,7 @@ export function setupSettingsHandlers(deps) {
     handleInstallCloudflared,
     handleListCwdSuggestions,
     handleMoveProjectToFront,
+    handleSetProjectPinned,
     handleRenameProject,
     handleSaveModelConfig,
     handleSaveQuickMessages,

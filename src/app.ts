@@ -114,6 +114,7 @@ import { setupSkillComposer } from './ui/skill-composer';
 import { createQuickMessagesController } from './ui/quick-messages';
 import { createVoiceInputController } from './ui/voice-input';
 import { setupUsageControls } from './ui/quota-battery';
+import type { ModelUsageUpdate } from './shared/model-usage';
 import { createWorkspaceUiController } from './ui/workspace-insights';
 import { createCommandPickerController } from './ui/command-picker';
 import { buildSystemCommandPayload } from './command-payload';
@@ -1534,9 +1535,10 @@ onWsEvent('model_config', (payload) => {
 onWsEvent('codex_config', () => {
   composerUi?.sessionControls.update();
 });
-// 入口仅轮询当前账户；打开面板才读取历史日志。会话身份与设置复用既有状态。
+// 首次认证成功后才建立订阅，避免本地凭据预读和登录回执重复请求。
+let usageAuthenticated = false;
 const usageControls = setupUsageControls({
-  getToken: () => connectionState.authToken || '',
+  getToken: () => usageAuthenticated ? connectionState.authToken || '' : '',
   getSessionId: () => sessionState.currentSessionId,
   getAgent: () => sessionState.currentSessionId ? sessionState.currentAgent : selectedAgent,
   getModel: () => sessionState.currentAgent === 'agy'
@@ -1544,9 +1546,21 @@ const usageControls = setupUsageControls({
     : sessionState.currentModel,
   hasProviderOverride: () => !!sessionState.currentSessionId && !!sessionState.codexProviderOverride,
 });
-subscribeAuthToken(() => { sessionExportSnapshots.clear(); usageControls.reset(); });
+subscribeAuthToken(token => {
+  if (!token) usageAuthenticated = false;
+  sessionExportSnapshots.clear();
+  usageControls.reset();
+});
 subscribeWorkspaceContext(usageControls.sync);
-document.addEventListener('webcoding-auth-restored', usageControls.sync);
+onWsEvent('model_usage_updated', (update: ModelUsageUpdate) => {
+  if (usageAuthenticated) usageControls.invalidate(update);
+});
+document.addEventListener('webcoding-auth-restored', () => {
+  // 重连可能错过采集通知，即使本地快照仍有效也要重新核验。
+  if (usageAuthenticated) return usageControls.reconnect();
+  usageAuthenticated = true;
+  usageControls.sync();
+});
 subscribeAuthToken(() => settingsQuery.clear());
 subscribeWorkspaceContext(settingsQuery.refresh);
 document.addEventListener('webcoding-auth-restored', settingsQuery.reconnect);

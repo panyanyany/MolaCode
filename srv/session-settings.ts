@@ -25,6 +25,16 @@ export function reconcileStoredSettings(previous: Metadata, next: Metadata): voi
   if (changed || revision) next.settingsRevision = revision + Number(changed);
 }
 
+/**
+ * 协调独立于正文回合的纯元数据字段（如视觉旗子标记 `flagged`）：
+ * 仅用于全量正文回写 `saveSession`，防止后台回合结束回写旧内存快照时覆盖并发打标状态。
+ * 注意：不得并入 `reconcileStoredSettings`，否则 `updateSessionMeta` 自身会回滚标记变更。
+ */
+export function reconcileTurnIndependentMeta(previous: Metadata, next: Metadata): void {
+  if (previous.flagged === true) next.flagged = true;
+  else delete next.flagged;
+}
+
 /** 只投影可公开的设置。原生 ID、目录凭据和会话内容一律不进入查询回执。 */
 export function projectSessionSettings(meta: Metadata, options?: unknown) {
   const agent = normalizeServerAgent(meta.agent);

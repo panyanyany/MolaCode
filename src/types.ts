@@ -165,6 +165,12 @@ export interface WsProjectsConfigMessage {
   projects: Project[];
 }
 
+export interface WsSessionFlaggedMessage {
+  type: 'session_flagged';
+  sessionId: string;
+  flagged: boolean;
+}
+
 export type ServerMessage =
   | WsAuthResultMessage
   | WsSteerResultMessage
@@ -180,6 +186,7 @@ export type ServerMessage =
   | WsErrorMessage
   | WsGitResultMessage
   | WsProjectsConfigMessage
+  | WsSessionFlaggedMessage
   | { type: string; [key: string]: unknown };
 
 // === Domain Types ===
@@ -197,6 +204,7 @@ export interface SessionMeta {
   cwd?: string;
   isRunning?: boolean;
   hasUnread?: boolean;
+  flagged?: boolean;
   updatedAt?: number;
   createdAt?: number;
   updated?: string;       // ISO string from server
@@ -224,6 +232,9 @@ export interface Project {
   id: string;
   name: string;
   path: string;
+  sortPriority?: number;
+  pinned?: boolean;
+  pinnedAt?: number;
 }
 
 export interface RuntimeInfo {

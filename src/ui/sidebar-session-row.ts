@@ -7,8 +7,14 @@ import { logComposerFocusDebug } from './session-debug';
 
 /** 会话行只读取显示与动作需要的字段，不持有完整会话快照。 */
 interface SidebarSession {
-  id: string; title?: string; agent?: string; hasUnread?: boolean; isRunning?: boolean; updated?: string;
+  id: string; title?: string; agent?: string; hasUnread?: boolean; isRunning?: boolean; flagged?: boolean; updated?: string;
 }
+
+const SESSION_FLAG_ICON_MARKUP =
+  '<svg class="session-item-flag-icon" width="12" height="12" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">'
+  + '<path d="M3.5 2a.75.75 0 0 1 .75.75v11.5a.75.75 0 0 1-1.5 0V2.75A.75.75 0 0 1 3.5 2Z"/>'
+  + '<path d="M4 2.5h9.2L11.1 6.25 13.2 10H4V2.5Z"/>'
+  + '</svg>';
 
 /** 行交互只依赖侧边栏提供的动作，不反向依赖分组、编辑控制器或手势实现。 */
 interface SessionRowActions {
@@ -23,15 +29,23 @@ interface SessionRowActions {
   showMenu: (anchor: HTMLElement, items: { label: string; danger?: boolean; action: () => void }[]) => void;
 }
 
+/** 统一维护会话行的可访问标签，避免标题编辑控制器解析样式类重复拼接规则。 */
+export function syncSessionRowAriaLabel(row: HTMLElement, title?: string): void {
+  const isFlagged = row.dataset?.flagged === '1';
+  row.setAttribute('aria-label', `会话: ${title || 'Untitled'}${isFlagged ? '（已标记）' : ''}`);
+}
+
 /** 生成会话行；保留原有显示与操作，只将事件归属集中在同一模块。 */
 export function createSessionRow(s: SidebarSession, loadedMessageCount: number | null, actions: SessionRowActions): HTMLElement {
   const showUnread = !!(s.hasUnread && s.id !== sessionState.currentSessionId);
+  const isFlagged = Boolean(s.flagged);
   const item = document.createElement('div');
-  item.className = `session-item${s.id === sessionState.currentSessionId ? ' active' : ''}${showUnread ? ' has-unread' : ''}${s.isRunning ? ' is-running' : ''}`;
+  item.className = `session-item${s.id === sessionState.currentSessionId ? ' active' : ''}${showUnread ? ' has-unread' : ''}${s.isRunning ? ' is-running' : ''}${isFlagged ? ' is-flagged' : ''}`;
   item.dataset.id = s.id;
+  item.dataset.flagged = isFlagged ? '1' : '0';
   item.setAttribute('tabindex', '0');
   item.setAttribute('role', 'button');
-  item.setAttribute('aria-label', `会话: ${s.title || 'Untitled'}`);
+  syncSessionRowAriaLabel(item, s.title);
 
   const leading = document.createElement('span');
   leading.className = 'session-item-leading';
@@ -106,6 +120,10 @@ export function createSessionRow(s: SidebarSession, loadedMessageCount: number |
       if (s.id === sessionState.currentSessionId) actions.resetChatView(selectedAgent);
     };
     actions.showMenu(moreBtn, [
+      {
+        label: isFlagged ? '⚑ 取消标记' : '⚑ 标记',
+        action: () => send({ type: 'set_session_flagged', sessionId: s.id, flagged: !isFlagged }),
+      },
       { label: '✎ 重命名', action: () => actions.startRename(item, s) },
       { label: '⇩ 导出', action: () => actions.exportSession(s.id, s.title || 'Untitled') },
       { label: '× 删除', danger: true, action: () => { if (actions.getSkipDeleteConfirm()) doDelete(); else actions.showDeleteConfirm(s.agent, doDelete); } },
@@ -113,6 +131,14 @@ export function createSessionRow(s: SidebarSession, loadedMessageCount: number |
   });
   right.appendChild(moreBtn);
 
+  if (isFlagged) {
+    const flagBadge = document.createElement('span');
+    flagBadge.className = 'session-item-flag';
+    flagBadge.title = '已标记';
+    flagBadge.setAttribute('aria-hidden', 'true');
+    flagBadge.innerHTML = SESSION_FLAG_ICON_MARKUP;
+    content.appendChild(flagBadge);
+  }
   content.appendChild(title);
   content.appendChild(right);
 

@@ -1,15 +1,16 @@
-import type { QuotaResult, UsageResult, UsageRow } from '../shared/model-usage';
+import type { UsageResult, UsageRow, UsageScope } from '../shared/model-usage';
+import type { createModelUsageQuery } from './model-usage-query';
 import { formatQuotaPercent, quotaStatus, isQuotaWindowEffective } from './quota-state';
 
-type Scope = 'session' | 'project' | 'all';
+type Scope = UsageScope;
 type AgentFilter = 'all' | 'codex' | 'agy';
 
 export type ModelUsagePanelOptions = {
   getSessionId: () => string | null;
-  getToken: () => string;
   getAgent: () => string;
-  getQuota?: (agent: 'codex' | 'agy') => QuotaResult | undefined;
-  refreshQuota?: (agent: 'codex' | 'agy') => void;
+  query: Pick<ReturnType<typeof createModelUsageQuery>, 'getUsage' | 'getQuota' | 'refreshUsage'>;
+  onCountdownChange?: () => void;
+  onOpenChange: (open: boolean, scope: Scope) => void;
 };
 
 const AGENTS: Array<{ key: AgentFilter; label: string }> = [
@@ -87,21 +88,16 @@ export function createModelUsagePanel(host: HTMLElement, options: ModelUsagePane
   let agentLimit = 30;
   let selectedModel = '';
   let currentSessionId = options.getSessionId();
-  let requestSequence = 0;
-  let abortController: AbortController | null = null;
-  let countdownTimer: ReturnType<typeof setInterval> | undefined;
-  let pollTimer: ReturnType<typeof setTimeout> | undefined;
-  let pendingRetries = 0;
   let focusReturn: HTMLElement | null = null;
-  let sessionToken = options.getToken();
   let quotaPreferredAgent: 'codex' | 'agy' = options.getAgent() === 'agy' ? 'agy' : 'codex';
 
-  function makeAuthorizedRequest<T extends object>(url: string, signal: AbortSignal): Promise<T> {
-    return fetch(url, { headers: { Authorization: `Bearer ${options.getToken()}` }, signal }).then(async response => {
-      const payload = await response.json() as T | { error?: string };
-      if (!response.ok) throw new Error(('error' in payload && payload.error) || `HTTP ${response.status}`);
-      return payload as T;
-    });
+  function readQuery(): void {
+    const result = options.query.getUsage();
+    usage = result.data ?? null; loading = result.loading; usageError = result.error;
+  }
+  function syncPanelScope(): void {
+    options.onOpenChange(true, scope);
+    readQuery(); render();
   }
 
   function syncViewport(): void {
@@ -115,18 +111,13 @@ export function createModelUsagePanel(host: HTMLElement, options: ModelUsagePane
     root.style.setProperty('--model-usage-vv-height', `${viewport.height}px`);
   }
 
-  function cancelRequests(): void {
-    requestSequence++;
-    abortController?.abort(); abortController = null;
-  }
-
   function renderTabs(): void {
     scopeTabs.replaceChildren();
     for (const item of SCOPES) {
       const button = element('button', `model-usage-tab${scope === item.key ? ' is-active' : ''}`, item.label) as HTMLButtonElement;
       button.dataset.focusKey = 'scope-' + item.key;
       button.type = 'button'; button.disabled = item.key !== 'all' && !options.getSessionId(); button.setAttribute('role', 'tab'); button.setAttribute('aria-selected', String(scope === item.key));
-      button.addEventListener('click', () => { if (scope === item.key) return; scope = item.key; content.scrollTop = 0; usage = null; usageError = ''; agentLimit = 30; selectedModel = ''; render(); if (open) void load(); });
+      button.addEventListener('click', () => { if (scope === item.key) return; scope = item.key; content.scrollTop = 0; usage = null; usageError = ''; agentLimit = 30; selectedModel = ''; if (open) syncPanelScope(); });
       scopeTabs.appendChild(button);
     }
     agentFilters.replaceChildren();
@@ -146,8 +137,8 @@ export function createModelUsagePanel(host: HTMLElement, options: ModelUsagePane
 
   function renderQuota(): HTMLElement {
     const section = element('section', 'model-usage-quota');
-    const codex = options.getQuota?.('codex');
-    const agy = options.getQuota?.('agy');
+    const codex = options.query.getQuota('codex');
+    const agy = options.query.getQuota('agy');
     const states = { codex: quotaStatus(codex), agy: quotaStatus(agy) };
     const statuses = Object.values(states);
     const warning = [...(codex && states.codex === 'fresh' ? codex.windows : []).map(window => ({ ...window, agent: 'Codex' })),
@@ -163,7 +154,7 @@ export function createModelUsagePanel(host: HTMLElement, options: ModelUsagePane
       : statuses.includes('pending') ? '等待额度数据' : 'Codex · Antigravity';
     const chevron = element('span', 'model-usage-chevron', quotaCollapsed ? '⌄' : '⌃'); chevron.setAttribute('aria-hidden', 'true');
     summary.append(summaryTitle, summaryInfo, chevron);
-    summary.addEventListener('click', () => { quotaCollapsed = !quotaCollapsed; render(); });
+    summary.addEventListener('click', () => { quotaCollapsed = !quotaCollapsed; options.onCountdownChange?.(); render(); });
     section.appendChild(summary);
     if (warning.length) {
       const alert = element('div', 'model-usage-quota-alert', `${warning[0].agent} 额度较低 · ${formatQuotaPercent(warning[0].remainingPercent)} 剩余`);
@@ -179,11 +170,11 @@ export function createModelUsagePanel(host: HTMLElement, options: ModelUsagePane
         const result = key === 'codex' ? codex : agy;
         const checkedAt = result?.checkedAt ? new Date(result.checkedAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }) : '';
         const status = state === 'pending' ? '等待额度数据' : state === 'unavailable' ? '额度暂不可用'
-          : state === 'stale' ? '数据已过期' : `${checkedAt} 更新 · 每分钟一次`;
+          : state === 'stale' ? '数据已过期' : `${checkedAt} 更新`;
         accountHead.append(element('strong', '', label), element('span', 'model-usage-quota-state', status));
         account.appendChild(accountHead);
-        if (state === 'stale') account.appendChild(element('div', 'model-usage-inline-error', `上次更新于 ${checkedAt}`));
-        if (result?.windows.length) {
+        if (state === 'stale') account.appendChild(element('div', 'model-usage-inline-error', result?.error ? `读取失败，保留 ${checkedAt} 的读数` : `上次更新于 ${checkedAt}，数据已过期`));
+        if (result?.windows.length && state !== 'unavailable') {
           for (const window of result.windows) {
             const percent = Number.isFinite(window.remainingPercent) ? Math.max(0, Math.min(100, window.remainingPercent)) : null;
             const row = element('div', 'model-usage-quota-window');
@@ -317,7 +308,7 @@ export function createModelUsagePanel(host: HTMLElement, options: ModelUsagePane
       const state = element('div', 'model-usage-state'); state.append(element('span', 'model-usage-spinner'), element('span', '', '正在读取用量…')); content.appendChild(state);
       live.textContent = '正在读取模型用量'; return;
     }
-    if (usage?.pending) {
+    if (usage?.pending && !usage.checkedAt) {
       const state = element('div', 'model-usage-state');
       state.append(element('strong', '', '等待后台统计'), element('small', '', '每 5 分钟更新，完成后自动显示'));
       content.appendChild(state);
@@ -359,46 +350,10 @@ export function createModelUsagePanel(host: HTMLElement, options: ModelUsagePane
     live.textContent = `显示 ${rows.length} 条代理用量，总计 ${numberText(total)} Token`;
   }
 
-  /** 分钟级更新时间只改倒计时文本，避免重绘打断用户当前焦点。 */
-  function updateCountdowns(): void {
-    for (const label of root.querySelectorAll<HTMLElement>('.model-usage-reset')) {
-      const value = label.getAttribute('data-resets-at');
-      label.textContent = formatCountdown(value ? Number(value) : null, Date.now());
-    }
-  }
-
-  async function load(): Promise<void> {
-    if (disposed || !open || document.hidden) return;
-    if (pollTimer !== undefined) clearTimeout(pollTimer);
-    pollTimer = undefined;
-    const sessionId = options.getSessionId();
-    if (sessionId !== currentSessionId) { currentSessionId = sessionId; usage = null; agentLimit = 30; selectedModel = ''; }
-    cancelRequests();
-    const sequence = requestSequence;
-    const controller = new AbortController(); abortController = controller;
-    loading = true; usageError = ''; render();
-    const query = new URLSearchParams({ scope });
-    if (sessionId) query.set('sessionId', sessionId);
-    const stillCurrent = () => !disposed && open && sessionToken === options.getToken() && sequence === requestSequence && sessionId === options.getSessionId();
-    let usageTimeout: ReturnType<typeof setTimeout> | undefined;
-    const usageRequest = Promise.race([
-      makeAuthorizedRequest<UsageResult>(`/api/model-usage?${query}`, controller.signal),
-      new Promise<never>((_, reject) => { usageTimeout = setTimeout(() => { controller.abort(); reject(new Error('读取用量超时')); }, 15_000); }),
-    ])
-      .then(result => { if (stillCurrent()) { usage = result; usageError = ''; pendingRetries = result.pending ? pendingRetries + 1 : 0; loading = false; render(); } })
-      .catch(error => { if (stillCurrent() && !(error instanceof DOMException && error.name === 'AbortError')) { usageError = error instanceof Error ? error.message : '请求失败'; loading = false; render(); } });
-    await usageRequest;
-    if (usageTimeout !== undefined) clearTimeout(usageTimeout);
-    if (stillCurrent() && loading) { loading = false; render(); }
-    // 用量与额度各自续排，统计范围切换只读取用量缓存。
-    if (stillCurrent()) schedulePoll(usage?.pending && pendingRetries <= 3 ? [2_000, 5_000, 10_000][pendingRetries - 1] ?? 60_000 : 60_000);
-  }
-
-  function schedulePoll(delay: number): void {
-    if (pollTimer !== undefined) clearTimeout(pollTimer);
-    pollTimer = undefined;
-    if (!open || disposed || document.hidden) return;
-    pollTimer = setTimeout(() => { pollTimer = undefined; void load(); }, delay);
+  function load(): void {
+    if (!open || disposed) return;
+    options.query.refreshUsage();
+    readQuery(); render();
   }
 
   function setOpen(value: boolean): void {
@@ -407,22 +362,18 @@ export function createModelUsagePanel(host: HTMLElement, options: ModelUsagePane
     document.getElementById('model-usage-btn')?.setAttribute('aria-expanded', String(value));
     if (value) {
       focusReturn = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-      const sessionId = options.getSessionId(), token = options.getToken();
-      if (sessionId !== currentSessionId || token !== sessionToken) {
+      const sessionId = options.getSessionId();
+      if (sessionId !== currentSessionId) {
         scope = sessionId ? 'session' : 'all'; agentFilter = 'all'; agentsExpanded = false;
-        currentSessionId = sessionId; sessionToken = token; usage = null; usageError = '';
+        currentSessionId = sessionId; usage = null; usageError = '';
         agentLimit = 30; selectedModel = '';
       }
       quotaPreferredAgent = options.getAgent() === 'agy' ? 'agy' : 'codex';
       syncViewport(); content.scrollTop = 0; closeButton.focus();
-      if (countdownTimer === undefined) countdownTimer = setInterval(() => { if (open && !quotaCollapsed) updateCountdowns(); }, 60_000);
-      pendingRetries = 0;
-      options.refreshQuota?.('codex'); options.refreshQuota?.('agy');
-      void load();
+      syncPanelScope();
     } else {
-      if (pollTimer !== undefined) clearTimeout(pollTimer); pollTimer = undefined;
-      cancelRequests(); loading = false; abortController = null;
-      if (countdownTimer !== undefined) { clearInterval(countdownTimer); countdownTimer = undefined; }
+      options.onOpenChange(false, scope);
+      loading = false;
       if (focusReturn?.isConnected) focusReturn.focus();
     }
   }
@@ -440,11 +391,11 @@ export function createModelUsagePanel(host: HTMLElement, options: ModelUsagePane
   }
 
   backdrop.addEventListener('click', () => setOpen(false)); closeButton.addEventListener('click', () => setOpen(false));
-  refreshButton.addEventListener('click', () => { pendingRetries = 0; void load(); });
+  refreshButton.addEventListener('click', load);
   const onVisibilityChange = () => {
     if (!open) return;
-    if (document.hidden) { if (pollTimer !== undefined) clearTimeout(pollTimer); pollTimer = undefined; cancelRequests(); loading = false; render(); }
-    else { pendingRetries = 0; void load(); }
+    if (document.hidden) { loading = false; render(); }
+    else { readQuery(); render(); }
   };
   document.addEventListener('visibilitychange', onVisibilityChange);
   root.addEventListener('keydown', onKeyDown);
@@ -453,28 +404,27 @@ export function createModelUsagePanel(host: HTMLElement, options: ModelUsagePane
   return {
     setOpen,
     isOpen: () => open,
-    updateQuota() {
-      if (!open || sessionToken !== options.getToken()) return;
-      // 额度顺序由共享读取控制器唯一裁定，面板只投影它的当前快照。
+    hasVisibleCountdown: () => open && !quotaCollapsed,
+    refreshView() {
+      if (!open) return;
+      // 面板只投影共享查询中的当前读数。
+      readQuery();
       render();
     },
     sync() {
       const sessionId = options.getSessionId();
-      const token = options.getToken();
-      const tokenChanged = token !== sessionToken;
-      const identityChanged = sessionId !== currentSessionId || tokenChanged;
+      const identityChanged = sessionId !== currentSessionId;
       if (!identityChanged) return;
       scope = sessionId ? 'session' : 'all'; agentFilter = 'all'; agentsExpanded = false;
-      currentSessionId = sessionId; sessionToken = token; quotaPreferredAgent = options.getAgent() === 'agy' ? 'agy' : 'codex';
-      cancelRequests(); usage = null; usageError = '';
+      currentSessionId = sessionId; quotaPreferredAgent = options.getAgent() === 'agy' ? 'agy' : 'codex';
+      usage = null; usageError = '';
       agentLimit = 30; selectedModel = '';
-      loading = false; render(); if (open) void load();
+      loading = false;
+      if (open) syncPanelScope();
     },
     close() { setOpen(false); },
     dispose() {
-      disposed = true; open = false; cancelRequests();
-      if (countdownTimer !== undefined) clearInterval(countdownTimer);
-      if (pollTimer !== undefined) clearTimeout(pollTimer);
+      disposed = true; open = false;
       document.removeEventListener('visibilitychange', onVisibilityChange);
       window.visualViewport?.removeEventListener('resize', syncViewport); window.visualViewport?.removeEventListener('scroll', syncViewport);
       document.getElementById('model-usage-btn')?.setAttribute('aria-expanded', 'false'); root.remove();
@@ -485,13 +435,14 @@ export function createModelUsagePanel(host: HTMLElement, options: ModelUsagePane
 /** 由 app 层调用 sync 驱动会话切换；仅使用现有入口按钮，不改动其文案和图标。 */
 export function setupModelUsage(options: ModelUsagePanelOptions) {
   const trigger = document.getElementById('model-usage-btn');
-  if (!trigger) return { sync: () => {}, close: () => {}, isOpen: () => false, updateQuota: () => {} };
+  if (!trigger) return { sync: () => {}, close: () => {}, isOpen: () => false, hasVisibleCountdown: () => false, refreshView: () => {} };
   const controller = createModelUsagePanel(document.body, options);
   const onClick = () => controller.setOpen((trigger.getAttribute('aria-expanded') ?? 'false') !== 'true');
   trigger.addEventListener('click', onClick);
   return {
-    updateQuota: controller.updateQuota,
+    refreshView: controller.refreshView,
     isOpen: controller.isOpen,
+    hasVisibleCountdown: controller.hasVisibleCountdown,
     sync: () => controller.sync(),
     close: () => controller.close(),
   };

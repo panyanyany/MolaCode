@@ -3,11 +3,11 @@ import { recordTraffic } from './session-recorder';
 
 // 精确白名单：设置/文件/项目管理和诊断控制不会混入会话现场。
 const outgoing = new Set(['ping', 'list_sessions', 'new_session', 'load_session', 'focus_session', 'preload_session',
-  'request_session_history', 'replay_session_events', 'session_event_ack', 'delete_session', 'rename_session',
+  'request_session_history', 'replay_session_events', 'session_event_ack', 'delete_session', 'rename_session', 'set_session_flagged',
   'truncate_session_for_edit', 'set_mode', 'set_session_model', 'set_session_reasoning_effort', 'set_session_provider',
   'message', 'steer', 'retry_failed_session', 'abort', 'detach_view', 'get_user_input', 'stop_user_input']);
 const incoming = new Set(['pong', 'session_list', 'session_info', 'session_focused', 'session_cleared', 'session_event',
-  'session_event_correction', 'session_truncated_for_edit', 'session_history_chunk', 'session_renamed', 'text_delta',
+  'session_event_correction', 'session_truncated_for_edit', 'session_history_chunk', 'session_renamed', 'session_flagged', 'text_delta',
   'assistant_completed', 'assistant_failed',
   'codex_turn_boundary', 'tool_start', 'tool_end', 'runtime_activity', 'cost', 'usage', 'done', 'system_message',
   'mode_changed', 'mode_change_rejected', 'model_changed', 'reasoning_effort_changed', 'codex_provider_changed', 'claude_provider_changed',

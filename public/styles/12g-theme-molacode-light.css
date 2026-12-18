@@ -220,6 +220,8 @@ html[data-theme="molacode-light"] .project-group.active-project > .project-group
   background: rgba(24, 44, 32, 0.055);
 }
 html[data-theme="molacode-light"] .project-group-name { color: #24382c; }
+html[data-theme="molacode-light"] .project-group-pin { color: #b45309; }
+html[data-theme="molacode-light"] .project-group.active-project .project-group-pin { color: #92400e; }
 html[data-theme="molacode-light"] .project-group.active-project .project-group-name { color: #12241a; }
 html[data-theme="molacode-light"] .project-group-count {
   background: rgba(24, 44, 32, 0.1);
@@ -255,6 +257,13 @@ html[data-theme="molacode-light"] .session-item:hover {
 }
 html[data-theme="molacode-light"] .session-item.is-running .session-item-marker {
   box-shadow: 0 0 6px rgba(23, 75, 48, 0.45);
+}
+html[data-theme="molacode-light"] .session-item-flag {
+  color: #b45309;
+  filter: none;
+}
+html[data-theme="molacode-light"] .session-item.active .session-item-flag {
+  color: #92400e;
 }
 html[data-theme="molacode-light"] .session-item-agent-icon[data-agent="codex"],
 html[data-theme="molacode-light"] .session-item-agent-icon[data-agent="claude"] {

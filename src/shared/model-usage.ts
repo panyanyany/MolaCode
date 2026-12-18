@@ -2,6 +2,11 @@
 export type UsageAgent = 'codex' | 'agy';
 export type UsageScope = 'session' | 'project' | 'all';
 
+/** 用量快照更新通知只标记失效资源，不携带快照数据。 */
+export type ModelUsageUpdate =
+  | { type: 'model_usage_updated'; resource: 'quota'; agent: UsageAgent }
+  | { type: 'model_usage_updated'; resource: 'usage' };
+
 export interface UsageRow {
   agent: UsageAgent;
   id: string;

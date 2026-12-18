@@ -227,6 +227,24 @@
   align-items: center;
   gap: 5px;
 }
+.session-item-flag {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 13px;
+  height: 13px;
+  color: #b45309;
+  pointer-events: none;
+}
+.session-item.active .session-item-flag {
+  color: #92400e;
+}
+.session-item-flag svg {
+  width: 12px;
+  height: 12px;
+  display: block;
+}
 .session-item-title {
   flex: 1;
   min-width: 0;
@@ -367,7 +385,8 @@
   opacity: 1;
   pointer-events: auto;
 }
-.project-group-more-btn { display: none; }
+/* 桌面端项目更多按钮随 .project-group-actions 悬停/聚焦显示，使置顶与排在最前全端可访问。 */
+.project-group-more-btn { display: inline-flex; }
 
 /* Sidebar context menu (mobile actions dropdown) */
 .sidebar-ctx-menu {

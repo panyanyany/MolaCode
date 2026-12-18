@@ -6,7 +6,7 @@ import { rememberSessionEventAck } from './session-event-transport';
 import { traceTerminalEventAck } from './session-terminal-delivery';
 
 export function setupWsDispatch(handlers) {
-  const sessionMutations = new Set(['answer_agy_permission', 'answer_user_input', 'stop_user_input', 'abort', 'message', 'steer', 'retry_failed_session', 'delete_session', 'rename_session',
+  const sessionMutations = new Set(['answer_agy_permission', 'answer_user_input', 'stop_user_input', 'abort', 'message', 'steer', 'retry_failed_session', 'delete_session', 'rename_session', 'set_session_flagged',
     'truncate_session_for_edit', 'set_mode', 'set_session_model', 'set_session_reasoning_effort', 'set_session_provider', 'set_agy_session_option']);
   function dispatchMessage(ws, msg) {
     // 专用诊断信封独立于会话命令与权威事件同步，不进入业务分支。
@@ -137,6 +137,9 @@ export function setupWsDispatch(handlers) {
       case 'move_project_to_front':
         handlers.handleMoveProjectToFront(ws, msg);
         break;
+      case 'set_project_pinned':
+        handlers.handleSetProjectPinned(ws, msg);
+        break;
       case 'list_cwd_suggestions':
         handlers.handleListCwdSuggestions(ws, msg);
         break;
@@ -231,6 +234,9 @@ export function setupWsDispatch(handlers) {
         break;
       case 'rename_session':
         handlers.handleRenameSession(ws, msg.sessionId, msg.title);
+        break;
+      case 'set_session_flagged':
+        handlers.handleSetSessionFlagged(ws, msg.sessionId, msg.flagged);
         break;
       case 'truncate_session_for_edit':
         handlers.handleTruncateSessionForEdit(ws, msg);

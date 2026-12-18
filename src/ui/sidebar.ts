@@ -4,7 +4,7 @@
 import { send } from '../ws/connection';
 import { requestSessionPreviewIntent } from '../ws/handlers';
 import { createSessionTitleEditor } from './session-title-editor';
-import { createSessionRow } from './sidebar-session-row';
+import { createSessionRow, syncSessionRowAriaLabel } from './sidebar-session-row';
 import { showToast } from '../ui/toast';
 import {
   normalizeAgent, invalidateSessionCache, getLastSessionForAgent, getAgentSessionStorageKey,
@@ -28,7 +28,7 @@ import {
   type ProjectGitSummary,
 } from './sidebar-project-git';
 
-import { getSidebarSortMode, compareProjectGroups, compareProjectSessions, getSessionUpdatedTimestamp, getLatestSessionTimestamp } from './sidebar-ordering';
+import { getSidebarSortMode, compareProjectGroups, compareProjectSessions, getSessionUpdatedTimestamp, getLatestSessionTimestamp, type SidebarSortMode } from './sidebar-ordering';
 export { getSessionUpdatedTimestamp, getLatestSessionTimestamp } from './sidebar-ordering';
 
 // --- DI callbacks ---
@@ -92,7 +92,10 @@ export function buildProjectNewSessionPayload(
 }
 
 // --- Module-level state ---
-const sessionTitleEditor = createSessionTitleEditor((sessionId, title) => send({ type: 'rename_session', sessionId, title }));
+const sessionTitleEditor = createSessionTitleEditor(
+  (sessionId, title) => send({ type: 'rename_session', sessionId, title }),
+  syncSessionRowAriaLabel,
+);
 let sidebarSwipe: any = null;
 let sidebarResizeState: any = null;
 const collapsedProjects: Set<string> = new Set(parseStoredCollapsedProjects());
@@ -400,9 +403,15 @@ function buildSessionItem(session: any): HTMLElement {
   });
 }
 
-function renderProjectGroup(project: any, groupSessions: any[], container: DocumentFragment | HTMLElement, timestampCache: Map<string, number>): void {
+const PROJECT_PIN_ICON_MARKUP =
+  '<svg class="project-group-pin-icon" width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">'
+  + '<path transform="rotate(35 12 12)" d="M16.5 12V4.5h.5a1 1 0 1 0 0-2H7a1 1 0 1 0 0 2h.5V12l-2 2v1.8h5.5V21a1 1 0 1 0 2 0v-5.2H18.5V14l-2-2z"/>'
+  + '</svg>';
+
+function renderProjectGroup(project: any, groupSessions: any[], container: DocumentFragment | HTMLElement, timestampCache: Map<string, number>, sortMode: SidebarSortMode): void {
   const containsCurrentSession = groupSessions.some((session) => session.id === sessionState.currentSessionId);
   const isCollapsed = collapsedProjects.has(project.id);
+  const isPinnedInUpdatedMode = sortMode === 'updated' && Boolean(project.pinned);
   const runningCount = groupSessions.reduce((count, session) => count + (session.isRunning ? 1 : 0), 0);
   const unreadCount = groupSessions.reduce((count, session) => count + (session.hasUnread ? 1 : 0), 0);
 
@@ -410,6 +419,7 @@ function renderProjectGroup(project: any, groupSessions: any[], container: Docum
   group.className = 'project-group'
     + (containsCurrentSession ? ' active-project' : '')
     + (groupSessions.length === 0 ? ' empty-project' : '')
+    + (isPinnedInUpdatedMode ? ' is-pinned' : '')
     + (runningCount ? ' has-running' : '')
     + (unreadCount ? ' has-unread' : '');
   group.dataset.projectId = project.id;
@@ -421,7 +431,7 @@ function renderProjectGroup(project: any, groupSessions: any[], container: Docum
   header.className = 'project-group-header' + (isCollapsed ? ' collapsed' : '');
   header.dataset.projectId = project.id;
   header.setAttribute('aria-expanded', String(!isCollapsed));
-  header.setAttribute('aria-label', `${project.name}，${groupSessions.length} 个会话`);
+  header.setAttribute('aria-label', `${project.name}，${groupSessions.length} 个会话${isPinnedInUpdatedMode ? '，已置顶' : ''}`);
 
   const main = document.createElement('div');
   main.className = 'project-group-main';
@@ -463,6 +473,14 @@ function renderProjectGroup(project: any, groupSessions: any[], container: Docum
   if (parentPath) copy.appendChild(pathLine);
 
   main.appendChild(chevron);
+  if (isPinnedInUpdatedMode) {
+    const pinBadge = document.createElement('span');
+    pinBadge.className = 'project-group-pin';
+    pinBadge.title = '已置顶';
+    pinBadge.setAttribute('aria-hidden', 'true');
+    pinBadge.innerHTML = PROJECT_PIN_ICON_MARKUP;
+    main.appendChild(pinBadge);
+  }
   main.appendChild(copy);
   main.appendChild(gitBadge);
   main.appendChild(countBadge);
@@ -525,9 +543,18 @@ function renderProjectGroup(project: any, groupSessions: any[], container: Docum
     const doMoveToFront = () => {
       send({ type: 'move_project_to_front', projectId: project.id });
     };
+    // 按更新时间排序模式下将“排在最前”替换为可切换的“置顶 / 取消置顶”，默认排序沿用原有动作。
+    const currentSortMode = getSidebarSortMode();
+    const isPinned = Boolean(project.pinned);
+    const sortMenuItem = currentSortMode === 'updated'
+      ? {
+        label: isPinned ? '📌 取消置顶' : '📌 置顶',
+        action: () => send({ type: 'set_project_pinned', projectId: project.id, pinned: !isPinned }),
+      }
+      : { label: '⇧ 排在最前', action: doMoveToFront };
     const menuItems = [
       { label: '+ 新建会话', action: doCreate },
-      { label: '⇧ 排在最前', action: doMoveToFront },
+      sortMenuItem,
       { label: '✎ 重命名', action: doRename },
       { label: '✕ 删除项目和会话', danger: true, action: doDelete },
     ];
@@ -552,9 +579,8 @@ function renderProjectGroup(project: any, groupSessions: any[], container: Docum
   const body = document.createElement('div');
   body.className = 'project-group-body' + (isCollapsed ? ' collapsed' : '');
   if (!isCollapsed) {
-    const mode = getSidebarSortMode();
     const sortedSessions = [...groupSessions].sort((a, b) => compareProjectSessions(
-      a, b, mode, projectSessionOrder, timestampCache,
+      a, b, sortMode, projectSessionOrder, timestampCache,
     ));
     for (const s of sortedSessions) {
       body.appendChild(buildSessionItem(s));
@@ -677,7 +703,7 @@ function renderSessionListContent(sessionList: HTMLElement): void {
   groupEntries.sort((a, b) => compareProjectGroups(a, b, mode));
 
   for (const entry of groupEntries) {
-    renderProjectGroup(entry.project, entry.groupSessions, listFragment, sessionTimestampCache);
+    renderProjectGroup(entry.project, entry.groupSessions, listFragment, sessionTimestampCache, mode);
   }
   // 搜索时隐藏无项目归属的散落会话（它们不属于任何匹配项目）。
   if (ungrouped.length > 0 && !searching) {

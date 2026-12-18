@@ -10,8 +10,11 @@ interface EditingTitle {
   suspended: boolean;
 }
 
-/** 只管理编辑生命周期；请求发送和列表分组由调用方负责。 */
-export function createSessionTitleEditor(rename: (sessionId: string, title: string) => void) {
+/** 只管理编辑生命周期；请求发送、列表分组和行可访问标签同步由调用方注入。 */
+export function createSessionTitleEditor(
+  rename: (sessionId: string, title: string) => void,
+  onTitleDisplayChange?: (row: HTMLElement, title: string) => void,
+) {
   let editing: EditingTitle | null = null;
 
   /** 先结束归属再发送，防止同步回执重绘再次触发保存。 */
@@ -25,7 +28,8 @@ export function createSessionTitleEditor(rename: (sessionId: string, title: stri
     state.title.textContent = title;
     state.title.title = title;
     state.input.replaceWith(state.title);
-    state.row.setAttribute('aria-label', `会话: ${title || 'Untitled'}`);
+    if (onTitleDisplayChange) onTitleDisplayChange(state.row, title);
+    else state.row.setAttribute('aria-label', `会话: ${title || 'Untitled'}`);
     if (state.right) state.right.style.display = '';
     if (changed) rename(state.sessionId, draft);
   }

@@ -151,6 +151,24 @@
   .sidebar-resizer { display: none; }
 }
 
+/* 窄屏与无悬停触屏设备常显项目「⋯」菜单按钮并收起独立快捷按钮，避免没有悬停手势无法置顶。 */
+@media (max-width: 728px), (hover: none) and (pointer: coarse) {
+  .project-group-actions {
+    position: static;
+    right: auto;
+    top: auto;
+    transform: none;
+    flex: 0 0 auto;
+    opacity: 1;
+    pointer-events: auto;
+    background: transparent;
+    padding: 0;
+  }
+  .project-group-actions .project-group-create-btn,
+  .project-group-actions .project-group-btn:not(.project-group-more-btn) { display: none; }
+  .project-group-more-btn { display: inline-flex; opacity: 1; }
+}
+
 /* === Mobile === */
 @media (max-width: 728px) {
   .sidebar {
@@ -171,22 +189,9 @@
   .messages { padding: 12px 8px; gap: 10px; }
   .session-item-actions { display: flex; }
   .session-item-btn { opacity: 1; }
-  .project-group-actions {
-    position: static;
-    right: auto;
-    top: auto;
-    transform: none;
-    flex: 0 0 auto;
-    opacity: 1;
-    background: transparent;
-    padding: 0;
-  }
   /* Hide individual action buttons; show ⋯ menu button instead */
   .session-item-btn.edit,
   .session-item-btn.delete { display: none; }
-  .project-group-actions .project-group-create-btn,
-  .project-group-actions .project-group-btn:not(.project-group-more-btn) { display: none; }
-  .project-group-more-btn { display: inline-flex; opacity: 1; }
   .app-topbar {
     padding: 0 10px;
     gap: 6px;

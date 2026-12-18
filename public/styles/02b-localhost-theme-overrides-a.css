@@ -380,3 +380,11 @@ html[data-theme="localhost"] .welcome-icon,
 html[data-theme="localhost"] .msg.assistant .msg-avatar {
   color: var(--accent);
 }
+html[data-theme="localhost"] .project-group-pin,
+html[data-theme="localhost"] .session-item-flag {
+  color: #b45309;
+}
+html[data-theme="localhost"] .project-group.active-project .project-group-pin,
+html[data-theme="localhost"] .session-item.active .session-item-flag {
+  color: #92400e;
+}

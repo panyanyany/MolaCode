@@ -31,133 +31,91 @@ class FakeElement {
 }
 
 const usage = (input: number): UsageResult => ({ rows: [{ agent: 'codex', id: 'main', name: 'Astra', role: 'main', model: 'gpt-5', input, cached: 30, output: 20, reasoning: 4 }], missing: 0, checkedAt: Date.now(), errors: [] });
-const quota = (agent: 'codex' | 'agy'): QuotaResult => ({ agent, windows: [], checkedAt: Date.now() });
 
-test('模型用量按会话身份拒绝迟到响应，范围切换独立请求，空数据不伪装为零', async () => {
-  const originalDocument = globalThis.document, originalHTMLElement = globalThis.HTMLElement, originalWindow = globalThis.window;
-  const originalButton = globalThis.HTMLButtonElement;
-  const originalFetch = globalThis.fetch, originalGetComputedStyle = globalThis.getComputedStyle;
+function installDom() {
+  const original = { document: globalThis.document, HTMLElement: globalThis.HTMLElement, HTMLButtonElement: globalThis.HTMLButtonElement,
+    window: globalThis.window, getComputedStyle: globalThis.getComputedStyle };
   const trigger = new FakeElement(); trigger.id = 'model-usage-btn';
   const body = new FakeElement();
-  const documentMock = {
-    body, documentElement: new FakeElement(), activeElement: trigger,
+  globalThis.document = { body, documentElement: new FakeElement(), activeElement: trigger,
     createElement: () => new FakeElement(), getElementById: (id: string) => id === trigger.id ? trigger : null,
-    querySelector: () => null, addEventListener() {}, removeEventListener() {}, hidden: false,
-  };
-  globalThis.document = documentMock as unknown as Document;
+    querySelector: () => null, addEventListener() {}, removeEventListener() {}, hidden: false } as unknown as Document;
   globalThis.HTMLButtonElement = FakeElement as unknown as typeof HTMLButtonElement;
   globalThis.HTMLElement = FakeElement as unknown as typeof HTMLElement;
   globalThis.window = { visualViewport: null } as unknown as Window & typeof globalThis;
   globalThis.getComputedStyle = (() => ({ getPropertyValue: () => '40px' })) as typeof getComputedStyle;
+  return { trigger, body, restore() { if (original.document) globalThis.document = original.document; if (original.HTMLElement) globalThis.HTMLElement = original.HTMLElement;
+    if (original.HTMLButtonElement) globalThis.HTMLButtonElement = original.HTMLButtonElement; if (original.window) globalThis.window = original.window; if (original.getComputedStyle) globalThis.getComputedStyle = original.getComputedStyle; } };
+}
 
+function createQuery() {
+  let data: UsageResult | undefined = usage(120);
+  let error = '';
+  let loading = false;
+  const active: Array<{ agents: string[]; scope: string | null; sessionId: string | null }> = [];
+  const quotaData = (agent: 'codex' | 'agy') => ({ agent, checkedAt: Date.now(), windows: [
+    { group: agent === 'codex' ? 'codex' : 'Gemini Models', label: '已重置', remainingPercent: 0, resetsAt: Date.now() - 1 },
+    { group: agent === 'codex' ? 'codex' : 'Gemini Models', label: '每周', remainingPercent: 0.4, resetsAt: Date.now() + 60_000 },
+  ] } satisfies QuotaResult);
+  return {
+    query: { setActive(agents: string[], usageIdentity: { scope: string; sessionId: string | null } | null) { active.push({ agents, scope: usageIdentity?.scope ?? null, sessionId: usageIdentity?.sessionId ?? null }); if (usageIdentity?.scope === 'all') data = { rows: [], missing: 0, checkedAt: Date.now(), errors: [] }; },
+      getQuota: quotaData, getUsage: () => ({ data, loading, error }), refreshUsage() { data = { rows: [], missing: 0, checkedAt: Date.now(), errors: [] }; error = ''; } },
+    active, setData(value: UsageResult | undefined) { data = value; }, setError(value: string) { error = value; }, setLoading(value: boolean) { loading = value; },
+  };
+}
+
+test('模型用量面板复用查询快照，范围变化更新订阅且不发起额度读取', () => {
+  const dom = installDom();
+  const query = createQuery();
   let sessionId: string | null = 's1';
-  let quotaRefreshes = 0;
-  const requests: Array<{ url: string; resolve: (response: Response) => void }> = [];
-  globalThis.fetch = ((input: RequestInfo | URL) => new Promise<Response>(resolve => requests.push({ url: String(input), resolve }))) as typeof fetch;
   let controller: ReturnType<typeof setupModelUsage> | undefined;
   try {
-    controller = setupModelUsage({ getSessionId: () => sessionId, getToken: () => 'fixture', getAgent: () => 'codex',
-      getQuota: agent => ({ agent, checkedAt: Date.now(), windows: [
-        { group: agent === 'codex' ? 'codex' : 'Gemini Models', label: '已重置', remainingPercent: 0, resetsAt: Date.now() - 1 },
-        { group: agent === 'codex' ? 'codex' : 'Gemini Models', label: '每周', remainingPercent: 0.4, resetsAt: Date.now() + 60_000 },
-      ] }), refreshQuota: () => { quotaRefreshes++; } });
-    trigger.click();
-    assert.equal(quotaRefreshes, 2, '打开面板时请求每个缺失额度一次');
-    assert.equal(trigger.getAttribute('aria-expanded'), 'true');
-    const stale = requests[0];
-    assert.ok(stale, 'first request belongs to the initial session');
-    assert.doesNotMatch(stale.url, /[?&]refresh=1/);
-    sessionId = 's2'; controller.sync();
-    const current = requests.find(request => request.url.includes('scope=session&sessionId=s2'));
-    assert.ok(current, 'new session starts its own usage request');
-    stale.resolve(new Response(JSON.stringify(usage(900)), { status: 200 }));
-    current.resolve(new Response(JSON.stringify(usage(120)), { status: 200 }));
-    for (const request of [...requests].filter(item => item.url.includes('/quota?'))) request.resolve(new Response(JSON.stringify(quota(request.url.includes('agent=agy') ? 'agy' : 'codex')), { status: 200 }));
-    await new Promise(resolve => setTimeout(resolve, 0));
-    const root = body.children[0];
+    controller = setupModelUsage({ getSessionId: () => sessionId, getAgent: () => 'codex', query: query.query,
+      onOpenChange: (open, scope) => query.query.setActive(open ? ['codex', 'agy'] : ['codex'], open ? { scope, sessionId } : null) });
+    dom.trigger.click();
+    assert.equal(dom.trigger.getAttribute('aria-expanded'), 'true');
+    const root = dom.body.children[0];
     assert.match(root.textContent, /Codex 额度较低 · <1% 剩余/);
     root.find(item => item.className === 'model-usage-quota-summary')?.click();
     assert.match(root.textContent, /已重置/);
     assert.match(root.textContent, /120/);
-    assert.doesNotMatch(root.textContent, /900/);
     assert.match(root.textContent, /后台每 5 分钟自动更新/);
-    assert.equal(root.find(item => item.className.includes('model-usage-total'))?.textContent.includes('900'), false);
-
     const allTab = root.find(item => item.className.includes('model-usage-tab') && item.textContent === '全部');
     allTab?.click();
-    assert.equal(quotaRefreshes, 2, '范围切换只刷新 Token 用量，不重读额度');
-    const allRequest = requests.find(request => request.url.includes('scope=all&sessionId=s2'));
-    assert.ok(allRequest);
-    allRequest.resolve(new Response(JSON.stringify({ rows: [], missing: 0, checkedAt: Date.now(), errors: [] } satisfies UsageResult), { status: 200 }));
-    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.equal(query.active.at(-1)?.scope, 'all');
+    assert.deepEqual(query.active.at(-1)?.agents, ['codex', 'agy']);
     assert.match(root.textContent, /暂无可显示的用量/);
     assert.doesNotMatch(root.textContent, /总 Token/);
+    sessionId = 's2'; controller.sync();
+    assert.equal(query.active.at(-1)?.sessionId, 's2');
     controller.close();
-    assert.equal(trigger.getAttribute('aria-expanded'), 'false');
-    controller.close();
-  } finally {
-    controller?.close();
-    globalThis.HTMLButtonElement = originalButton;
-    globalThis.document = originalDocument; globalThis.HTMLElement = originalHTMLElement; globalThis.window = originalWindow;
-    globalThis.fetch = originalFetch; globalThis.getComputedStyle = originalGetComputedStyle;
-  }
+    assert.equal(dom.trigger.getAttribute('aria-expanded'), 'false');
+    assert.equal(query.active.at(-1)?.scope, null);
+  } finally { controller?.close(); dom.restore(); }
 });
 
-test('模型用量 pending 不显示为零，范围与刷新只读取用量缓存', async () => {
-  const originalDocument = globalThis.document, originalHTMLElement = globalThis.HTMLElement, originalWindow = globalThis.window;
-  const originalButton = globalThis.HTMLButtonElement;
-  const originalFetch = globalThis.fetch, originalGetComputedStyle = globalThis.getComputedStyle;
-  const trigger = new FakeElement(); trigger.id = 'model-usage-btn';
-  const body = new FakeElement();
-  globalThis.document = {
-    body, documentElement: new FakeElement(), activeElement: trigger,
-    createElement: () => new FakeElement(), getElementById: (id: string) => id === trigger.id ? trigger : null,
-    querySelector: () => null, addEventListener() {}, removeEventListener() {}, hidden: false,
-  } as unknown as Document;
-  globalThis.HTMLButtonElement = FakeElement as unknown as typeof HTMLButtonElement;
-  globalThis.HTMLElement = FakeElement as unknown as typeof HTMLElement;
-  globalThis.window = { visualViewport: null } as unknown as Window & typeof globalThis;
-  globalThis.getComputedStyle = (() => ({ getPropertyValue: () => '40px' })) as typeof getComputedStyle;
-  const urls: string[] = [];
-  let usageReads = 0;
-  globalThis.fetch = (async (input: RequestInfo | URL) => {
-    urls.push(String(input));
-    usageReads++;
-    const result = usageReads === 1
-      ? { rows: [], missing: 0, checkedAt: 0, errors: [], pending: true }
-      : { rows: [], missing: 0, checkedAt: 0, errors: ['用量统计暂不可用'], pending: false };
-    return new Response(JSON.stringify(result), { status: 200 });
-  }) as typeof fetch;
+test('模型用量 pending 不显示为零，错误保留上次用量并提示', () => {
+  const dom = installDom();
+  const query = createQuery();
   let controller: ReturnType<typeof setupModelUsage> | undefined;
   try {
-    let failed = false;
-    controller = setupModelUsage({ getSessionId: () => 's1', getToken: () => 'fixture', getAgent: () => 'codex',
-      getQuota: agent => ({ agent, windows: [], checkedAt: 0, pending: !failed, stale: failed, error: failed ? '读取失败' : undefined }) });
-    trigger.click();
-    await new Promise(resolve => setTimeout(resolve, 0));
-    const root = body.children[0];
+    query.setData({ rows: [], missing: 0, checkedAt: 0, errors: [], pending: true });
+    controller = setupModelUsage({ getSessionId: () => 's1', getAgent: () => 'codex', query: query.query,
+      onOpenChange: (open, scope) => query.query.setActive(open ? ['codex', 'agy'] : ['codex'], open ? { scope, sessionId: 's1' } : null) });
+    dom.trigger.click();
+    const root = dom.body.children[0];
     assert.match(root.textContent, /等待后台统计/);
-    root.find(item => item.className === 'model-usage-quota-summary')?.click();
-    assert.match(root.textContent, /等待额度数据/);
-    assert.doesNotMatch(root.textContent, /过期|暂不可用|无法读取/);
-    failed = true;
-    controller.updateQuota();
-    assert.match(root.textContent, /额度暂不可用/);
-    assert.doesNotMatch(root.textContent, /过期|等待额度数据/);
-    assert.doesNotMatch(root.textContent, /总 Token/);
+    query.setData({ ...usage(35), pending: true, stale: true });
+    controller.refreshView();
+    assert.match(root.textContent, /35/);
+    assert.doesNotMatch(root.textContent, /等待后台统计/);
+    query.setData(usage(35)); query.setError('认证已过期');
+    controller.refreshView();
+    assert.match(root.textContent, /35/);
+    assert.match(root.textContent, /刷新失败/);
     const refresh = root.find(item => item.getAttribute('aria-label') === '重新读取模型用量缓存');
     assert.equal(refresh?.title, '重新读取缓存（后台每 5 分钟自动更新）');
     refresh?.click();
-    await new Promise(resolve => setTimeout(resolve, 0));
-    assert.match(root.textContent, /统计暂不可用/);
-    assert.doesNotMatch(root.textContent, /等待后台统计/);
-    assert.ok(urls.length >= 2);
-    assert.ok(urls.every(url => !url.includes('/quota?')), '面板不应独立读取额度');
-    assert.ok(urls.every(url => !/[?&]refresh=1/.test(url)));
-  } finally {
-    controller?.close();
-    globalThis.HTMLButtonElement = originalButton;
-    globalThis.document = originalDocument; globalThis.HTMLElement = originalHTMLElement; globalThis.window = originalWindow;
-    globalThis.fetch = originalFetch; globalThis.getComputedStyle = originalGetComputedStyle;
-  }
+    assert.match(root.textContent, /暂无可显示的用量/);
+  } finally { controller?.close(); dom.restore(); }
 });

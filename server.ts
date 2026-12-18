@@ -184,7 +184,7 @@ const modelConfigApi = setupModelConfig({
   wsSend,
 });
 
-const { loadProjectsConfig, ensureProjectForPath, promoteProjectToFront } = projectApi;
+const { loadProjectsConfig, ensureProjectForPath, promoteProjectToFront, setProjectPinned } = projectApi;
 const { getNotifyConfigMasked, loadNotifyConfig, saveNotifyConfig, sendNotification, shouldSendTaskCompletionNotification } = notifyApi;
 const {
   getClaudeModelMenuEntries,
@@ -356,6 +356,7 @@ const settingsApi = setupSettingsHandlers({
   normalizeModelTemplates,
   normalizeProjectPathKey,
   promoteProjectToFront,
+  setProjectPinned,
   deleteSessionsByProject: (projectId: unknown) => deleteSessionsByProjectImpl(projectId),
   saveNotifyConfig,
   sendNotification,
@@ -398,6 +399,7 @@ const {
   handleInstallCloudflared,
   handleListCwdSuggestions,
   handleMoveProjectToFront,
+  handleSetProjectPinned,
   handleRenameProject,
   handleSaveDebugSettings,
   handleSaveModelConfig,
@@ -455,6 +457,7 @@ const {
   handleTruncateSessionForEdit,
   handleNewSession,
   handleRenameSession,
+  handleSetSessionFlagged,
   handleSetMode,
   handleSetSessionReasoningEffort,
   handleSetSessionProvider,
@@ -653,6 +656,12 @@ const modelUsageApi = createModelUsageRoutes({
       stage, category: /^[a-zA-Z]{1,48}$/.test(category) ? category : 'Error',
       code: typeof code === 'string' && /^[A-Z][A-Z0-9_]{1,47}$/.test(code) ? code : undefined,
     });
+  },
+  notifyUpdate(update) {
+    // 沿用认证客户端列表与统一 wsSend；通知只含资源身份，不广播本地采集数据。
+    for (const client of wss.clients) {
+      if (client.isAuthenticated === true) wsSend(client, update);
+    }
   },
 });
 
@@ -942,6 +951,7 @@ const dispatchWsMessage = setupWsDispatch({
   handleMessage,
   handleSteer,
   handleMoveProjectToFront,
+  handleSetProjectPinned,
   handleGetAgyPermissions: processRunnerApi.handleGetAgyPermissions,
   handleAnswerAgyPermission: processRunnerApi.handleAnswerAgyPermission,
   handleGetUserInput: processRunnerApi.handleGetUserInput,
@@ -957,6 +967,7 @@ const dispatchWsMessage = setupWsDispatch({
   handleNewSession,
   handleRenameProject,
   handleRenameSession,
+  handleSetSessionFlagged,
   handleSaveDebugSettings,
   handleSaveModelConfig,
   handleSaveNotifyConfig,

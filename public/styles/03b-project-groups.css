@@ -43,6 +43,25 @@
 .project-group-header:not(.collapsed) .project-group-chevron {
   transform: rotate(90deg);
 }
+.project-group-pin {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 12px;
+  height: 12px;
+  color: #b45309;
+  opacity: 0.92;
+  pointer-events: none;
+}
+.project-group.active-project .project-group-pin {
+  color: #92400e;
+}
+.project-group-pin svg {
+  width: 12px;
+  height: 12px;
+  display: block;
+}
 .project-group-main {
   display: flex;
   align-items: center;
@@ -144,11 +163,13 @@
   top: 50%;
   transform: translateY(-50%);
   opacity: 0;
+  pointer-events: none;
   transition: opacity 140ms;
 }
 .project-group:hover .project-group-actions,
 .project-group-header:focus-within .project-group-actions {
   opacity: 1;
+  pointer-events: auto;
 }
 .project-group-create-btn {
   appearance: none;

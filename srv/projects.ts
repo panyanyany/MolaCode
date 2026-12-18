@@ -46,30 +46,65 @@ export function setupProjects(deps) {
     return { project, created: true };
   }
 
-  // 统一处理项目排序、持久化和已认证客户端同步。
-  function promoteProjectToFront(projectId, sourceProjects = null) {
+  /** 统一读取配置、定位目标项目、执行变更并持久化广播，避免多处写盘分支漂移。 */
+  function updateProjectAndBroadcast(projectId, sourceProjects, mutate) {
     const config = sourceProjects ? null : loadProjectsConfig();
     const projects = Array.isArray(sourceProjects)
-      ? sourceProjects
+      ? [...sourceProjects]
       : (Array.isArray(config?.projects) ? [...config.projects] : []);
     const index = projects.findIndex((project) => String(project?.id || '') === String(projectId));
     if (index < 0) return false;
-    const maxPriority = projects.reduce((max, project) => {
-      const priority = Number(project?.sortPriority || 0);
-      return Number.isFinite(priority) && priority > max ? priority : max;
-    }, 0);
-    projects[index] = {
-      ...projects[index],
-      sortPriority: Math.max(Date.now(), maxPriority + 1),
-    };
+    const nextProject = mutate(projects[index], projects);
+    if (!nextProject) return false;
+    projects[index] = nextProject;
     writeCachedJsonConfig(projectsConfigPath, { projects });
     broadcastProjectsConfig(projects);
     return true;
+  }
+
+  /** 计算单调递增时间戳字段值，确保同毫秒连续操作仍保持最新者优先。 */
+  function nextMonotonicTimestamp(projects, field) {
+    const max = projects.reduce((currentMax, project) => {
+      const value = Number(project?.[field] || 0);
+      return Number.isFinite(value) && value > currentMax ? value : currentMax;
+    }, 0);
+    return Math.max(Date.now(), max + 1);
+  }
+
+  // 统一处理项目排序、持久化和已认证客户端同步。
+  function promoteProjectToFront(projectId, sourceProjects = null) {
+    return updateProjectAndBroadcast(projectId, sourceProjects, (project, projects) => ({
+      ...project,
+      sortPriority: nextMonotonicTimestamp(projects, 'sortPriority'),
+    }));
+  }
+
+  /**
+   * 设置或取消项目置顶状态（仅用于按更新时间排序模式），持久化后广播到所有已认证客户端。
+   * 保留原有 sortPriority，避免切回默认排序时丢失手动优先级。
+   */
+  function setProjectPinned(projectId, pinned, sourceProjects = null) {
+    if (typeof pinned !== 'boolean') return false;
+    return updateProjectAndBroadcast(projectId, sourceProjects, (project, projects) => {
+      if (pinned) {
+        return {
+          ...project,
+          pinned: true,
+          // 计算递增 pinnedAt，保证同时间下后置顶的项目排在前面。
+          pinnedAt: nextMonotonicTimestamp(projects, 'pinnedAt'),
+        };
+      }
+      const nextProject = { ...project };
+      delete nextProject.pinned;
+      delete nextProject.pinnedAt;
+      return nextProject;
+    });
   }
 
   return {
     loadProjectsConfig,
     ensureProjectForPath,
     promoteProjectToFront,
+    setProjectPinned,
   };
 }

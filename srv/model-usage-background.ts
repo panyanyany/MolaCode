@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
-import type { QuotaResult, UsageAgent, UsageResult, UsageScope } from '../src/shared/model-usage';
+import type { ModelUsageUpdate, QuotaResult, UsageAgent, UsageResult, UsageScope } from '../src/shared/model-usage';
 import type { SessionRuntimeRef } from './session-sqlite-store';
 import { readQuota } from './model-usage-quota';
 import { selectIndexedUsage, usageIndexSchema, type UsageIndex, type UsageRoots } from './model-usage-index';
@@ -56,6 +56,7 @@ interface Options {
   readQuota?: (agent: UsageAgent, signal?: AbortSignal) => Promise<QuotaResult>;
   now?: () => number;
   reportFailure?: (stage: string, error: unknown) => void;
+  notifyUpdate?: (update: ModelUsageUpdate) => void;
 }
 
 /** 后台维护单份全局索引，HTTP 读取只在内存里按会话范围投影。 */
@@ -80,6 +81,12 @@ export function createModelUsageBackground(options: Options) {
   const quotaControllers = new Map<UsageAgent, AbortController>();
   const quotaTasks = new Map<UsageAgent, Promise<void>>();
   let closePromise: Promise<void> | undefined;
+
+  // 提交通知仅表示对应只读快照已变化；广播失败不能影响采集结果。
+  function notifyUpdate(update: ModelUsageUpdate) {
+    if (closed) return;
+    try { options.notifyUpdate?.(update); } catch { /* 广播故障不污染快照状态。 */ }
+  }
 
   // 只恢复会话/项目身份、原生根映射和经过 schema 验证的汇总索引。
   function restore() {
@@ -134,12 +141,14 @@ export function createModelUsageBackground(options: Options) {
         } else {
           quotaCache.set(agent, { ...result, pending: false, stale: false });
         }
+        notifyUpdate({ type: 'model_usage_updated', resource: 'quota', agent });
       } catch {
         if (closed) return;
         const previous = quotaCache.get(agent)!;
         quotaCache.set(agent, previous.checkedAt > 0
           ? { ...previous, stale: true }
           : { ...emptyQuota(agent), pending: false, stale: true });
+        notifyUpdate({ type: 'model_usage_updated', resource: 'quota', agent });
       }
     })().finally(() => {
       quotaControllers.delete(agent);
@@ -212,12 +221,14 @@ export function createModelUsageBackground(options: Options) {
       views = nextViews;
       usageStale = false;
       persist();
+      notifyUpdate({ type: 'model_usage_updated', resource: 'usage' });
     } catch (error) {
       options.reportFailure?.('scan', error);
       // 扫描失败保留上次成功的映射和索引，并将旧结果标记为 stale。
       if (!closed) {
         usageStale = true;
         if (!views) initialUsageFailed = true;
+        notifyUpdate({ type: 'model_usage_updated', resource: 'usage' });
       }
     } finally {
       usageRunning = false;

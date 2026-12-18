@@ -422,6 +422,7 @@ finally:
           title: meta.title || 'Untitled',
           updated: meta.updated,
           hasUnread: !!meta.hasUnread,
+          flagged: !!meta.flagged,
           agent,
           ...(agent === 'agy' ? { mode: meta.permissionMode || 'default', permissionModeRevision: meta.permissionModeRevision ?? 0 } : {}),
           codexProviderOverride: meta.codexProviderOverride ?? null,
@@ -883,6 +884,22 @@ finally:
     wsSend(ws, { type: 'session_renamed', sessionId: safeSessionId, title: nextTitle });
   }
 
+  /** 设置或取消会话的视觉标记（仅更新元数据，不修改 updated 时间并向所有已认证客户端广播）。 */
+  function handleSetSessionFlagged(ws, sessionId, flagged) {
+    // 严格校验原始会话 ID，禁止把含非法字符的输入清洗成其他合法会话。
+    if (typeof sessionId !== 'string' || !isValidSessionId(sessionId) || typeof flagged !== 'boolean') return;
+    const updated = sessionStore.updateSessionMeta(sessionId, (meta) => {
+      if (flagged) meta.flagged = true;
+      else delete meta.flagged;
+    });
+    if (!updated) return;
+    invalidateSessionListCache();
+    const message = { type: 'session_flagged', sessionId, flagged };
+    const clients = typeof deps.getAuthenticatedClients === 'function' ? deps.getAuthenticatedClients() : [];
+    const recipients = new Set([...(Array.isArray(clients) ? clients : []), ws].filter(Boolean));
+    for (const client of recipients) wsSend(client, message);
+  }
+
   function handleSetMode(ws, sessionId, mode) {
     const validModes = ['default', 'plan', 'yolo'];
     if (!validModes.includes(mode)) return;
@@ -962,6 +979,7 @@ finally:
     handleTruncateSessionForEdit,
     handleNewSession,
     handleRenameSession,
+    handleSetSessionFlagged,
     handleSetMode,
     handleSetSessionReasoningEffort,
     handleSetSessionProvider,

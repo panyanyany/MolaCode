@@ -243,6 +243,64 @@ test('额度后台独立采集各渠道；单渠道失败保留成功缓存并�
   } finally { background.close(); }
 });
 
+test('用量更新通知在快照提交后发出，覆盖 pending、失败、恢复且通知异常不影响快照', async () => {
+  let time = 100;
+  let scanFails = false;
+  let quotaFails = false;
+  const updates: unknown[] = [];
+  let bg!: ReturnType<typeof createModelUsageBackground>;
+  bg = createModelUsageBackground({
+    listRefs: () => [ref('s1', 'p1', { codexThreadId: 'c1' })],
+    scanner: { close() {}, async scan(roots) {
+      if (scanFails) throw new Error('private scan detail');
+      return indexFor(roots, time);
+    } } as any,
+    readQuota: async agent => {
+      if (quotaFails) throw new Error('private quota detail');
+      return quotaSuccess(agent, time);
+    },
+    now: () => time,
+    notifyUpdate(update) {
+      updates.push(update);
+      if (update.resource === 'usage') assert.equal(bg.getUsage('session', 's1').pending, false);
+      else assert.equal(bg.getQuota(update.agent).pending, false);
+      throw new Error('broadcast failure must be isolated');
+    },
+  });
+  try {
+    await bg.refreshUsage();
+    assert.deepEqual(updates, [{ type: 'model_usage_updated', resource: 'usage' }]);
+    assert.equal(bg.getUsage('session', 's1').checkedAt, time);
+
+    await bg.refreshQuota('codex');
+    assert.deepEqual(updates.at(-1), { type: 'model_usage_updated', resource: 'quota', agent: 'codex' });
+    assert.equal(bg.getQuota('codex').checkedAt, time);
+
+    time++;
+    scanFails = true;
+    quotaFails = true;
+    await bg.refreshUsage();
+    await bg.refreshQuota('codex');
+    assert.deepEqual(updates.slice(-2), [
+      { type: 'model_usage_updated', resource: 'usage' },
+      { type: 'model_usage_updated', resource: 'quota', agent: 'codex' },
+    ]);
+    assert.equal(bg.getUsage('session', 's1').checkedAt, 100);
+    assert.equal(bg.getUsage('session', 's1').stale, true);
+    assert.equal(bg.getQuota('codex').checkedAt, 100);
+    assert.equal(bg.getQuota('codex').stale, true);
+
+    time++;
+    scanFails = false;
+    quotaFails = false;
+    await bg.refreshUsage();
+    await bg.refreshQuota('codex');
+    assert.equal(bg.getUsage('session', 's1').stale, false);
+    assert.equal(bg.getQuota('codex').stale, false);
+    assert.equal(updates.length, 6);
+  } finally { await bg.close(); }
+});
+
 test('无人访问时后台预热一次，额度每分钟、用量每五分钟采集；关闭后停止', async t => {
   t.mock.timers.enable({ apis: ['setInterval'] });
   const calls = { list: 0, scan: 0, codex: 0, agy: 0 };

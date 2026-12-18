@@ -61,10 +61,12 @@ test('统一重置贯通发送和 app-server：只续接保留历史，新线程
     const methods = processes[1].requests.map(r => r.method);
     assert.ok(methods.includes('thread/start'));
     assert.ok(!methods.includes('thread/resume'));
+    const inject = processes[1].requests.find(r => r.method === 'thread/inject_items');
+    assert.ok(inject, '保留的站内历史应在新线程中注入');
+    assert.deepEqual(inject.params.items.map((item: any) => item.content[0].text), ['KEEP_CONTEXT_123']);
     const input = processes[1].requests.find(r => r.method === 'turn/start').params.input[0].text;
-    assert.match(input, /KEEP_CONTEXT_123/);
-    assert.match(input, /EDITED_INPUT_789/);
-    assert.doesNotMatch(input, /REMOVED_SECRET_456/);
+    assert.equal(input, 'EDITED_INPUT_789');
+    assert.doesNotMatch(JSON.stringify(inject.params.items), /REMOVED_SECRET_456/);
     assert.equal(stored.pendingThreadCarryover, undefined);
   } finally { await manager.closeAndWait(stored.id); }
 });
@@ -149,6 +151,163 @@ test('Codex app-server starts a new turn when the active turn has ended', async 
   assert.equal(fakeProcess.requests.filter((request) => request.method === 'turn/start').length, 2);
   assert.equal(fakeProcess.requests.at(-1).params.input[0].text, '太晚了');
   manager.close('session-2');
+});
+
+test('新线程先逐角色注入历史，再启动只含本轮输入的回合', async () => {
+  const fakeProcess = new FakeProcess();
+  fakeProcess.notifyThreadStarted = true;
+  const manager = createCodexAppServerManager({ spawnProcess: () => fakeProcess });
+  const forwardedThreadEvents: any[] = [];
+  manager.setHandlers({ onRuntimeEvent: (_state: any, event: any) => {
+    if (event.type === 'thread.started') {
+      assert.ok(fakeProcess.requests.some(request => request.method === 'turn/start'), '线程身份应在 turn/start 成功请求后才发布');
+      forwardedThreadEvents.push(event);
+    }
+  } });
+  const session = { id: 'carryover-order', cwd: '/tmp', codexThreadId: null };
+  await manager.startRequest(session, {}, {
+    text: 'CURRENT_INPUT', clientMessageId: 'carryover-current', attachments: [{ path: '/tmp/current.png' }],
+    skills: [{ name: 'review', path: '/tmp/review' }],
+    carryover: { messages: [
+      { role: 'user', content: 'OLD_USER' }, { role: 'assistant', content: 'OLD_ASSISTANT' },
+    ], fallbackText: 'OLD_USER\nOLD_ASSISTANT\nCURRENT_INPUT' },
+  });
+  const methods = fakeProcess.requests.map(request => request.method);
+  assert.ok(methods.indexOf('thread/start') < methods.indexOf('thread/inject_items'));
+  assert.ok(methods.indexOf('thread/inject_items') < methods.indexOf('turn/start'));
+  const injected = fakeProcess.requests.find(request => request.method === 'thread/inject_items').params.items;
+  assert.deepEqual(injected, [
+    { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'OLD_USER' }] },
+    { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'OLD_ASSISTANT' }] },
+  ]);
+  const input = fakeProcess.requests.find(request => request.method === 'turn/start').params.input;
+  assert.equal(input[0].text, 'CURRENT_INPUT');
+  assert.deepEqual(input.slice(1), [
+    { type: 'localImage', path: '/tmp/current.png' }, { type: 'skill', name: 'review', path: '/tmp/review' },
+  ]);
+  assert.equal(input.some(item => item.text === 'OLD_USER' || item.text === 'OLD_ASSISTANT'), false);
+  assert.equal(forwardedThreadEvents.length, 1);
+  manager.close('carryover-order');
+});
+
+test('仅 method not found 使用完整 fallbackText，其余注入失败不启动或发布新线程', async () => {
+  const fallbackProcess = new FakeProcess();
+  fallbackProcess.injectError = { code: -32601, message: 'Method not found' };
+  const fallbackManager = createCodexAppServerManager({ spawnProcess: () => fallbackProcess });
+  await fallbackManager.startRequest({ id: 'carryover-fallback', cwd: '/tmp' }, {}, {
+    text: 'CURRENT', clientMessageId: 'fallback', attachments: [{ path: '/tmp/file.txt' }],
+    carryover: { messages: [{ role: 'user', content: 'OLD' }], fallbackText: 'OLD\nCURRENT\n/tmp/file.txt' },
+  });
+  assert.equal(fallbackProcess.requests.find(request => request.method === 'turn/start').params.input[0].text,
+    'OLD\nCURRENT\n/tmp/file.txt');
+  assert.ok(!fallbackProcess.requests.some(request => request.method === 'thread/delete'));
+  fallbackManager.close('carryover-fallback');
+
+  // 已有渠道 ID 但必须换线程时也要等到注入成功才允许写回新身份。
+  for (const codexThreadId of [null, 'legacy']) {
+    const failedProcess = new FakeProcess();
+    failedProcess.notifyThreadStarted = true;
+    failedProcess.injectError = { code: -32000, message: 'injection failed' };
+    const failedManager = createCodexAppServerManager({ spawnProcess: () => failedProcess });
+    const failedThreadEvents: any[] = [];
+    failedManager.setHandlers({ onRuntimeEvent: (_state: any, event: any) => {
+      if (event.type === 'thread.started') failedThreadEvents.push(event);
+    } });
+    await assert.rejects(failedManager.startRequest({ id: 'carryover-failed', cwd: '/tmp', codexThreadId },
+      codexThreadId ? { threadReset: { reason: 'channel_changed' } } : {}, {
+      text: 'CURRENT', clientMessageId: 'failed', attachments: [],
+      carryover: { messages: [{ role: 'assistant', content: 'OLD' }], fallbackText: 'OLD\nCURRENT' },
+    }), /injection failed/);
+    const methods = failedProcess.requests.map(request => request.method);
+    assert.ok(!methods.includes('thread/delete'));
+    assert.ok(!methods.includes('turn/start'));
+    assert.equal(failedThreadEvents.length, 0, '注入失败的孤立线程身份不能持久化');
+    assert.equal(failedManager.getState('carryover-failed'), null);
+  }
+});
+
+test('已有线程恢复时不注入续接历史', async () => {
+  const fakeProcess = new FakeProcess();
+  const manager = createCodexAppServerManager({ spawnProcess: () => fakeProcess });
+  await manager.startRequest({ id: 'carryover-resume', cwd: '/tmp', codexThreadId: 'thread-existing' }, {}, {
+    text: 'CURRENT', clientMessageId: 'resume', attachments: [],
+    carryover: { messages: [{ role: 'user', content: 'OLD' }], fallbackText: 'OLD\nCURRENT' },
+  });
+  const methods = fakeProcess.requests.map(request => request.method);
+  assert.ok(methods.includes('thread/resume'));
+  assert.ok(!methods.includes('thread/inject_items'));
+  assert.equal(fakeProcess.requests.find(request => request.method === 'turn/start').params.input[0].text, 'CURRENT');
+  manager.close('carryover-resume');
+});
+
+test('内存中已存在的线程即使会话缺少线程 ID 也不注入', async () => {
+  const fakeProcess = new FakeProcess();
+  const manager = createCodexAppServerManager({ spawnProcess: () => fakeProcess });
+  const session = { id: 'carryover-memory-thread', cwd: '/tmp' };
+  await manager.startTurn(session, {}, 'FIRST_TURN', 'first');
+  fakeProcess.emitLine({ method: 'turn/completed', params: { turn: { id: 'turn-1', status: 'completed' } } });
+  await manager.startRequest(session, {}, {
+    text: 'CURRENT', clientMessageId: 'second', attachments: [],
+    carryover: { messages: [{ role: 'user', content: 'OLD' }], fallbackText: 'OLD\nCURRENT' },
+  });
+  const methods = fakeProcess.requests.map(request => request.method);
+  assert.equal(methods.filter(method => method === 'thread/start').length, 1);
+  assert.ok(!methods.includes('thread/inject_items'));
+  assert.equal(fakeProcess.requests.filter(request => request.method === 'turn/start').at(-1).params.input[0].text, 'CURRENT');
+  manager.close(session.id);
+});
+
+test('显式 threadReset 丢弃旧 ID 和同签名内存线程后新建并注入', async () => {
+  const processes: FakeProcess[] = [];
+  const manager = createCodexAppServerManager({ spawnProcess: () => {
+    const proc = new FakeProcess();
+    proc.kill = signal => { queueMicrotask(() => proc.emit('close', 0, signal)); };
+    processes.push(proc);
+    return proc;
+  } });
+  const session = { id: 'carryover-reset', cwd: '/tmp', codexThreadId: 'old-thread',
+    runtimeContexts: { claude: { runtimeId: 'claude-thread' }, codex: { runtimeId: 'old-thread' } } };
+  await manager.startTurn(session, { providerSignature: 'same' }, 'OLD_THREAD_TURN', 'old-turn');
+  processes[0].emitLine({ method: 'turn/completed', params: { turn: { id: 'turn-1', status: 'completed' } } });
+  await manager.startRequest(session, { providerSignature: 'same', threadReset: { reason: 'channel_changed' } }, {
+    text: 'CURRENT', clientMessageId: 'reset-send', attachments: [],
+    carryover: { messages: [{ role: 'assistant', content: 'CARRYOVER' }], fallbackText: 'CARRYOVER\nCURRENT' },
+  });
+  assert.equal(processes.length, 2);
+  assert.ok(processes[0].requests.some(request => request.method === 'thread/resume'));
+  const newMethods = processes[1].requests.map(request => request.method);
+  assert.ok(newMethods.includes('thread/start'));
+  assert.ok(!newMethods.includes('thread/resume'));
+  assert.ok(newMethods.includes('thread/inject_items'));
+  assert.equal(session.codexThreadId, 'old-thread', 'Codex runtime ID only changes through the existing thread.started persistence event');
+  assert.equal(session.runtimeContexts.claude.runtimeId, 'claude-thread', '其他渠道 runtime ID 不变');
+  manager.close(session.id);
+});
+
+test('channel_changed 后的迟到 steer 复用已清除 threadReset 的规格启动第二回合', async () => {
+  const fakeProcess = new FakeProcess();
+  const manager = createCodexAppServerManager({ spawnProcess: () => fakeProcess });
+  const session = { id: 'carryover-late-steer', cwd: '/tmp', codexThreadId: 'old-thread' };
+  const runtimeSpec = { providerSignature: 'changed', threadReset: { reason: 'channel_changed' } };
+
+  await manager.startRequest(session, runtimeSpec, {
+    text: 'FIRST_TURN', clientMessageId: 'first-turn', attachments: [],
+    carryover: { messages: [{ role: 'user', content: 'OLD_HISTORY' }], fallbackText: 'OLD_HISTORY\nFIRST_TURN' },
+  });
+  assert.equal(runtimeSpec.threadReset.reason, 'channel_changed', '调用方规格保持原样');
+  fakeProcess.emitLine({ method: 'turn/completed', params: { turn: { id: 'turn-1', status: 'completed' } } });
+  const result = await manager.steer(session.id, 'LATE_STEER', 'late-steer');
+
+  assert.equal(result.fallback, true);
+  assert.equal(result.turnId, 'turn-2');
+  assert.equal(fakeProcess.requests.filter(request => request.method === 'thread/start').length, 1,
+    '迟到追加只启动新回合，不再次创建线程');
+  assert.equal(fakeProcess.requests.filter(request => request.method === 'thread/inject_items').length, 1,
+    '历史只注入首次新线程');
+  const turns = fakeProcess.requests.filter(request => request.method === 'turn/start');
+  assert.equal(turns.length, 2);
+  assert.equal(turns[1].params.input[0].text, 'LATE_STEER');
+  manager.close(session.id);
 });
 
 test('Codex app-server applies changed reasoning effort on the next turn only', async () => {

@@ -7,6 +7,10 @@ export type CodexTurnRequest = {
   clientMessageId: string;
   attachments: CodexResolvedImage[];
   skills?: { name: string; path: string }[];
+  carryover?: {
+    messages: Array<{ role: 'user' | 'assistant'; content: string }>;
+    fallbackText: string;
+  };
 };
 
 /** 只投影服务端目录解析出的名称和路径，保留用户文字里的可见引用。 */

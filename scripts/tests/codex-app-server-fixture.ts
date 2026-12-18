@@ -8,6 +8,8 @@ export class FakeProcess extends EventEmitter {
   turnCount = 0;
   killSignals: string[] = [];
   steerError: { code?: string; message: string } | null = null;
+  injectError: { code?: number; message: string } | null = null;
+  notifyThreadStarted = false;
   stdin = {
     write: (raw: string) => {
       const message = JSON.parse(raw);
@@ -29,11 +31,17 @@ export class FakeProcess extends EventEmitter {
       return;
     }
     if (message.method === 'thread/start') {
+      if (this.notifyThreadStarted) this.emitLine({ method: 'thread/started', params: { thread: { id: 'thread-1' } } });
       this.emitLine({ jsonrpc: '2.0', id: message.id, result: { thread: { id: 'thread-1' } } });
       return;
     }
     if (message.method === 'thread/resume') {
       this.emitLine({ jsonrpc: '2.0', id: message.id, result: { thread: { id: message.params.threadId } } });
+      return;
+    }
+    if (message.method === 'thread/inject_items') {
+      if (this.injectError) this.emitLine({ jsonrpc: '2.0', id: message.id, error: this.injectError });
+      else this.emitLine({ jsonrpc: '2.0', id: message.id, result: {} });
       return;
     }
     if (message.method === 'turn/start') {

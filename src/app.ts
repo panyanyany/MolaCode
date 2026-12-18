@@ -1630,6 +1630,11 @@ setupChatHandlers({
   rebuildCurrentSession: (anchor) => {
     if (sessionState.currentSessionId) {
       const normalizedAnchor = buildMessageAnchor(anchor);
+      // 用户选中的消息缺少锚点时不能降级到默认重放最后一条。
+      if (anchor != null && !hasMessageAnchor(normalizedAnchor)) {
+        appendError('该消息缺少稳定锚点，无法重建会话。');
+        return;
+      }
       logAssistantRebuildUiClick(
         sessionState.currentSessionId,
         sessionState.currentAgent,

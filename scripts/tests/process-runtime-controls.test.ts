@@ -21,6 +21,7 @@ function createHarness(options: { active?: boolean } = {}) {
     wsSend: (target: any, message: any) => { target.sent?.push(message); },
     plog: (level: string, event: string, payload: any) => logs.push({ level, event, payload }),
     loadSession: () => session,
+    resolveMessageAttachments: (attachments: any[]) => attachments.filter(item => item?.storageState !== 'expired'),
     saveSession: (target: any) => { Object.assign(session, target, { saved: true }); },
     getSessionAgent: () => 'codex',
     isProcessRunning: () => false,
@@ -88,6 +89,7 @@ test('失败重试使用统一重置服务，关闭失败保留重试动作，�
   f.session.agent = 'codex';
   f.session.codexThreadId = 'old-thread';
   f.session.messages = [{ role: 'user', content: '原始请求' }, { role: 'system', content: '失败', retryAction: { id: 'retry', type: 'codex_compact_retry' } }];
+  f.session.messages[0].messageId = 'source-message';
   f.deps.stopRuntime = async () => { throw new Error('close timeout'); };
   await f.controls.handleRetryFailedSession(f.viewer, { sessionId: f.session.id, retryActionId: 'retry' });
   assert.match(f.viewer.sent.at(-1).message, /close timeout/);
@@ -96,13 +98,70 @@ test('失败重试使用统一重置服务，关闭失败保留重试动作，�
   assert.equal(f.session.codexThreadId, 'old-thread');
   let sent = false;
   f.deps.stopRuntime = async () => {};
-  f.deps.handleMessage = () => { sent = true; };
+  f.deps.handleMessage = (viewer: any, message: any, options: any) => {
+    assert.equal(message.text, '原始请求');
+    assert.deepEqual(message.attachments, []);
+    assert.equal(options.hideInHistory, true);
+    assert.equal(options.forceThreadCarryover, true);
+    assert.equal(options.replaySourceMessageId, 'source-message');
+    sent = true;
+  };
   // 控制器的发送依赖在装配时绑定，重新装配以检查实际交接。
   await createRuntimeControls(f.deps as any).handleRetryFailedSession(f.viewer, { sessionId: f.session.id, retryActionId: 'retry' });
   assert.equal(sent, true);
   assert.equal(f.session.codexThreadId, null);
   assert.equal(f.session.messages[1].retryAction.used, true);
   assert.equal(f.session.pendingThreadCarryover.reason, 'manual_retry');
+});
+
+test('手动失败重试按稳定身份选原请求，忽略失败后追加的用户消息', async () => {
+  const h = createHarness({ active: false });
+  h.viewer.sent = [];
+  h.session.agent = 'codex';
+  h.session.messages = [
+    { role: 'user', messageId: 'request-a', content: '请求 A' },
+    { role: 'system', content: '失败', retryAction: { id: 'retry-a', type: 'codex_compact_retry', sourceMessageId: 'request-a' } },
+    { role: 'user', messageId: 'request-b', content: '后来的追加 B' },
+  ];
+  let replayed: any;
+  h.deps.handleMessage = (_viewer: any, message: any, options: any) => { replayed = { message, options }; };
+  await createRuntimeControls(h.deps as any).handleRetryFailedSession(h.viewer, { sessionId: h.session.id, retryActionId: 'retry-a' });
+  assert.equal(replayed.message.text, '请求 A');
+  assert.equal(replayed.options.replaySourceMessageId, 'request-a');
+});
+
+test('显式失效的重试来源身份拒绝执行，不回退到末条用户消息', async () => {
+  const h = createHarness({ active: false });
+  h.viewer.sent = [];
+  h.session.agent = 'codex';
+  h.session.messages = [
+    { role: 'user', messageId: 'request-b', content: '不能误发的输入' },
+    { role: 'system', content: '失败', retryAction: { id: 'retry-a', type: 'codex_compact_retry', sourceMessageId: 'missing-source' } },
+  ];
+  let called = false;
+  h.deps.handleMessage = () => { called = true; };
+  await createRuntimeControls(h.deps as any).handleRetryFailedSession(h.viewer, { sessionId: h.session.id, retryActionId: 'retry-a' });
+  assert.equal(called, false);
+  assert.match(h.viewer.sent.at(-1).message, /原始输入已失效/);
+});
+
+test('手动失败重试从原始前缀保留已停止问题', async () => {
+  const h = createHarness({ active: false });
+  h.viewer.sent = [];
+  h.session.agent = 'codex';
+  h.session.messages = [
+    { role: 'assistant', segments: [{
+      type: 'question_history', questionBatchId: 'batch-1', mode: 'blocking', status: 'stopped',
+      questions: [{ id: 'q1', header: '存储方式', question: '覆盖还是另存？', options: [{ label: '覆盖', description: '' }] }],
+    }] },
+    { role: 'user', messageId: 'answer-1', content: '覆盖' },
+    { role: 'system', content: '失败', retryAction: { id: 'retry-1', type: 'codex_compact_retry', sourceMessageId: 'answer-1' } },
+  ];
+  let carryover: any;
+  h.deps.handleMessage = (_viewer: any, _message: any, options: any) => { carryover = options.carryoverPayload; };
+  await createRuntimeControls(h.deps as any).handleRetryFailedSession(h.viewer, { sessionId: h.session.id, retryActionId: 'retry-1' });
+  assert.match(carryover.prompt, /覆盖还是另存/);
+  assert.match(carryover.prompt, /覆盖/);
 });
 
 test('旧页面提交重启中断的重试动作时，返回失效并保留原线程', () => {
@@ -117,6 +176,22 @@ test('旧页面提交重启中断的重试动作时，返回失效并保留原�
   assert.equal(viewer.sent.at(-1).message, '重试入口已失效。');
   assert.equal(session.messages.length, 1);
   assert.equal(session.codexThreadId, 'old-thread');
+});
+
+test('失败重试在提交重置前验证原始附件，纯过期附件不会消耗重试动作', async () => {
+  const h = createHarness({ active: false });
+  h.viewer.sent = [];
+  h.session.agent = 'codex';
+  h.session.codexThreadId = 'old-thread';
+  h.session.messages = [
+    { role: 'user', content: '', attachments: [{ id: 'expired', filename: 'data.xlsx', storageState: 'expired' }] },
+    { role: 'system', retryAction: { id: 'retry', type: 'codex_compact_retry' } },
+  ];
+  await h.controls.handleRetryFailedSession(h.viewer, { sessionId: h.session.id, retryActionId: 'retry' });
+  assert.equal(h.session.messages.length, 2);
+  assert.equal(h.session.messages[1].retryAction.used, undefined);
+  assert.equal(h.session.codexThreadId, 'old-thread');
+  assert.match(h.viewer.sent.at(-1).message, /没有可用文本或附件/);
 });
 
 // 错误示范：只杀JSON观察CLI，开发worker仍会继续运行。
@@ -187,7 +262,7 @@ test('Antigravity 追加经统一入口保存并发送回执，重试用原消�
 
 test('失败重试等待期间切走时继续目标任务，但不迁移发起页订阅', async () => {
   const { deps, viewer, session } = createHarness({ active: false });
-  session.messages = [{ role: 'system', retryAction: { id: 'retry', type: 'codex_compact_retry' } }];
+  session.messages = [{ role: 'user', content: '原始输入' }, { role: 'system', retryAction: { id: 'retry', type: 'codex_compact_retry' } }];
   deps.stopRuntime = async () => { deps.wsSessionMap.set(viewer, 'new-session'); };
   let resumed = false;
   const controls = createRuntimeControls({ ...deps, handleMessage: (requester, message, options) => {
@@ -199,4 +274,21 @@ test('失败重试等待期间切走时继续目标任务，但不迁移发起�
   await controls.handleRetryFailedSession(viewer, { sessionId: session.id, retryActionId: 'retry' });
   assert.equal(resumed, true);
   assert.equal(deps.wsSessionMap.get(viewer), 'new-session');
+});
+
+test('重试附件解析异常仅在服务端保留原因，原线程和重试入口不变', async () => {
+  const h = createHarness({ active: false });
+  h.viewer.sent = [];
+  h.session.codexThreadId = 'original';
+  h.session.messages = [
+    { role: 'user', messageId: 'source', content: '请读取附件', attachments: [{ id: 'file' }] },
+    { role: 'system', retryAction: { id: 'retry', type: 'codex_compact_retry', sourceMessageId: 'source' } },
+  ];
+  h.deps.resolveMessageAttachments = () => { throw new Error('EIO /private/storage'); };
+  await createRuntimeControls(h.deps as any).handleRetryFailedSession(h.viewer, { sessionId: h.session.id, retryActionId: 'retry' });
+  assert.equal(h.viewer.sent.at(-1).message, '历史附件检查失败，未执行重试。');
+  assert.equal(h.logs.at(-1).payload.cause.message, 'EIO /private/storage');
+  assert.equal(h.session.codexThreadId, 'original');
+  assert.equal(h.session.messages[1].retryAction.used, undefined);
+  assert.equal(h.session.saved, undefined);
 });

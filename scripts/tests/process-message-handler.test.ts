@@ -91,6 +91,31 @@ test('message handler ignores empty input', () => {
   assert.equal(viewer.sent.length, 0);
 });
 
+test('附件 resolver 故障使用统一拒绝回包并安全保留技能草稿身份', () => {
+  for (const withSkills of [false, true]) {
+    const h = createHarness({ active: false });
+    h.deps.resolveMessageAttachments = () => { throw new Error('private path /srv/secret/file'); };
+    const handler = createProcessMessageHandler(h.deps).handleMessage;
+    const result = handler(h.viewer, {
+      sessionId: h.session.id, text: '继续', clientMessageId: 'draft-42',
+    }, withSkills ? { prepared: { skills: [{ id: 'skill-1' }], agent: 'codex' } } : {});
+    const response = h.viewer.sent.at(-1);
+    assert.equal(result.accepted, false);
+    assert.equal(result.persisted, false);
+    assert.equal(response.type, 'error');
+    assert.match(response.message, /附件检查失败/);
+    assert.doesNotMatch(response.message, /private path|\/srv\/secret/);
+    if (withSkills) {
+      assert.equal(response.code, 'skill_rejected');
+      assert.equal(response.clientMessageId, 'draft-42');
+    } else {
+      assert.equal(response.code, undefined);
+      assert.equal(response.clientMessageId, undefined);
+    }
+    assert.equal(h.session.messages.length, 0);
+  }
+});
+
 test('new user message receives a stable server messageId', async () => {
   const harness = createHarness({ active: false });
   harness.session.messages.push({ role: 'user', content: 'old', messageId: 'old-message' });
@@ -98,6 +123,21 @@ test('new user message receives a stable server messageId', async () => {
   await harness.handler(harness.viewer, { text: '继续', sessionId: 'session-1' });
 
   assert.match(harness.session.messages.at(-1).messageId, /^[0-9a-f-]{36}$/);
+});
+
+test('隐藏重放绑定原请求身份且保留自动压缩重试计数', () => {
+  const h = createHarness({ active: false });
+  h.deps.pendingCompactRetries.set(h.session.id, {
+    sourceMessageId: 'source-message', reason: 'auto', autoRetryCount: 2, mode: 'yolo',
+  });
+  h.handler(h.viewer, { sessionId: h.session.id, text: '原请求' }, {
+    hideInHistory: true, replaySourceMessageId: 'source-message',
+  });
+  const retry = h.deps.pendingCompactRetries.get(h.session.id);
+  assert.equal(retry.sourceMessageId, 'source-message');
+  assert.equal(retry.autoRetryCount, 2);
+  assert.equal(retry.reason, 'auto');
+  assert.equal(h.session.messages.length, 0, '隐藏重放不能追加重复用户气泡');
 });
 
 test('message handler rejects input while a process is active', () => {
@@ -183,14 +223,16 @@ test('手动斜杠文本仍续接历史，压缩指令不能消费待续接标�
   const h = createHarness({ active: false });
   h.session.messages = [{ role: 'user', content: '保留历史' }];
   h.session.pendingThreadCarryover = { reason: 'truncate_edit', id: 'reset-slash' };
-  let input = '';
-  h.deps.startCodexAppServerTurn = (_ws: any, _session: any, _spec: any, request: any, started: () => void) => {
-    input = request.text; started(); return true;
+  let observed: any = null;
+  h.deps.startCodexAppServerTurn = (_ws: any, _session: any, _spec: any, turnRequest: any, started: () => void) => {
+    observed = turnRequest; started(); return true;
   };
   const handler = createProcessMessageHandler(h.deps).handleMessage;
   handler(h.viewer, { sessionId: h.session.id, text: '/这是普通文本' });
-  assert.match(input, /保留历史/);
-  assert.match(input, /\/这是普通文本/);
+  assert.equal(observed.text, '/这是普通文本');
+  assert.ok(observed.carryover.fallbackText.includes('保留历史'));
+  assert.ok(observed.carryover.fallbackText.includes('/这是普通文本'));
+  assert.ok(observed.carryover.messages.some((message: any) => message.content.includes('保留历史')));
   assert.equal(h.session.pendingThreadCarryover, undefined);
   h.session.pendingThreadCarryover = { reason: 'truncate_edit', id: 'reset-compact' };
   h.deps.getRuntimeSessionId = () => 'new-thread';

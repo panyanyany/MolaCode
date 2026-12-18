@@ -23,10 +23,13 @@ export function attachmentThumbPath(attachmentsDir: string, id: unknown): string
   return path.join(attachmentsDir, `${sanitizeAttachmentId(id)}.thumb.webp`);
 }
 
-export function loadAttachmentMeta(attachmentsDir: string, id: unknown): any {
+export function loadAttachmentMeta(attachmentsDir: string, id: unknown, options: { strict?: boolean } = {}): any {
   try {
     return JSON.parse(fs.readFileSync(attachmentMetaPath(attachmentsDir, id), 'utf8'));
-  } catch {
+  } catch (error) {
+    // 缺失元数据仍表示附件不可用；严格消费方需看见磁盘故障和损坏 JSON。
+    if (error?.code === 'ENOENT') return null;
+    if (options.strict) throw error;
     return null;
   }
 }
@@ -38,9 +41,19 @@ export function resolveAttachmentStoragePath(rootDir: string, meta: any): string
 }
 
 /** 附件是否可消费：文件存在且在有效期内。可用性判定规则只有这一份。 */
-export function isAttachmentAvailable(rootDir: string, meta: any, nowMs: number = Date.now()): boolean {
+export function isAttachmentAvailable(rootDir: string, meta: any, nowMs: number = Date.now(), options: { strict?: boolean } = {}): boolean {
   const storagePath = resolveAttachmentStoragePath(rootDir, meta);
-  if (!storagePath || !fs.existsSync(storagePath)) return false;
+  if (!storagePath) return false;
+  if (options.strict) {
+    try {
+      fs.statSync(storagePath);
+    } catch (error) {
+      if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') return false;
+      throw error;
+    }
+  } else if (!fs.existsSync(storagePath)) {
+    return false;
+  }
   if (meta?.expiresAt && new Date(meta.expiresAt).getTime() <= nowMs) return false;
   return true;
 }

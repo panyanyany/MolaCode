@@ -61,6 +61,15 @@ export type ProcessFinalizerDeps = {
   stopOutputPolling: (entry: RuntimeEntryLike) => void;
 };
 
+/** 重放只接受落盘时绑定的原消息身份，绝不按“最近一条用户消息”猜测。 */
+function findRetrySource(session: SessionLike, retry: Record<string, any>) {
+  const sourceMessageId = typeof retry.sourceMessageId === 'string' ? retry.sourceMessageId : '';
+  if (!sourceMessageId || !Array.isArray(session.messages)) return null;
+  const index = session.messages.findIndex((message: any) => message?.messageId === sourceMessageId && message?.role === 'user');
+  if (index < 0) return null;
+  return { message: session.messages[index], history: session.messages.slice(0, index) };
+}
+
 export function createProcessFinalizer(deps: ProcessFinalizerDeps) {
   const {
     activeProcesses,
@@ -270,6 +279,7 @@ export function createProcessFinalizer(deps: ProcessFinalizerDeps) {
             label: '清线程并携带历史重试',
             used: false,
             createdAt: now,
+            ...(pendingRetry?.sourceMessageId ? { sourceMessageId: pendingRetry.sourceMessageId } : {}),
           } : null,
         },
       });
@@ -347,7 +357,7 @@ export function createProcessFinalizer(deps: ProcessFinalizerDeps) {
     let shouldReplayWithCarryover = false;
     let shouldAutoCompact = false;
     if (codexCompactionLostPrompt) {
-      if (pendingRetry?.text) {
+      if (pendingRetry?.sourceMessageId && !pendingRetry.lostPromptReplayed) {
         deps.clearCodexRuntimeForCarryover(session, 'context_compacted_lost_prompt', entry);
         wsSend(entry.ws, { type: 'system_message', sessionId, message: 'Codex 自动压缩后没有继续执行本次请求，已清空原生线程并携带历史重放上一条输入…' });
         shouldReplayWithCarryover = true;
@@ -359,7 +369,7 @@ export function createProcessFinalizer(deps: ProcessFinalizerDeps) {
       const message = completionError || `运行失败，退出码 ${exitCode}${signal ? `，信号 ${signal}` : ''}`;
       if (pendingSlash?.kind === 'compact') {
         const retry = pendingCompactRetries.get(sessionId);
-        const autoRetryRequested = !!(retry?.text && retry?.reason === 'auto');
+        const autoRetryRequested = !!(retry?.sourceMessageId && retry.reason === 'auto');
         if (autoRetryRequested && !contextLimitExceeded) {
           wsSend(entry.ws, { type: 'system_message', sessionId, message: compactDoneMessage(entry.agent || 'claude') });
           wsSend(entry.ws, { type: 'system_message', sessionId, message: compactAutoResumeMessage(entry.agent || 'claude') });
@@ -378,7 +388,8 @@ export function createProcessFinalizer(deps: ProcessFinalizerDeps) {
         } else {
           pendingCompactRetries.set(sessionId, {
             ...(pendingRetry?.skillBindings ? { skillBindings: pendingRetry.skillBindings } : {}),
-            text: pendingRetry?.text || '',
+            ...(pendingRetry?.sourceMessageId ? { sourceMessageId: pendingRetry.sourceMessageId } : {}),
+            ...(pendingRetry?.lostPromptReplayed ? { lostPromptReplayed: true } : {}),
             mode: pendingRetry?.mode || session.permissionMode || 'yolo',
             reason: 'auto',
             autoRetryCount: nextRetryCount,
@@ -391,7 +402,7 @@ export function createProcessFinalizer(deps: ProcessFinalizerDeps) {
       }
     } else if (pendingSlash?.kind === 'compact') {
       const retry = pendingCompactRetries.get(sessionId);
-      const autoRetryRequested = !!(retry?.text && retry?.reason === 'auto');
+      const autoRetryRequested = !!(retry?.sourceMessageId && retry.reason === 'auto');
       wsSend(entry.ws, { type: 'system_message', sessionId, message: compactDoneMessage(entry.agent || 'claude') });
       if (autoRetryRequested) {
         wsSend(entry.ws, { type: 'system_message', sessionId, message: compactAutoResumeMessage(entry.agent || 'claude') });
@@ -462,24 +473,41 @@ export function createProcessFinalizer(deps: ProcessFinalizerDeps) {
     }
     cleanupRunDir(sessionId);
     const primaryViewer = getPrimaryViewer(entry);
-    if ((shouldReplayWithCarryover || shouldReplayPrevious) && primaryViewer && session) {
-      const retry = pendingCompactRetries.get(sessionId);
-      if (retry?.text) {
+    if ((shouldReplayWithCarryover || shouldReplayPrevious) && primaryViewer && session && pendingRetry) {
+      const source = findRetrySource(session, pendingRetry);
+      if (!source) {
         pendingCompactRetries.delete(sessionId);
-        // 两种重放传递相同的来源绑定，原生路径始终由当前目录重新解析。
+        plog?.('WARN', 'process_retry_source_message_missing', {
+          sessionId, sourceMessageId: pendingRetry.sourceMessageId || null,
+        });
+        wsSend(entry.ws, { type: 'system_message', sessionId, message: '压缩后无法定位原始输入，未自动重放。请重新发送本次消息。' });
+      } else {
+        // 新线程丢提示的恢复只做一次。普通压缩续接保留计数，下一次超限必须受原重试上限约束。
+        pendingCompactRetries.set(sessionId, {
+          ...pendingRetry, reason: 'resumed',
+          ...(shouldReplayWithCarryover ? { lostPromptReplayed: true } : {}),
+        });
         handleMessage(primaryViewer, {
-          text: retry.text, sessionId, mode: retry.mode || session.permissionMode || 'yolo',
-          ...(retry.skillBindings ? { skillBindings: retry.skillBindings } : {}),
-        }, shouldReplayWithCarryover ? {
+          text: typeof source.message.content === 'string' ? source.message.content : '',
+          attachments: Array.isArray(source.message.attachments) ? source.message.attachments : [],
+          sessionId, mode: pendingRetry.mode || session.permissionMode || 'yolo',
+          ...(pendingRetry.skillBindings ? { skillBindings: pendingRetry.skillBindings } : {}),
+        }, {
+          requireExistingSession: true,
           hideInHistory: true,
-          forceThreadCarryover: true,
-          threadResetReason: 'context_compacted_lost_prompt',
-        } : undefined);
+          replaySourceMessageId: pendingRetry.sourceMessageId,
+          stoppedQuestionHistoryMessages: source.history,
+          ...(shouldReplayWithCarryover ? {
+            forceThreadCarryover: true,
+            threadResetReason: 'context_compacted_lost_prompt',
+            carryoverHistoryMessages: source.history,
+          } : {}),
+        });
       }
     } else if (shouldAutoCompact && primaryViewer && session) {
       pendingSlashCommands.set(sessionId, { kind: 'compact' });
       handleMessage(primaryViewer, { text: '/compact', command: true, sessionId, mode: session.permissionMode || 'yolo' }, { hideInHistory: true });
-    } else if (!contextLimitExceeded && pendingRetry && pendingRetry.text === String(entry.fullText || '').trim()) {
+    } else if (pendingRetry && pendingCompactRetries.get(sessionId) === pendingRetry) {
       pendingCompactRetries.delete(sessionId);
     }
   }

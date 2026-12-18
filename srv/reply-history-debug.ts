@@ -41,14 +41,14 @@ export function summarizeReplyHistoryMessages(messages: any[]): Record<string, u
   };
 }
 
+/** 重建日志只需定位选中的输入，不复制文字和附件路径。 */
 export function summarizeRetryInput(message: any): Record<string, unknown> | null {
   if (!message || typeof message !== 'object') return null;
   return {
     clientMessageId: message.clientMessageId || null,
     timestamp: message.timestamp || null,
     contentLength: String(message.content || '').length,
-    contentPreview: String(message.content || '').slice(0, 240),
-    contentTail: String(message.content || '').slice(-240),
+    attachmentCount: Array.isArray(message.attachments) ? message.attachments.length : 0,
   };
 }
 
@@ -72,13 +72,13 @@ export function summarizeRebuildRequestedPayload(input: {
   };
 }
 
+/** 参数中可能包含完整续接历史，只记录启动方式。 */
 export function summarizeRuntimeArgs(args: any[]): Record<string, unknown> {
   const list = Array.isArray(args) ? args.map((arg) => String(arg)) : [];
   return {
     count: list.length,
     hasResumeFlag: list.includes('--resume') || list.includes('resume') || list.includes('--continue'),
     hasStdinMarker: list.includes('-'),
-    tail: list.slice(-8),
   };
 }
 

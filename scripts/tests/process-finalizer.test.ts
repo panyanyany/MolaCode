@@ -121,9 +121,11 @@ test('successful codex turn is split, persisted, and broadcast', () => {
 });
 
 test('runtime failure appends one retryable system message', () => {
-  const { calls, entry, finalizer, session } = createBase({
+  const { calls, entry, finalizer, session, pendingCompactRetries } = createBase({
     lastError: 'remote compaction failed',
   }, { isCodexCompactFailure: () => true });
+  session.messages[0].messageId = 'source-message';
+  pendingCompactRetries.set('session-1', { sourceMessageId: 'source-message', autoRetryCount: 0 });
 
   finalizer.finalizeProcess(entry, 1, null, 'remote compaction failed');
 
@@ -131,6 +133,7 @@ test('runtime failure appends one retryable system message', () => {
   assert.equal(systemMessages.length, 1);
   assert.match(systemMessages[0].messageId, /^[0-9a-f-]{36}$/);
   assert.equal(systemMessages[0].retryAction.type, 'codex_compact_retry');
+  assert.equal(systemMessages[0].retryAction.sourceMessageId, 'source-message');
   assert.equal(calls.saved, 1);
 });
 
@@ -278,4 +281,54 @@ test('终态广播成功时 done 与 background_done 附带已提交 eventSequen
   const bgDoneFail = failHarness.viewer.sent.find((msg: any) => msg.type === 'background_done');
   assert.equal('eventSequence' in (doneFail || {}), false, '终态快照广播失败时 done 不得附带 eventSequence');
   assert.equal('eventSequence' in (bgDoneFail || {}), false, '终态快照广播失败时 background_done 不得附带 eventSequence');
+});
+
+for (const lost of [true, false]) {
+  test(`压缩${lost ? '丢失提示' : '完成'}后按原请求身份重放纯附件，不追加用户消息`, () => {
+    const deliveries: any[] = [];
+    const h = createBase({}, {
+      isCodexCompactionLostPrompt: () => lost,
+      handleMessage: (_: unknown, message: unknown, options: unknown) => deliveries.push({ message, options }),
+    });
+    const history = [{ role: 'assistant', content: '先前方案' }];
+    const attachments = [{ id: 'sheet', filename: '示例.xlsx' }];
+    h.session.messages = [...history, { role: 'user', messageId: 'source', content: '', attachments },
+      { role: 'user', messageId: 'later', content: '后来追加的输入' }];
+    h.pendingCompactRetries.set(h.session.id, { sourceMessageId: 'source', text: '', reason: 'auto', autoRetryCount: 2 });
+    if (!lost) h.deps.pendingSlashCommands.set(h.session.id, { kind: 'compact' });
+    h.finalizer.finalizeProcess(h.entry, 0, null, '');
+    assert.equal(deliveries.length, 1);
+    assert.deepEqual(deliveries[0].message.attachments, attachments);
+    assert.equal(deliveries[0].message.text, '');
+    assert.equal(deliveries[0].options.hideInHistory, true);
+    assert.equal(deliveries[0].options.replaySourceMessageId, 'source');
+    assert.deepEqual(deliveries[0].options.stoppedQuestionHistoryMessages, history);
+    assert.deepEqual(deliveries[0].options.carryoverHistoryMessages, lost ? history : undefined);
+    assert.equal(h.pendingCompactRetries.get(h.session.id)?.autoRetryCount, 2);
+    assert.equal(!!h.pendingCompactRetries.get(h.session.id)?.lostPromptReplayed, lost);
+  });
+}
+
+test('压缩后原始消息已不存在时不以新消息或缓存文本替代', () => {
+  const h = createBase({}, {
+    isCodexCompactionLostPrompt: () => true,
+    handleMessage: () => assert.fail('不应发起重放'),
+  });
+  h.pendingCompactRetries.set(h.session.id, { sourceMessageId: 'deleted', text: '过期的原文' });
+  h.finalizer.finalizeProcess(h.entry, 0, null, '');
+  assert.equal(h.pendingCompactRetries.has(h.session.id), false);
+});
+
+test('恢复同一输入后再次压缩丢失提示，停止自动重放并保留待续接状态', () => {
+  const reasons: string[] = [];
+  const h = createBase({}, {
+    isCodexCompactionLostPrompt: () => true,
+    clearCodexRuntimeForCarryover: (_: unknown, reason: string) => reasons.push(reason),
+    handleMessage: () => assert.fail('不得循环重放'),
+  });
+  h.session.messages[0].messageId = 'source';
+  h.pendingCompactRetries.set(h.session.id, { sourceMessageId: 'source', lostPromptReplayed: true });
+  h.finalizer.finalizeProcess(h.entry, 0, null, '');
+  assert.deepEqual(reasons, ['context_compacted_lost_prompt_no_retry']);
+  assert.equal(h.pendingCompactRetries.has(h.session.id), false);
 });

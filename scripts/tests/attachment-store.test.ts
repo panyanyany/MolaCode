@@ -70,3 +70,46 @@ test('无 meta.path 时归一结果为 null 且判定不可用', () => {
   assert.equal(resolveAttachmentStoragePath('/tmp', null), null);
   assert.equal(isAttachmentAvailable('/tmp', null), false);
 });
+
+test('严格元数据读取把 ENOENT 当作正常缺失，向上传递磁盘错误和损坏 JSON', () => {
+  const { attachmentsDir, id } = makeFixture('sessions-ts/_attachments/a.jpg');
+  fs.unlinkSync(attachmentMetaPath(attachmentsDir, id));
+  assert.equal(loadAttachmentMeta(attachmentsDir, id, { strict: true }), null);
+
+  const metaPath = attachmentMetaPath(attachmentsDir, id);
+  fs.writeFileSync(metaPath, '{broken json');
+  assert.equal(loadAttachmentMeta(attachmentsDir, id), null, '旧读取方保持宽容行为');
+  assert.throws(() => loadAttachmentMeta(attachmentsDir, id, { strict: true }), SyntaxError);
+
+  const originalReadFileSync = fs.readFileSync;
+  try {
+    (fs as any).readFileSync = (filePath: fs.PathOrFileDescriptor, ...args: any[]) => {
+      if (String(filePath) === metaPath) throw Object.assign(new Error('disk read failed'), { code: 'EIO' });
+      return originalReadFileSync.call(fs, filePath, ...args);
+    };
+    assert.equal(loadAttachmentMeta(attachmentsDir, id), null, '旧读取方继续兼容内部读取故障');
+    assert.throws(() => loadAttachmentMeta(attachmentsDir, id, { strict: true }), (error: any) => error.code === 'EIO');
+  } finally {
+    (fs as any).readFileSync = originalReadFileSync;
+  }
+});
+
+test('严格可用性判定把文件缺失当作不可用，向上传递 EIO', () => {
+  const { root, attachmentsDir, id } = makeFixture('sessions-ts/_attachments/a.jpg');
+  const meta = loadAttachmentMeta(attachmentsDir, id, { strict: true });
+  const storagePath = resolveAttachmentStoragePath(root, meta)!;
+  const originalStatSync = fs.statSync;
+  try {
+    (fs as any).statSync = (filePath: fs.PathLike, ...args: any[]) => {
+      if (String(filePath) === storagePath) throw Object.assign(new Error('disk stat failed'), { code: 'EIO' });
+      return originalStatSync.call(fs, filePath, ...args);
+    };
+    assert.throws(() => isAttachmentAvailable(root, meta, Date.now(), { strict: true }), (error: any) => error.code === 'EIO');
+  } finally {
+    (fs as any).statSync = originalStatSync;
+  }
+
+  fs.unlinkSync(storagePath);
+  assert.equal(isAttachmentAvailable(root, meta, Date.now(), { strict: true }), false);
+  assert.equal(isAttachmentAvailable(root, meta), false, '默认兼容读取方仍以不可用处理缺失文件');
+});

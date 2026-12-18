@@ -5,6 +5,7 @@ import { spawn } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
 import { deleteCodexThreadRecords } from './codex-history-delete';
 import { buildCodexSkillInputs, buildCodexTurnInput, type CodexTurnRequest } from './codex-turn-input';
+import { buildCodexCarryoverItems, codexCarryoverMetadata, isCodexMethodNotFound } from './codex-turn-carryover';
 import { buildTurnEndedError, classifyCodexTurnError, isTurnEndedError } from './codex-turn-error';
 import { createSteerRequestQueue } from './steer-request-queue';
 import { isCodexUserMessageItem } from '../lib/codex-item-types.js';
@@ -332,7 +333,15 @@ export function createCodexAppServerManager(options = {}) {
       state.deltaItemIds.delete(event.item.id);
       return;
     }
-    if (event.type === 'thread.started' && event.thread_id) state.turnState.setThread(event.thread_id);
+    if (event.type === 'thread.started' && event.thread_id) {
+      state.turnState.setThread(event.thread_id);
+      if (state.deferThreadStartedForCarryover) {
+        state.pendingThreadStartedEvent = event;
+        return;
+      }
+      if (state.deliveredThreadStartedIds.has(event.thread_id)) return;
+      state.deliveredThreadStartedIds.add(event.thread_id);
+    }
     if (event.type === 'turn.started' && event.turn_id) {
       const activeTurnId = state.turnState.snapshot.activeTurnId;
       const threadId = message.params?.threadId;
@@ -521,9 +530,11 @@ export function createCodexAppServerManager(options = {}) {
     };
   }
 
-  async function ensureThread(state, session) {
-    if (state.threadStateReady) return state.threadId;
-    const savedThreadId = asText(session.codexThreadId || session.runtimeContexts?.codex?.runtimeId);
+  async function ensureThread(state, session, { forceNewThread, hasCarryover }) {
+    if (state.threadStateReady) return { threadId: state.threadId, created: false };
+    const savedThreadId = forceNewThread ? '' : asText(session.codexThreadId || session.runtimeContexts?.codex?.runtimeId);
+    // 渠道不兼容时会话仍保留旧 ID，是否延后发布必须与本次实际的 start/resume 选择一致。
+    state.deferThreadStartedForCarryover = hasCarryover && !savedThreadId;
     const threadParams = buildThreadParams(session);
     // 网站历史由会话快照负责；恢复只需线程身份，不要回传全部原生工具历史。
     // 错误示范：大线程默认返回数十 MiB 单行 JSON，stdio 累积解析可能耗尽请求期限。
@@ -535,7 +546,7 @@ export function createCodexAppServerManager(options = {}) {
     state.threadId = threadId;
     state.threadStateReady = true;
     state.turnState.setThread(threadId);
-    return threadId;
+    return { threadId, created: !savedThreadId };
   }
 
   function getOrCreate(session, runtimeSpec = {}) {
@@ -573,6 +584,9 @@ export function createCodexAppServerManager(options = {}) {
       terminated: false,
       turnStarting: false,
       turnModelContext: null,
+      deferThreadStartedForCarryover: false,
+      pendingThreadStartedEvent: null,
+      deliveredThreadStartedIds: new Set(),
       terminationReason: null,
     };
     state.userInput = createCodexUserInput({
@@ -619,7 +633,10 @@ export function createCodexAppServerManager(options = {}) {
 
   async function startPreparedRequest(session, runtimeSpec, turnRequest: CodexTurnRequest, onPrepared, settings) {
     const existing = sessions.get(asText(session?.id));
-    if (shouldRestartForProviderSignature(existing, runtimeSpec)) close(session.id);
+    if (runtimeSpec?.threadReset && existing) {
+      if (hasActiveCodexWork(existing)) throw new Error('Codex thread reset requires the existing turn to finish first');
+      close(session.id);
+    } else if (shouldRestartForProviderSignature(existing, runtimeSpec)) close(session.id);
     await waitForClosed(session.id);
     const state = getOrCreate(session, runtimeSpec);
     clearTimeout(state.idleTimer);
@@ -638,7 +655,33 @@ export function createCodexAppServerManager(options = {}) {
       const context = await resolveCodexTurnModelContext(settings, session.cwd || process.cwd(),
         (method, params) => request(state, method, params));
       if (state.entry?.codexStartCancelled) throw new Error('Codex startup cancelled');
-      const threadId = await ensureThread(state, { ...session, model: settings.requestedModel });
+      const { threadId, created: threadCreated } = await ensureThread(state,
+        { ...session, model: settings.requestedModel },
+        { forceNewThread: !!runtimeSpec?.threadReset, hasCarryover: !!turnRequest.carryover });
+      let requestForTurn = turnRequest;
+      if (turnRequest.carryover) {
+        const carryover = turnRequest.carryover;
+        let mode = threadCreated ? 'native-inject' : 'existing-thread';
+        if (threadCreated && carryover.messages.length > 0) {
+          try {
+            await request(state, 'thread/inject_items', {
+              threadId,
+              items: buildCodexCarryoverItems(carryover.messages),
+            });
+          } catch (error) {
+            if (!isCodexMethodNotFound(error)) {
+              // 注入可能已落盘但回执丢失；不发布线程身份，关闭连接后让重试创建新线程。
+              throw error;
+            }
+            mode = 'fallback-text';
+            requestForTurn = { ...turnRequest, text: carryover.fallbackText };
+          }
+        }
+        log('INFO', 'codex_turn_carryover', {
+          sessionId: session.id, threadId,
+          ...codexCarryoverMetadata(carryover), mode,
+        });
+      }
       state.turnModelContext = context;
       const { model, requestedModel, effort } = context;
       if (state.entry) applyCodexTurnModel(state.entry, model);
@@ -651,7 +694,7 @@ export function createCodexAppServerManager(options = {}) {
         // 错误示范：只在 thread/start 传 model，复用线程会静默沿用旧型号。
         model,
         effort,
-        input: buildCodexTurnInput(turnRequest),
+        input: buildCodexTurnInput(requestForTurn),
         clientUserMessageId: turnRequest.clientMessageId || null,
       }).catch(error => {
         if (!turnRequest.skills?.length) throw error;
@@ -664,6 +707,15 @@ export function createCodexAppServerManager(options = {}) {
         if (turnId) await request(state, 'turn/interrupt', { threadId, turnId });
         throw new Error('Codex startup cancelled');
       }
+      if (state.deferThreadStartedForCarryover) {
+        state.deferThreadStartedForCarryover = false;
+        const deferredThreadEvent = state.pendingThreadStartedEvent;
+        state.pendingThreadStartedEvent = null;
+        if (deferredThreadEvent && !state.deliveredThreadStartedIds.has(deferredThreadEvent.thread_id)) {
+          state.deliveredThreadStartedIds.add(deferredThreadEvent.thread_id);
+          handlers.onRuntimeEvent?.(state, deferredThreadEvent);
+        }
+      }
       log('INFO', 'debug-codex-turn:turn-start-response', {
         sessionId: session.id,
         threadId, turnId,
@@ -674,7 +726,14 @@ export function createCodexAppServerManager(options = {}) {
         pendingSteerCount: state.turnState.snapshot.pendingSteerCount,
       });
       state.session = session;
-      state.runtimeSpec = runtimeSpec;
+      // threadReset 只描述本次启动；复用规格给迟到 steer 续接时不能再次清线程。
+      if (runtimeSpec?.threadReset) {
+        const reusableRuntimeSpec = { ...runtimeSpec };
+        delete reusableRuntimeSpec.threadReset;
+        state.runtimeSpec = reusableRuntimeSpec;
+      } else {
+        state.runtimeSpec = runtimeSpec;
+      }
       state.threadStateReady = true;
       return turnId || state.turnState.snapshot.activeTurnId;
     } catch (error) {

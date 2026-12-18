@@ -5,6 +5,9 @@ import { markPendingThreadCarryover } from './session-thread-carryover';
 import type { SessionContextReset } from './session-context-reset';
 import type { SessionClearResult } from './session-clear';
 import { planRebuildSession } from './rebuild-session';
+import { buildThreadCarryoverNotice, buildThreadCarryoverPayload, CarryoverAttachmentResolutionError, resolveCarryoverAttachments } from './codex-carryover';
+import { collectStoppedQuestionContext } from './session-question-context';
+import { userInputErrorDetails } from './user-input-errors';
 import { clearUnavailableEffort } from './session-effort-fallback';
 import { summarizeRebuildRequestedPayload } from './reply-history-debug';
 import type { RuntimeEntryLike, SessionLike, ViewerLike } from './process-runner-types';
@@ -22,8 +25,10 @@ type SlashCommandDeps = {
   buildSessionRuntimeMeta: (session: SessionLike) => Record<string, any>;
   sendSessionList: (viewer: ViewerLike, options?: Record<string, any>) => void;
   logReplyHistoryServer: (event: string, payload: Record<string, any>) => void;
+  plog?: (level: string, event: string, payload: Record<string, any>) => void;
   messageTextForCarryover: (message: Record<string, any> | null) => string;
   stripToolDataForRetry: (message: Record<string, any> | null) => Record<string, any> | null;
+  resolveMessageAttachments: (attachments: any[]) => any[];
   broadcastSessionSnapshot: (session: SessionLike, entry: RuntimeEntryLike | null, overrides?: Record<string, any>) => boolean | void;
   broadcastSessionListForSession: (sessionId: string, entry?: RuntimeEntryLike | null, options?: Record<string, any>) => void;
   handleMessage: (viewer: ViewerLike, message: Record<string, any>, options?: Record<string, any>) => void;
@@ -60,8 +65,10 @@ export function createProcessSlashCommands(deps: SlashCommandDeps) {
     buildSessionRuntimeMeta,
     sendSessionList,
     logReplyHistoryServer,
+    plog,
     messageTextForCarryover,
     stripToolDataForRetry,
+    resolveMessageAttachments,
     broadcastSessionSnapshot,
     broadcastSessionListForSession,
     handleMessage,
@@ -121,19 +128,38 @@ export function createProcessSlashCommands(deps: SlashCommandDeps) {
         }
         return contextReset.run(sessionId, {
           prepare(current) {
-            const plan = planRebuildSession({
+            const historyPlan = planRebuildSession({
               messages: Array.isArray(current.messages) ? current.messages : [],
-              rebuildAnchor: msg?.rebuildAnchor || null,
-              limit: 50, messageTextForCarryover, stripToolDataForRetry,
+              rebuildAnchor: msg?.rebuildAnchor ?? null,
+              messageTextForCarryover, stripToolDataForRetry,
             });
-            if (!plan.retryInput?.content) throw new Error('当前会话没有可重建的用户输入。');
+            if (!historyPlan.retryInput) throw new Error('重建锚点已失效或当前会话没有可重建的用户输入，请刷新后重试。');
+            const stoppedContext = agent === 'codex'
+              ? collectStoppedQuestionContext(historyPlan.rawPrefix)
+              : { available: true as const, questions: [] };
+            if (stoppedContext.available === false) throw new Error('未能读取上一轮题目，无法连同回复重建 Codex 会话。');
+            const hasText = !!String(historyPlan.retryInput.content || '').trim();
+            const rawAttachments = Array.isArray(historyPlan.retryInput.attachments) ? historyPlan.retryInput.attachments : [];
+            const available = resolveCarryoverAttachments(rawAttachments, resolveMessageAttachments);
+            if (!hasText && (!available.length || available.length !== rawAttachments.length)) throw new Error('原始输入的附件已失效，未执行重建。');
+            const carryoverPayload = buildThreadCarryoverPayload(
+              current,
+              historyPlan.retryInput.content || '',
+              available,
+              historyPlan.carryoverHistory,
+              { agent, reason: 'manual_rebuild', previousRuntimeId: null },
+              stoppedContext.questions,
+              { resolveMessageAttachments },
+            );
+            const plan = { ...historyPlan, carryoverPayload, unavailable: rawAttachments.length - available.length };
             logReplyHistoryServer('rebuild_requested', summarizeRebuildRequestedPayload({ sessionId: current.id.slice(0, 8), agent, ...plan }));
             return plan;
           },
           apply(current, plan) {
-            // 页面保留原始回合顺序，模型续接使用去工具化的历史投影。
+            const summary = buildThreadCarryoverNotice(plan.carryoverPayload, plan.unavailable);
+            // 页面保留原始回合顺序，模型续接使用统一预算规划结果；这里仅报告计划，不伪称线程已启动。
             current.messages = [...plan.anchoredHistory, {
-              role: 'system', content: `已重建会话，当前保留最近 ${plan.modelHistory.length} 条非工具历史消息。`,
+              role: 'system', content: `正在重建会话。${summary}`,
               timestamp: new Date().toISOString(), meta: { rebuildInfo: true },
             }];
             markPendingThreadCarryover(current, 'manual_rebuild');
@@ -141,18 +167,36 @@ export function createProcessSlashCommands(deps: SlashCommandDeps) {
           publish(current) {
             const synchronized = broadcastSessionSnapshot(current, null, { replaceMessages: true });
             broadcastSessionListForSession(current.id);
-            wsSend(ws, { type: 'system_message', message: '已清空底层线程，正在基于最近非工具历史重建新线程。', sessionId });
+            wsSend(ws, { type: 'system_message', message: '底层线程已重置，正在启动新线程并恢复可用上下文。', sessionId });
             return synchronized;
           },
           resume(current, plan) {
             handleMessage(ws, {
               type: 'message', sessionId, text: String(plan.retryInput.content || ''),
-              mode: current.permissionMode || 'yolo', attachments: [], agent: current.agent || agent || 'claude',
-            }, { hideInHistory: true, forceThreadCarryover: true, threadResetReason: 'manual_rebuild', carryoverHistoryMessages: plan.carryoverHistory });
+              mode: current.permissionMode || 'yolo', attachments: plan.retryInput.attachments || [], agent: current.agent || agent || 'claude',
+            }, {
+              hideInHistory: true,
+              replaySourceMessageId: plan.sourceMessageId,
+              forceThreadCarryover: true,
+              threadResetReason: 'manual_rebuild',
+              carryoverHistoryMessages: plan.carryoverHistory,
+              carryoverPayload: plan.carryoverPayload,
+              allowExpiredAttachmentsWithText: true,
+              suppressCarryoverNotice: true,
+            });
           },
         }).then(result => {
           if (!result.synchronized) wsSend(ws, { type: 'system_message', sessionId, message: '重建已保存，但实时同步失败，请重新载入会话。' });
-        }).catch(error => wsSend(ws, { type: 'error', sessionId, message: error instanceof Error ? error.message : String(error) }));
+        }).catch(error => {
+          if (error instanceof CarryoverAttachmentResolutionError) {
+            plog?.('ERROR', 'codex_carryover_attachment_resolution_failed', {
+              sessionId, stage: 'manual_rebuild_prepare', ...userInputErrorDetails(error),
+            });
+            wsSend(ws, { type: 'error', sessionId, message: '历史附件检查失败，未执行重建。' });
+            return;
+          }
+          wsSend(ws, { type: 'error', sessionId, message: error instanceof Error ? error.message : String(error) });
+        });
       }
 
       case '/model': {

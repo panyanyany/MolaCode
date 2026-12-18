@@ -20,8 +20,9 @@ import {
   consumePendingThreadCarryover,
   peekPendingThreadCarryover,
 } from './session-thread-carryover';
-import { buildThreadCarryoverNotice, buildThreadCarryoverPayload } from './codex-carryover';
+import { buildThreadCarryoverNotice, buildThreadCarryoverPayload, CarryoverAttachmentResolutionError, resolveCarryoverAttachments } from './codex-carryover';
 import { collectStoppedQuestionContext, prependStoppedQuestionContext } from './session-question-context';
+import { userInputErrorDetails } from './user-input-errors';
 import { appendAttachmentPromptContext, partitionAttachmentsByKind } from './attachment-prompt';
 import type { PlogFn, RuntimeEntryLike, SessionLike, ViewerLike } from './process-runner-types';
 
@@ -41,7 +42,6 @@ type MessageHandlerDeps = {
   getRuntimeSessionId: (session: SessionLike) => string | null;
   plog?: PlogFn;
   wsSend: (viewer: ViewerLike, message: Record<string, any>) => void;
-  normalizeMessageAttachments: (attachments: any[]) => any[];
   resolveMessageAttachments: (attachments: any[]) => any[];
   runDir: (sessionId: string) => string;
   outputPath: (sessionId: string) => string;
@@ -97,7 +97,6 @@ export function createProcessMessageHandler(deps: MessageHandlerDeps) {
     getRuntimeSessionId,
     plog,
     wsSend,
-    normalizeMessageAttachments,
     resolveMessageAttachments,
     runDir,
     outputPath,
@@ -133,6 +132,11 @@ export function createProcessMessageHandler(deps: MessageHandlerDeps) {
       forceThreadCarryover?: boolean;
       threadResetReason?: string | null;
       carryoverHistoryMessages?: any[] | null;
+      stoppedQuestionHistoryMessages?: any[] | null;
+      carryoverPayload?: ReturnType<typeof buildThreadCarryoverPayload>;
+      allowExpiredAttachmentsWithText?: boolean;
+      suppressCarryoverNotice?: boolean;
+      replaySourceMessageId?: string;
     } = {},
   ) {
     const skills = options.prepared?.skills;
@@ -153,14 +157,28 @@ export function createProcessMessageHandler(deps: MessageHandlerDeps) {
     const textValue = typeof msg?.text === 'string' ? msg.text : '';
     const clientMessageId = typeof msg?.clientMessageId === 'string' ? msg.clientMessageId.trim() : '';
     const attachments = Array.isArray(msg?.attachments) ? msg.attachments.slice(0, maxMessageAttachments) : [];
-    const normalizedAttachments = normalizeMessageAttachments(attachments);
-    if (attachments.length > 0 && normalizedAttachments.some((attachment) => attachment.storageState !== 'available')) {
+    let resolvedAttachments: any[];
+    try {
+      resolvedAttachments = resolveCarryoverAttachments(attachments, resolveMessageAttachments);
+    } catch (error) {
+      if (error instanceof CarryoverAttachmentResolutionError) {
+        plog?.('ERROR', 'codex_carryover_attachment_resolution_failed', {
+          sessionId: String(msg?.sessionId || '').trim() || null,
+          stage: 'message_attachment_resolution', ...userInputErrorDetails(error),
+        });
+        const sessionId = String(msg?.sessionId || '').trim() || undefined;
+        return rejectMessage(ws, { type: 'error', sessionId, message: '附件检查失败，消息未发送。' });
+      }
+      throw error;
+    }
+    const normalizedText = textValue.trim();
+    const hasUnavailableAttachments = attachments.length > resolvedAttachments.length;
+    const isSystemCommand = isSystemCommandPayload(msg);
+    if (!normalizedText && attachments.length === 0) return { accepted: false, persisted, reason: '消息不能为空' };
+    if (hasUnavailableAttachments
+      && !(options.allowExpiredAttachmentsWithText && normalizedText)) {
       return rejectMessage(ws, { type: 'error', message: '附件已过期或不可用，请重新上传后再试。', sessionId: String(msg?.sessionId || '').trim() || undefined });
     }
-    const resolvedAttachments = resolveMessageAttachments(attachments);
-    const normalizedText = textValue.trim();
-    const isSystemCommand = isSystemCommandPayload(msg);
-    if (!normalizedText && resolvedAttachments.length === 0) return { accepted: false, persisted, reason: '消息不能为空' };
 
     const incomingSessionId = String(msg?.sessionId || '').trim();
     if (deps.isSessionClearing?.(incomingSessionId || String(wsSessionMap.get(ws) || ''))) {
@@ -280,15 +298,50 @@ export function createProcessMessageHandler(deps: MessageHandlerDeps) {
       return rejectMessage(ws, { type: 'error', message: spawnInputError, sessionId: session.id });
     }
 
-    const stoppedContext = sessionAgent === 'codex' && !hideInHistory && !isSystemCommand
-      ? collectStoppedQuestionContext(session.messages ?? [])
+    const hasExplicitQuestionPrefix = Array.isArray(options.stoppedQuestionHistoryMessages);
+    const stoppedContext = options.carryoverPayload === undefined && sessionAgent === 'codex' && !isSystemCommand
+      && (!hideInHistory || forceThreadCarryover || hasExplicitQuestionPrefix)
+      ? collectStoppedQuestionContext(options.stoppedQuestionHistoryMessages
+        ?? (!hideInHistory ? (session.messages ?? []) : (carryoverHistoryMessages ?? session.messages ?? [])))
       : null;
     if (stoppedContext?.available === false) {
       return rejectMessage(ws, { type: 'error', sessionId: session.id, message: '未能读取上一轮题目，无法连同回复交给 Codex。' });
     }
     const stoppedQuestions = stoppedContext?.questions ?? [];
 
+    // 重建投影必须在写入本次用户消息前完成，附件 resolver 的内部故障不能留下未启动的孤立输入。
+    const pendingThreadCarryover = (!hideInHistory || forceThreadCarryover) && !isSystemCommand
+      ? peekPendingThreadCarryover(session)
+      : null;
+    const effectiveForceThreadCarryover = !!(forceThreadCarryover || pendingThreadCarryover);
+    const shouldInjectCarryover = !!((!hideInHistory || effectiveForceThreadCarryover) && !isSystemCommand);
+    const carryoverHistory = shouldInjectCarryover
+      ? (Array.isArray(carryoverHistoryMessages)
+        ? carryoverHistoryMessages
+        : (Array.isArray(session.messages) ? session.messages.slice() : []))
+      : [];
+    let spawnSpec = buildSpawnSpecForAgent(sessionAgent, session, textValue, resolvedAttachments);
+    let threadCarryover = null;
+    if (!spawnSpec?.error && (spawnSpec?.threadReset || effectiveForceThreadCarryover) && shouldInjectCarryover) {
+      try {
+        threadCarryover = options.carryoverPayload !== undefined
+          ? options.carryoverPayload
+          : buildThreadCarryoverPayload(
+            session, textValue, resolvedAttachments, carryoverHistory,
+            spawnSpec.threadReset || { agent: sessionAgent, reason: pendingThreadCarryover?.reason || threadResetReason || 'forced_carryover', previousRuntimeId: null },
+            stoppedQuestions, { resolveMessageAttachments },
+          );
+      } catch (error) {
+        if (!(error instanceof CarryoverAttachmentResolutionError)) throw error;
+        plog?.('ERROR', 'codex_carryover_attachment_resolution_failed', {
+          sessionId: session.id, stage: 'history_projection', ...userInputErrorDetails(error),
+        });
+        return rejectMessage(ws, { type: 'error', sessionId: session.id, message: '历史附件检查失败，任务未启动。' });
+      }
+    }
+
     const now = new Date().toISOString();
+    let persistedInputMessageId: string | null = null;
     const savedAttachments = resolvedAttachments.map((attachment) => ({
       id: attachment.id,
       kind: attachment.kind === 'file' ? 'file' : 'image',
@@ -300,8 +353,9 @@ export function createProcessMessageHandler(deps: MessageHandlerDeps) {
       storageState: attachment.storageState,
     }));
     if (!hideInHistory) {
+      persistedInputMessageId = createMessageId();
       session.messages.push({
-        messageId: createMessageId(),
+        messageId: persistedInputMessageId,
         role: 'user',
         content: textValue,
         attachments: savedAttachments,
@@ -344,46 +398,32 @@ export function createProcessMessageHandler(deps: MessageHandlerDeps) {
         ...buildSessionRuntimeMeta(session),
       });
     }
-    if (!hideInHistory && (!isSystemCommand || normalizedText !== '/compact') && (skills?.length || getRuntimeSessionId(session))) {
+    // 只记住原始输入的稳定身份，避免压缩后依赖内存副本或误选后来追加的消息。
+    const retrySourceMessageId = persistedInputMessageId || options.replaySourceMessageId;
+    if (retrySourceMessageId && !isSystemCommand && (sessionAgent === 'codex' || skills?.length || getRuntimeSessionId(session))) {
+      const previousRetry = hideInHistory ? pendingCompactRetries.get(session.id) : null;
       pendingCompactRetries.set(session.id, {
-        text: textValue,
+        ...(previousRetry || {}),
+        sourceMessageId: retrySourceMessageId,
         ...(skills?.length ? { skillBindings: options.prepared.skillBindings } : {}),
         mode: session.permissionMode || 'yolo',
-        reason: 'normal',
-        autoRetryCount: 0,
+        reason: hideInHistory ? (previousRetry?.reason || 'resumed') : 'normal',
+        autoRetryCount: hideInHistory ? (previousRetry?.autoRetryCount || 0) : 0,
       });
     }
 
-    const pendingThreadCarryover = (!hideInHistory || forceThreadCarryover) && !isSystemCommand
-      ? peekPendingThreadCarryover(session)
-      : null;
-    const effectiveForceThreadCarryover = !!(forceThreadCarryover || pendingThreadCarryover);
-    const shouldInjectCarryover = !!((!hideInHistory || effectiveForceThreadCarryover) && !isSystemCommand);
-    const carryoverHistory = shouldInjectCarryover
-      ? (Array.isArray(carryoverHistoryMessages)
-        ? carryoverHistoryMessages
-        : (Array.isArray(session.messages) ? session.messages.slice(0, -1) : []))
-      : [];
-    let threadCarryover = null;
-    let spawnSpec = buildSpawnSpecForAgent(sessionAgent, session, textValue, resolvedAttachments);
     if (spawnSpec?.error) {
       return rejectMessage(ws, { type: 'error', message: spawnSpec.error, sessionId: session.id });
     }
-    if ((spawnSpec?.threadReset || effectiveForceThreadCarryover) && shouldInjectCarryover) {
-      threadCarryover = buildThreadCarryoverPayload(
-        session,
-        textValue,
-        resolvedAttachments,
-        carryoverHistory,
-        spawnSpec.threadReset || { agent: sessionAgent, reason: pendingThreadCarryover?.reason || threadResetReason || 'forced_carryover', previousRuntimeId: null },
-        stoppedQuestions,
-      );
-    }
-    if (spawnSpec.warningMessage) {
+    if (spawnSpec.warningMessage && !spawnSpec.threadReset) {
       wsSend(ws, { type: 'system_message', message: spawnSpec.warningMessage, sessionId: session.id });
     }
-    if (spawnSpec.threadReset) {
-      wsSend(ws, { type: 'system_message', message: buildThreadCarryoverNotice(threadCarryover), sessionId: session.id });
+    if (!options.suppressCarryoverNotice && (spawnSpec.threadReset || effectiveForceThreadCarryover)) {
+      wsSend(ws, {
+        type: 'system_message',
+        message: buildThreadCarryoverNotice(threadCarryover, options.allowExpiredAttachmentsWithText ? attachments.length - resolvedAttachments.length : 0),
+        sessionId: session.id,
+      });
     }
     // 同线程 resume 也可能缺少被中断的工具调用；由已持久化的题目补上下文，不靠线程 ID 猜测。
     const baseRuntimeInputText = threadCarryover?.prompt || prependStoppedQuestionContext(textValue, stoppedQuestions);
@@ -408,12 +448,14 @@ export function createProcessMessageHandler(deps: MessageHandlerDeps) {
       hideInHistory: !!hideInHistory,
       shouldInjectCarryover,
       carryoverHistory: summarizeReplyHistoryMessages(carryoverHistory),
+      carryoverStats: threadCarryover?.stats || null,
+      unavailableInputAttachmentCount: options.allowExpiredAttachmentsWithText ? attachments.length - resolvedAttachments.length : 0,
       fullHistory: summarizeReplyHistoryMessages(session.messages),
       runtimeInputLength: String(runtimeInputText || '').length,
       originalInputLength: String(textValue || '').length,
       usedThreadCarryover: !!threadCarryover,
       forcedThreadCarryover: !!effectiveForceThreadCarryover,
-      threadResetReason: spawnSpec.threadReset?.reason || pendingThreadCarryover?.reason || null,
+      threadResetReason: spawnSpec.threadReset?.reason || pendingThreadCarryover?.reason || threadResetReason || null,
       resume: !!spawnSpec.resume,
       runtimeChannelKey: spawnSpec.channelKey || null,
       runtimeChannelDescriptor: spawnSpec.channelDescriptor || null,
@@ -444,8 +486,17 @@ export function createProcessMessageHandler(deps: MessageHandlerDeps) {
     // 图片与文字复用同一 app-server，启动故障不能自动切换到 exec。
     if (sessionAgent === 'codex'
       && (!isSystemCommand || normalizedText === '/compact')) {
+      const codexCurrentInput = threadCarryover
+        ? appendAttachmentPromptContext(textValue, resolvedFiles)
+        : runtimeInputText;
       if (startCodexAppServerTurn(ws, session, spawnSpec, {
-        text: runtimeInputText, clientMessageId, attachments: resolvedImages,
+        text: codexCurrentInput, clientMessageId, attachments: resolvedImages,
+        ...(threadCarryover ? {
+          carryover: {
+            messages: threadCarryover.messages,
+            fallbackText: runtimeInputText,
+          },
+        } : {}),
         ...(skills?.length ? { skills } : {}),
       }, acknowledgeCarryover)) return { accepted: true, sessionId: session.id };
       // exec 无法绑定同名技能的原生路径，禁止把已选择来源的请求降级成普通文字。
@@ -541,7 +592,7 @@ export function createProcessMessageHandler(deps: MessageHandlerDeps) {
         model: session.model || 'default',
         resume: !!spawnSpec.resume,
         threadResetReason: spawnSpec.threadReset?.reason || null,
-        args: Array.isArray(spawnSpec.args) ? spawnSpec.args.join(' ') : '',
+        args: summarizeRuntimeArgs(spawnSpec.args),
       });
     } catch (error) {
       plog?.('ERROR', 'process_spawn_fail', {
@@ -556,9 +607,6 @@ export function createProcessMessageHandler(deps: MessageHandlerDeps) {
     activeProcesses.set(session.id, entry);
     broadcastRunningSessionStart(session, entry);
 
-    if (spawnSpec.warningMessage) {
-      wsSend(ws, { type: 'system_message', message: spawnSpec.warningMessage, sessionId: session.id });
-    }
     startOutputPolling(entry);
 
     proc.on('error', (error) => {

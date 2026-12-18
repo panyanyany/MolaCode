@@ -41,6 +41,7 @@ function createHarness(
     logReplyHistoryServer: () => {},
     messageTextForCarryover: (message: any) => String(message?.content || ''),
     stripToolDataForRetry: (message: any) => message,
+    resolveMessageAttachments: (attachments: any[]) => attachments.filter(item => item.storageState !== 'expired'),
     broadcastSessionSnapshot: () => {},
     broadcastSessionListForSession: () => {},
     handleMessage: (_viewer: any, message: any, options: any) => calls.handledMessages.push({ message, options }),
@@ -223,4 +224,68 @@ test('/clear 将事件日志压缩失败明确告知用户，不误报为实时�
   await commands.handleSlashCommand(h.viewer, '/clear', h.session.id);
   assert.ok(h.messages.some(message => /历史事件日志压缩失败/.test(message.message)));
   assert.ok(!h.messages.some(message => /实时同步失败/.test(message.message)));
+});
+
+test('重建时纯附件已过期会在关闭旧线程前停止，有正文时明确提示已跳过附件', async () => {
+  for (const content of ['', '保留文字']) {
+    const messages = [
+      { role: 'user', content, clientMessageId: 'original', attachments: [{ id: 'expired', storageState: 'expired' }] },
+      { role: 'assistant', content: '原始回复' },
+    ];
+    const h = createHarness({ messages });
+    await h.commands.handleSlashCommand({}, '/rebuild', 'session-1', { rebuildAnchor: { clientMessageId: 'original' } });
+    if (!content) {
+      assert.deepEqual(h.calls.clearedRuntimeAgents, []);
+      assert.equal(h.calls.handledMessages.length, 0);
+      assert.deepEqual(h.session.messages, messages);
+      assert.match(h.messages.at(-1).message, /附件已失效/);
+    } else {
+      assert.equal(h.calls.handledMessages[0].message.text, content);
+      assert.match(h.session.messages.at(-1).content, /1 个附件已失效/);
+    }
+  }
+});
+
+test('重建拒绝失效的显式选择，省略锚点或 null 才能默认重放最后一条', async () => {
+  for (const rebuildAnchor of [{}, { clientMessageId: '  ', timestamp: '' }, { clientMessageId: 5, timestamp: 'same' }, false, '', 'wrong', null, undefined]) {
+    const h = createHarness({ messages: [{ role: 'user', messageId: 'source', timestamp: 'same', content: '末条请求' }] });
+    let stopped = 0;
+    const commands = createProcessSlashCommands({
+      ...h.deps, contextReset: createSessionContextReset({ ...h.deps, stopRuntime: async () => { stopped++; } }),
+    } as any);
+    await commands.handleSlashCommand(h.viewer, '/rebuild', h.session.id, { rebuildAnchor });
+    const allowed = rebuildAnchor == null;
+    assert.equal(stopped, allowed ? 1 : 0);
+    assert.equal(h.calls.handledMessages.length, allowed ? 1 : 0);
+    if (!allowed) {
+      assert.equal(h.saved.length, 0);
+      assert.match(h.messages.at(-1).message, /锚点已失效/);
+    }
+  }
+});
+
+test('显式重建要求唯一命中用户消息，旧时间戳重复或客户端 ID 重复时保留原线程', async () => {
+  for (const rebuildAnchor of [{ timestamp: 'same' }, { clientMessageId: 'duplicate' }, { timestamp: 'unique' }]) {
+    const messages = [
+      { role: 'user', content: 'A', timestamp: 'same', clientMessageId: 'duplicate' },
+      { role: 'user', content: 'B', timestamp: 'same', clientMessageId: 'duplicate' },
+      { role: 'user', content: 'C', timestamp: 'unique' },
+      { role: 'assistant', content: '回答', timestamp: 'unique' },
+    ];
+    const h = createHarness({ messages });
+    let stopped = 0;
+    const commands = createProcessSlashCommands({
+      ...h.deps, contextReset: createSessionContextReset({ ...h.deps, stopRuntime: async () => { stopped++; } }),
+    } as any);
+    await commands.handleSlashCommand(h.viewer, '/rebuild', h.session.id, { rebuildAnchor });
+    if (rebuildAnchor.timestamp === 'unique') {
+      assert.equal(stopped, 1);
+      assert.equal(h.calls.handledMessages[0].message.text, 'C');
+    } else {
+      assert.equal(stopped, 0);
+      assert.equal(h.saved.length, 0);
+      assert.equal(h.calls.handledMessages.length, 0);
+      assert.match(h.messages.at(-1).message, /锚点已失效/);
+    }
+  }
 });

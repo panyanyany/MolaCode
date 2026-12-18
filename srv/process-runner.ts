@@ -41,6 +41,7 @@ import { createCodexCheckpointStore } from './codex-checkpoint-store';
 import { createCodexOutputReader } from './codex-output-reader';
 import { buildCodexTurnAssistantMessages } from './codex-turn-projection';
 import { messageTextForCarryover, stripToolDataForRetry } from './codex-carryover';
+import { markPendingThreadCarryover } from './session-thread-carryover';
 import { createProcessFinalizer } from './process-finalizer';
 import { createProcessSlashCommands } from './process-slash-commands';
 import { createSessionContextReset } from './session-context-reset';
@@ -313,7 +314,7 @@ export function setupProcessRunner(deps) {
     onCommitted: (session) => {
       // 已提交的重置使旧上下文中尚未完成的技能校验和压缩重试失效。
       cancelPendingSkillChecks(session.id);
-      if (pendingCompactRetries.get(session.id)?.skillBindings) pendingCompactRetries.delete(session.id);
+      pendingCompactRetries.delete(session.id);
       userInput.reset(session.id);
     },
     onPostCommitError: (sessionId, error, stage) => plog?.('ERROR', 'session_context_reset_post_commit_failed', {
@@ -372,7 +373,6 @@ export function setupProcessRunner(deps) {
     getRuntimeSessionId,
     plog,
     wsSend,
-    normalizeMessageAttachments,
     resolveMessageAttachments,
     runDir,
     outputPath,
@@ -402,6 +402,7 @@ export function setupProcessRunner(deps) {
 
   // Slash command adapter：处理 /clear、/rebuild、/model、/compact 等指令。
   const slashCommands = createProcessSlashCommands({
+    plog,
     publishModel: (ws, session, packet) => publishSettings(session.id, packet, ws),
     activeProcesses,
     loadSession,
@@ -416,6 +417,7 @@ export function setupProcessRunner(deps) {
     logReplyHistoryServer,
     messageTextForCarryover,
     stripToolDataForRetry,
+    resolveMessageAttachments,
     broadcastSessionSnapshot,
     broadcastSessionListForSession,
     handleMessage,
@@ -487,6 +489,7 @@ export function setupProcessRunner(deps) {
     wsSend,
     plog,
     loadSession,
+    resolveMessageAttachments,
     saveSession,
     getSessionAgent,
     isProcessRunning,
@@ -642,11 +645,11 @@ export function setupProcessRunner(deps) {
   }
 
   // 附件投影：读取 meta 一次，经 attachment-store 统一归一存储路径并按可用性判定。
-  // normalize 与 resolve 共用它，避免同一附件被重复读盘。
+  // 发送和续接共用解析结果，网站历史仅持久化公开元数据。
   function projectMessageAttachment(attachment) {
     const id = sanitizeAttachmentId(attachment?.id);
     if (!id) return null;
-    const meta = loadAttachmentMeta(attachmentsDir, id);
+    const meta = loadAttachmentMeta(attachmentsDir, id, { strict: true });
     const isImage = isImageAttachmentMeta(meta || attachment);
     const kind = isImage ? 'image' : 'file';
     return {
@@ -657,18 +660,9 @@ export function setupProcessRunner(deps) {
       size: meta?.size || attachment?.size || 0,
       createdAt: meta?.createdAt || attachment?.createdAt || null,
       expiresAt: meta?.expiresAt || attachment?.expiresAt || null,
-      storageState: isAttachmentAvailable(rootDir, meta) ? 'available' : 'expired',
+      storageState: isAttachmentAvailable(rootDir, meta, Date.now(), { strict: true }) ? 'available' : 'expired',
       storagePath: resolveAttachmentStoragePath(rootDir, meta),
     };
-  }
-
-  function normalizeMessageAttachments(attachments) {
-    if (!Array.isArray(attachments) || attachments.length === 0) return [];
-    return attachments
-      .slice(0, maxMessageAttachments)
-      .map(projectMessageAttachment)
-      .filter(Boolean)
-      .map(({ storagePath, ...attachment }) => attachment);
   }
 
   function resolveMessageAttachments(attachments) {
@@ -872,6 +866,10 @@ export function setupProcessRunner(deps) {
   function clearCodexRuntimeForCarryover(session, reason, entry = null) {
     if (!session) return;
     const previousRuntimeId = getRuntimeSessionId(session, { agent: 'codex' }) || getRuntimeSessionId(session) || null;
+    // 两种压缩丢提示终态共用受支持的原因，确保无 viewer 或重放失败时下次普通输入可续接。
+    if (reason === 'context_compacted_lost_prompt' || reason === 'context_compacted_lost_prompt_no_retry') {
+      markPendingThreadCarryover(session, reason, { previousRuntimeId });
+    }
     resetCodexRuntime(session, { agent: 'codex' });
     session.updated = new Date().toISOString();
     saveSession(session);

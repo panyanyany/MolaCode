@@ -3,9 +3,14 @@
 import { stopRelayDevelopment } from './relay-session-actions';
 import { markPendingThreadCarryover } from './session-thread-carryover';
 import type { SessionContextReset } from './session-context-reset';
-import { buildManualRetryPrompt } from './codex-carryover';
+import {
+  buildThreadCarryoverNotice, buildThreadCarryoverPayload, CarryoverAttachmentResolutionError,
+  messageTextForCarryover, resolveCarryoverAttachments, stripToolDataForRetry,
+} from './codex-carryover';
+import { userInputErrorDetails } from './user-input-errors';
 import { classifyCodexTurnError } from './codex-turn-error';
 import { createMessageId } from './message-identity';
+import { collectStoppedQuestionContext } from './session-question-context';
 import { requestProcessStop } from './process-stop';
 import { createSkillCheckQueue, type PreparedSkills, type SkillMenuService } from './skill-menu-handler';
 import type { MessageSubmissionResult } from './message-submission';
@@ -22,6 +27,7 @@ type RuntimeControlsDeps = {
   wsSend: WsSendFn;
   plog?: PlogFn;
   loadSession: (sessionId: string) => SessionLike | null;
+  resolveMessageAttachments: (attachments: any[]) => any[];
   saveSession: (session: SessionLike) => void;
   getSessionAgent: (session: SessionLike) => string;
   isProcessRunning: (pid: number) => boolean;
@@ -42,6 +48,7 @@ export function createRuntimeControls(deps: RuntimeControlsDeps) {
     wsSend,
     plog,
     loadSession,
+    resolveMessageAttachments,
     saveSession,
     getSessionAgent,
     isProcessRunning,
@@ -153,15 +160,46 @@ export function createRuntimeControls(deps: RuntimeControlsDeps) {
 
     return deps.contextReset.run(sessionId, {
       prepare(current) {
-        const target = current.messages.find((message: any) => message?.retryAction?.id === retryActionId)?.retryAction;
+        const currentMessages = Array.isArray(current.messages) ? current.messages : [];
+        const actionIndex = currentMessages.findIndex((message: any) => message?.retryAction?.id === retryActionId);
+        const target = actionIndex >= 0 ? currentMessages[actionIndex]?.retryAction : null;
         if (target?.type !== 'codex_compact_retry' || target.used) throw new Error('重试入口已失效或已使用。');
+        let sourceIndex = -1;
+        if (typeof target.sourceMessageId === 'string') {
+          sourceIndex = currentMessages.findIndex((message: any) => message?.messageId === target.sourceMessageId && message?.role === 'user');
+          if (sourceIndex < 0 || sourceIndex >= actionIndex) throw new Error('重试入口绑定的原始输入已失效，未执行重试。');
+        } else {
+          // 旧版重试动作没有稳定身份，只能沿用失败消息之前最近一条用户输入。
+          for (let index = actionIndex - 1; index >= 0; index -= 1) {
+            if (currentMessages[index]?.role === 'user') { sourceIndex = index; break; }
+          }
+        }
+        if (sourceIndex < 0) throw new Error('找不到这次失败对应的原始用户输入，未执行重试。');
+        const source = currentMessages[sourceIndex];
+        const input = stripToolDataForRetry(source);
+        const text = messageTextForCarryover(input);
+        const rawAttachments = Array.isArray(source.attachments) ? source.attachments : [];
+        const resolvedAttachments = resolveCarryoverAttachments(rawAttachments, resolveMessageAttachments);
+        if (!text && (!resolvedAttachments.length || resolvedAttachments.length !== rawAttachments.length)) throw new Error('原始输入没有可用文本或附件已失效，未执行重试。');
+        const history = currentMessages.slice(0, sourceIndex)
+          .map((message: any) => stripToolDataForRetry(message))
+          .filter(Boolean);
+        const questionContext = collectStoppedQuestionContext(currentMessages.slice(0, sourceIndex));
+        if (!questionContext.available) throw new Error('未能读取上一轮题目，无法连同回复交给 Codex。');
+        const carryoverPayload = buildThreadCarryoverPayload(
+          current, text, resolvedAttachments, history,
+          { agent: 'codex', reason: 'manual_retry', previousRuntimeId: null },
+          questionContext.questions, { resolveMessageAttachments },
+        );
+        return { text, rawAttachments, history, sourceMessageId: source.messageId, carryoverPayload, unavailable: rawAttachments.length - resolvedAttachments.length };
       },
-      apply(current) {
+      apply(current, plan) {
         const target = current.messages.find((message: any) => message?.retryAction?.id === retryActionId)!.retryAction;
         markPendingThreadCarryover(current, 'manual_retry');
         target.used = true;
         target.usedAt = new Date().toISOString();
-        current.messages.push({ role: 'system', content: '已清空 Codex 原生线程，正在携带去工具化历史消息重试 1 次。', timestamp: target.usedAt });
+        const notice = buildThreadCarryoverNotice(plan.carryoverPayload, plan.unavailable);
+        current.messages.push({ role: 'system', content: `正在新线程中重试原始输入。${notice}`, timestamp: target.usedAt });
       },
       publish(current) {
         const synchronized = broadcastSessionSnapshot(current, null, { authoritative: true, replaceMessages: true });
@@ -169,20 +207,41 @@ export function createRuntimeControls(deps: RuntimeControlsDeps) {
         wsSend(ws, { type: 'system_message', message: current.messages[current.messages.length - 1]?.content, sessionId });
         return synchronized;
       },
-      resume(current) {
+      resume(current, plan) {
         // 等待退出时页面可能已离开，内部重试仍可运行，输出交给目标会话的 viewer。
         const viewer = wsSessionMap.get(ws) === sessionId ? ws : { sessionEventAcks: new Map() };
         const result = handleMessage(viewer, { type: 'message', sessionId,
-          text: buildManualRetryPrompt(current),
+          text: plan.text,
+          attachments: plan.rawAttachments,
           mode: current.permissionMode || 'yolo',
-        }, { hideInHistory: true, requireExistingSession: true, subscribeToSession: viewer === ws });
+        }, {
+          hideInHistory: true,
+          requireExistingSession: true,
+          subscribeToSession: viewer === ws,
+          forceThreadCarryover: true,
+          threadResetReason: 'manual_retry',
+          carryoverHistoryMessages: plan.history,
+          carryoverPayload: plan.carryoverPayload,
+          allowExpiredAttachmentsWithText: true,
+          replaySourceMessageId: plan.sourceMessageId,
+          suppressCarryoverNotice: true,
+        });
         if (viewer !== ws && result && result.accepted === false) {
           wsSend(ws, { type: 'error', sessionId, message: result.reason });
         }
       },
     }).then(result => {
       if (!result.synchronized) wsSend(ws, { type: 'error', sessionId, message: '重试已提交，但实时同步失败，请重新载入会话。' });
-    }).catch(error => wsSend(ws, { type: 'error', sessionId, message: error instanceof Error ? error.message : String(error) }));
+    }).catch((error: unknown) => {
+      // 附件解析的内部原因只记入服务端日志，保留重试入口。
+      if (error instanceof CarryoverAttachmentResolutionError) {
+        plog?.('ERROR', 'codex_carryover_attachment_resolution_failed', {
+          sessionId, stage: 'manual_retry_prepare', ...userInputErrorDetails(error),
+        });
+        return wsSend(ws, { type: 'error', sessionId, message: '历史附件检查失败，未执行重试。' });
+      }
+      return wsSend(ws, { type: 'error', sessionId, message: error instanceof Error ? error.message : String(error) });
+    });
   }
 
   // 校验会话能力后，把运行中消息交给当前 Agent 的原生回合。

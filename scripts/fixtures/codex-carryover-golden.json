@@ -1,21 +1,6 @@
 {
-  "manualRetry": {
-    "historyLabels": ["Assistant: 已了解"],
-    "lastUserRequest": "继续修复",
-    "excludesSystemFailure": true,
-    "excludesToolCallSegment": true
-  },
   "threadCarryover": {
-    "structuredSummary": [
-      "1. user: 先说明背景",
-      "2. assistant: 已了解",
-      "3. user: 继续修复"
-    ],
-    "recentMessages": [
-      "User: 先说明背景",
-      "Assistant: 已了解",
-      "User: 继续修复"
-    ],
+    "historyTexts": ["先说明背景", "已了解", "继续修复"],
     "currentInput": "补充约束",
     "attachmentNames": ["a.png", "b.png"],
     "summaryDetailed": false,

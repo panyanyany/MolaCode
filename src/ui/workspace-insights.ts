@@ -1,5 +1,9 @@
+import { createProjectHomeController } from './project-home';
+
 type WorkspaceUiControllerOptions = {
   workspaceInsightsContent: HTMLElement | null;
+  messagesDiv?: HTMLElement | null;
+  onOpenSession?: (sessionId: string) => void;
   getProjects: () => any[];
   getVisibleSessions: () => any[];
   getCurrentSessionId: () => string | null;
@@ -22,6 +26,14 @@ type WorkspaceUiControllerOptions = {
 };
 
 export function createWorkspaceUiController(options: WorkspaceUiControllerOptions) {
+  const projectHome = createProjectHomeController({
+    messagesDiv: options.messagesDiv || null,
+    getProjects: options.getProjects,
+    getSessions: options.getVisibleSessions,
+    getCurrentSessionId: options.getCurrentSessionId,
+    findProject: options.findBestProjectForSession,
+    onOpenSession: options.onOpenSession || (() => {}),
+  });
   function buildWorkspaceActionButtons(actions: any[], buildOptions: any = {}) {
     const className = buildOptions.compact ? 'workspace-action-row' : 'workspace-action-grid';
     return `
@@ -82,7 +94,6 @@ export function createWorkspaceUiController(options: WorkspaceUiControllerOption
     const selectedAgentLabel = options.agentLabels[options.getSelectedAgent()] || options.getSelectedAgent();
     const currentAgentLabel = options.agentLabels[options.getCurrentAgent()] || options.getCurrentAgent();
     const runtimeLabel = options.isCurrentSessionRunning() ? '运行中' : currentMeta ? '待命中' : '未开始';
-    const projectSessionCount = getCurrentProjectSessionCount(activeProject);
     const actionButtons = buildWorkspaceActionButtons([
       { action: 'new-session', label: '新建会话', primary: true },
       { action: 'import-session', label: '导入历史' },
@@ -144,11 +155,14 @@ export function createWorkspaceUiController(options: WorkspaceUiControllerOption
   }
 
   function renderWorkspaceInsights() {
+    // 工作区首页仅在无选中会话时更新，避免碰到聊天虚拟列表与活动气泡。
+    if (!options.getCurrentSessionId()) projectHome.render();
     if (!options.workspaceInsightsContent) return;
     options.workspaceInsightsContent.innerHTML = buildWorkspaceInsightsMarkup();
   }
 
   function buildWelcomeMarkup(agent: string) {
+    if (!options.getCurrentSessionId()) return projectHome.mountMarkup();
     const label = options.agentLabels[agent] || options.agentLabels.claude;
     const sessionCount = options.getVisibleSessions().length;
     const projectCount = options.getProjects().length;
@@ -205,5 +219,6 @@ export function createWorkspaceUiController(options: WorkspaceUiControllerOption
     getCurrentProjectSessionCount,
     buildWelcomeMarkup,
     renderWorkspaceInsights,
+    projectHome,
   };
 }

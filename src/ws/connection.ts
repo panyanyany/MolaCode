@@ -12,6 +12,7 @@ import { WS_PROBE_INTERVAL_MS, decideProbeAction } from './liveness';
 import { isSessionWsFrame, recordWsConnection, recordWsFrame } from '../diagnostics/recording-ws';
 import { getActiveHttpSessionDownload } from '../session/http-session-loader';
 import { emitWsEvent } from './events';
+import { recordPendingSessionCreation } from '../session/session-create-intent';
 
 // 注入回调（由 app.ts 在初始化时设置）
 let _handleMessage: ((msg: unknown) => void) | null = null;
@@ -205,6 +206,7 @@ export function send(data: unknown): void {
   if (connectionState.ws && connectionState.ws.readyState === WebSocket.OPEN) {
     try {
       connectionState.ws.send(JSON.stringify(data));
+      if ((data as { type?: unknown })?.type === 'new_session') recordPendingSessionCreation(connectionState.ws);
       recordWsFrame('send', data);
     } catch (cause) {
       if (isSessionWsFrame('send', data)) recordWsConnection('send-failed', connectionId, { reason: 'send-threw', messageType: (data as { type?: string })?.type ?? null });

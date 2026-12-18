@@ -4,17 +4,12 @@ import { sessionState } from '../state';
 import { AGENT_LABELS } from '../constants';
 import { timeAgo } from '../utils';
 import { logComposerFocusDebug } from './session-debug';
+import { SESSION_FLAG_ICON_MARKUP } from './sidebar-icons';
 
 /** 会话行只读取显示与动作需要的字段，不持有完整会话快照。 */
 interface SidebarSession {
   id: string; title?: string; agent?: string; hasUnread?: boolean; isRunning?: boolean; flagged?: boolean; updated?: string;
 }
-
-const SESSION_FLAG_ICON_MARKUP =
-  '<svg class="session-item-flag-icon" width="12" height="12" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">'
-  + '<path d="M3.5 2a.75.75 0 0 1 .75.75v11.5a.75.75 0 0 1-1.5 0V2.75A.75.75 0 0 1 3.5 2Z"/>'
-  + '<path d="M4 2.5h9.2L11.1 6.25 13.2 10H4V2.5Z"/>'
-  + '</svg>';
 
 /** 行交互只依赖侧边栏提供的动作，不反向依赖分组、编辑控制器或手势实现。 */
 interface SessionRowActions {

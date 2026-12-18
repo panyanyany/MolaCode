@@ -2,6 +2,21 @@ import { buildSystemCommandPayload, type SystemCommandPayload } from '../command
 
 export type SlashCommand = { cmd: string; desc: string };
 
+/** 无会话时保留指令菜单交互，但不允许向服务端发送无归属指令。 */
+export function sendToolbarSystemCommand(
+  text: string,
+  context: { sessionId: string | null; mode: string; agent: string },
+  send: (payload: SystemCommandPayload) => void,
+  showToast: (message: string) => void,
+): boolean {
+  if (!context.sessionId) {
+    showToast('请先发送一条普通消息创建会话，再执行指令');
+    return false;
+  }
+  send(buildSystemCommandPayload(text, context));
+  return true;
+}
+
 export function getAvailableSlashCommands(commands: SlashCommand[], agent: string, filter = ''): SlashCommand[] {
   return commands
     .filter((command) => agent !== 'opencode' || command.cmd !== '/compact')
@@ -21,6 +36,7 @@ type CommandPickerControllerOptions = {
   getCurrentSessionId: () => string | null;
   getCurrentMode: () => string;
   sendMessagePayload: (payload: SystemCommandPayload) => void;
+  showToast: (message: string) => void;
   openAgyModelPicker?: () => void;
   onModeSelected: (value: string) => void;
 };
@@ -30,11 +46,11 @@ export function createCommandPickerController(options: CommandPickerControllerOp
   let cmdMenuDelegated = false;
 
   function sendSystemCommand(text: string) {
-    options.sendMessagePayload(buildSystemCommandPayload(text, {
+    sendToolbarSystemCommand(text, {
       sessionId: options.getCurrentSessionId(),
       mode: options.getCurrentMode(),
       agent: options.getCurrentAgent(),
-    }));
+    }, options.sendMessagePayload, options.showToast);
   }
 
   function hideOptionPicker() {

@@ -7,6 +7,7 @@ import { getRenderedMessageElementsInOrder } from '../ui/chat/dom';
 import {
   gitState,
   sessionState as stateSessionState,
+  connectionState,
   subscribeWorkspaceContext,
   subscribeAuthToken,
 } from '../state';
@@ -68,6 +69,7 @@ import { isAssistantLifecycleEvent } from '../session/message-protocol';
 import { matchesSessionLoad } from '../session/session-load-identity';
 import { setupRelaySessionControls } from "../ui/relay-session-controls";
 import { showSidebarContextMenu } from "../ui/sidebar";
+import { consumeSessionCreationIntent } from '../session/session-create-intent';
 let relayControls: ReturnType<typeof setupRelaySessionControls> | undefined;
 // ---------------------------------------------------------------------------
 // DI interface
@@ -2042,7 +2044,15 @@ const SERVER_MESSAGE_HANDLERS: Record<string, (msg: any) => void | SnapshotAppli
   session_created: (msg) => {
     // 新建回执是显式导航，走已有会话加载与移动端侧栏收起流程。
     if (typeof msg.sessionId === 'string' && msg.sessionId) {
-      _d?.openSession(msg.sessionId, { closeSidebarOnApply: true });
+      if (consumeSessionCreationIntent(connectionState.ws) === 'expired') {
+        // 服务端创建时已绑定当前 viewer；用户已返回首页时及时撤销过期绑定。
+        const currentTarget = _d?.getSessionViewTarget?.();
+        if (currentTarget !== msg.sessionId && stateSessionState.currentSessionId !== msg.sessionId) {
+          send({ type: 'detach_view', sessionId: msg.sessionId });
+        }
+        return;
+      }
+      _d?.openSession(msg.sessionId, { closeSidebarOnApply: true, sessionCreationReceipt: true });
     }
   },
   session_cleared: (msg) => {

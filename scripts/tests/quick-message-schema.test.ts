@@ -259,3 +259,64 @@ test('输入更新及关闭面板渲染只更新按钮，跳过列表和分组',
   assert.equal(list.innerHTML, '原列表');
   assert.equal(groupTabs.innerHTML, '原分组');
 });
+
+test('首页拒绝快捷消息立即发送时保留草稿，普通填入和合法立即发送不变', (context) => {
+  class FakeElement {
+    children: FakeElement[] = [];
+    listeners = new Map<string, (event: any) => void>();
+    innerHTML = '';
+    hidden = false;
+    disabled = false;
+    value = '';
+    textContent = '';
+    className = '';
+    title = '';
+    type = '';
+    setAttribute() {}
+    appendChild(child: FakeElement) { this.children.push(child); return child; }
+    addEventListener(type: string, listener: (event: any) => void) { this.listeners.set(type, listener); }
+    click() { this.listeners.get('click')?.({ stopPropagation() {} }); }
+    focus() {}
+  }
+  const previousDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  const previousStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: { createElement: () => new FakeElement() } });
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: { getItem: () => null, setItem() {} } });
+  context.after(() => {
+    if (previousDocument) Object.defineProperty(globalThis, 'document', previousDocument);
+    else Reflect.deleteProperty(globalThis, 'document');
+    if (previousStorage) Object.defineProperty(globalThis, 'localStorage', previousStorage);
+    else Reflect.deleteProperty(globalThis, 'localStorage');
+  });
+
+  const input = Object.assign(new FakeElement(), { value: '原草稿', focus: context.mock.fn() }) as unknown as HTMLTextAreaElement;
+  const list = new FakeElement();
+  const sendMessage = context.mock.fn();
+  let canSend = false;
+  const controller = createQuickMessagesController({
+    storageKey: 'quick-message-home-guard-test', limit: 255, getAuthToken: () => null,
+    send: context.mock.fn(), showToast() {}, panel: new FakeElement() as any, list: list as any,
+    toggle: new FakeElement() as any, saveButton: new FakeElement() as any, groupTabs: null,
+    addGroupButton: null, exportButton: null, importButton: null, importInput: null,
+    input, autoResize: context.mock.fn(), sendMessage,
+    canSendImmediately: () => canSend,
+  });
+  controller.applyFromServer({ items: [
+    { id: 'quick-now', text: '立即消息', groupId: null, order: 1, immediateSend: true },
+    { id: 'quick-fill', text: '填入消息', groupId: null, order: 2, immediateSend: false },
+  ] });
+  controller.setPanelOpen(true);
+
+  list.children[0].children[0].click();
+  assert.equal(input.value, '原草稿');
+  assert.equal(sendMessage.mock.callCount(), 0);
+
+  list.children[1].children[0].click();
+  assert.equal(input.value, '填入消息');
+  assert.equal(sendMessage.mock.callCount(), 0);
+
+  canSend = true;
+  list.children[0].children[0].click();
+  assert.equal(input.value, '立即消息');
+  assert.equal(sendMessage.mock.callCount(), 1);
+});

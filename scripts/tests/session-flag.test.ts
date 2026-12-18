@@ -152,6 +152,7 @@ test('侧边栏按模式切换项目置顶菜单、显示图钉，并支持会�
     disabled = false;
     hidden = false;
     tabIndex = 0;
+    focused = false;
     attributes = new Map<string, string>();
     listeners = new Map<string, Array<(event: any) => void>>();
     classList = {
@@ -206,6 +207,7 @@ test('侧边栏按模式切换项目置顶菜单、显示图钉，并支持会�
     get offsetWidth() { return 160; }
     get offsetHeight() { return 120; }
     get childElementCount() { return this.children.length; }
+    focus() { this.focused = true; }
     private matchesSimpleSelector(selector: string): boolean {
       return selector.startsWith('.')
         ? selector.slice(1).split('.').every(cls => this.classList.contains(cls))
@@ -336,7 +338,36 @@ test('侧边栏按模式切换项目置顶菜单、显示图钉，并支持会�
       storage.set(SIDEBAR_SORT_STORAGE_KEY, 'default');
       sidebar.renderSessionList();
       assert.equal(listEl.querySelectorAll('.project-group-pin').length, 0);
-      assert.equal(listEl.querySelectorAll('.session-item-flag').length, 1);
+      assert.equal(listEl.querySelectorAll('.session-item').filter(row => row.querySelector('.session-item-flag')).length, 1);
+
+      // 项目头从组内全部会话派生旗子数，折叠后仍保留可见标记。
+      let projectB = listEl.querySelectorAll('.project-group').find(el => el.dataset.projectId === 'proj-b')!;
+      let projectFlag = projectB.querySelector('.project-group-flag');
+      assert.ok(projectFlag);
+      assert.equal(projectFlag.title, '该项目有 1 个已标记会话');
+      assert.equal(projectB.querySelector('.project-group-header')!.getAttribute('role'), 'group');
+      assert.equal(projectB.querySelector('.project-group-header')!.getAttribute('aria-label'), 'Beta，1 个会话，该项目有 1 个已标记会话');
+      let collapseButton = projectB.querySelector('.project-group-chevron')!;
+      assert.equal(collapseButton.tagName, 'button');
+      assert.equal(collapseButton.type, 'button');
+      assert.equal(collapseButton.getAttribute('aria-expanded'), 'true');
+      assert.equal(collapseButton.getAttribute('aria-label'), '收起项目：Beta');
+      const activateCollapseButton = () => {
+        const header = projectB.querySelector('.project-group-header')!;
+        for (const listener of header.listeners.get('click') || []) listener({ target: collapseButton, stopPropagation() {} });
+      };
+      activateCollapseButton();
+      projectB = listEl.querySelectorAll('.project-group').find(el => el.dataset.projectId === 'proj-b')!;
+      assert.ok(projectB.querySelector('.project-group-flag'));
+      assert.equal(projectB.querySelector('.session-item'), null);
+      collapseButton = projectB.querySelector('.project-group-chevron')!;
+      assert.equal(collapseButton.getAttribute('aria-expanded'), 'false');
+      assert.equal(collapseButton.getAttribute('aria-label'), '展开项目：Beta');
+      assert.equal(collapseButton.focused, true);
+      activateCollapseButton();
+      projectB = listEl.querySelectorAll('.project-group').find(el => el.dataset.projectId === 'proj-b')!;
+      assert.equal(projectB.querySelector('.session-item')?.dataset.id, 'sess-2');
+      assert.equal(projectB.querySelector('.project-group-chevron')!.focused, true);
 
       const groupA = listEl.querySelectorAll('.project-group').find(el => el.dataset.projectId === 'proj-a')!;
       groupA.querySelector('.project-group-more-btn')!.click();
@@ -393,6 +424,27 @@ test('侧边栏按模式切换项目置顶菜单、显示图钉，并支持会�
       assert.equal(row2AfterUnflag.querySelector('.session-item-flag'), null);
       assert.equal(row2AfterUnflag.dataset.flagged, '0');
       assert.equal(row2AfterUnflag.getAttribute('aria-label'), '会话: Beta Session');
+      projectB = listEl.querySelectorAll('.project-group').find(el => el.dataset.projectId === 'proj-b')!;
+      assert.equal(projectB.querySelector('.project-group-flag'), null);
+
+      handleServerMessage({ type: 'session_flagged', sessionId: 'sess-1', flagged: true });
+      const projectA = listEl.querySelectorAll('.project-group').find(el => el.dataset.projectId === 'proj-a')!;
+      assert.equal(projectA.querySelector('.project-group-flag')!.title, '该项目有 1 个已标记会话');
+      sessionState.sessions = [...sessionState.sessions, {
+        id: 'sess-3', projectId: 'proj-a', title: 'Another flagged session', agent: 'codex', flagged: true,
+      }];
+      sidebar.renderSessionList();
+      const projectAWithTwoFlags = listEl.querySelectorAll('.project-group').find(el => el.dataset.projectId === 'proj-a')!;
+      assert.equal(projectAWithTwoFlags.querySelector('.project-group-flag')!.title, '该项目有 2 个已标记会话');
+      assert.equal(projectAWithTwoFlags.querySelector('.project-group-header')!.getAttribute('aria-label'), 'Alpha，2 个会话，该项目有 2 个已标记会话，已置顶');
+      sessionState.sessions = sessionState.sessions.filter(session => session.id !== 'sess-1');
+      sidebar.renderSessionList();
+      const projectAAfterDelete = listEl.querySelectorAll('.project-group').find(el => el.dataset.projectId === 'proj-a')!;
+      assert.equal(projectAAfterDelete.querySelector('.project-group-flag')!.title, '该项目有 1 个已标记会话');
+      sessionState.sessions = sessionState.sessions.filter(session => session.id !== 'sess-3');
+      sidebar.renderSessionList();
+      const projectAAfterLastDelete = listEl.querySelectorAll('.project-group').find(el => el.dataset.projectId === 'proj-a')!;
+      assert.equal(projectAAfterLastDelete.querySelector('.project-group-flag'), null);
     } finally {
       await new Promise((resolve) => setTimeout(resolve, 10));
       connectionState.ws = prevWs;

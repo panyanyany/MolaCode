@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { isSystemCommandPayload } from '../../src/command-origin';
 import { buildSystemCommandPayload } from '../../src/command-payload';
-import { getAvailableSlashCommands } from '../../src/ui/command-picker';
+import { getAvailableSlashCommands, sendToolbarSystemCommand } from '../../src/ui/command-picker';
 import { DEBUG_GROUP_LABELS, DEBUG_GROUP_ORDER, createDebugEntry, getDefaultDebugGroup } from '../../src/ui/session-debug-model';
 import { createToolbarPanelCoordinator } from '../../src/ui/toolbar-panel-controller';
 
@@ -26,6 +26,22 @@ test('系统指令 Payload 保留统一的上下文和来源标记', () => {
     mode: 'plan',
     agent: 'codex',
   });
+});
+
+test('工具栏指令无会话时提示并阻止请求，有目标时保留系统指令来源', () => {
+  const sent: unknown[] = [];
+  const notices: string[] = [];
+  const send = (payload: unknown) => sent.push(payload);
+  const showToast = (message: string) => notices.push(message);
+
+  assert.equal(sendToolbarSystemCommand('/clear', { sessionId: null, mode: 'default', agent: 'codex' }, send, showToast), false);
+  assert.deepEqual(sent, []);
+  assert.match(notices[0] || '', /请先发送一条普通消息创建会话/);
+
+  assert.equal(sendToolbarSystemCommand('/clear', { sessionId: 'session-1', mode: 'default', agent: 'codex' }, send, showToast), true);
+  assert.deepEqual(sent, [{
+    type: 'message', text: '/clear', command: true, sessionId: 'session-1', mode: 'default', agent: 'codex',
+  }]);
 });
 
 test('OpenCode 指令菜单隐藏不支持的 compact', () => {

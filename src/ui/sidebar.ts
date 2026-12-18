@@ -5,6 +5,7 @@ import { send } from '../ws/connection';
 import { requestSessionPreviewIntent } from '../ws/handlers';
 import { createSessionTitleEditor } from './session-title-editor';
 import { createSessionRow, syncSessionRowAriaLabel } from './sidebar-session-row';
+import { PROJECT_PIN_ICON_MARKUP, SESSION_FLAG_ICON_MARKUP } from './sidebar-icons';
 import { showToast } from '../ui/toast';
 import {
   normalizeAgent, invalidateSessionCache, getLastSessionForAgent, getAgentSessionStorageKey,
@@ -403,17 +404,14 @@ function buildSessionItem(session: any): HTMLElement {
   });
 }
 
-const PROJECT_PIN_ICON_MARKUP =
-  '<svg class="project-group-pin-icon" width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">'
-  + '<path transform="rotate(35 12 12)" d="M16.5 12V4.5h.5a1 1 0 1 0 0-2H7a1 1 0 1 0 0 2h.5V12l-2 2v1.8h5.5V21a1 1 0 1 0 2 0v-5.2H18.5V14l-2-2z"/>'
-  + '</svg>';
-
 function renderProjectGroup(project: any, groupSessions: any[], container: DocumentFragment | HTMLElement, timestampCache: Map<string, number>, sortMode: SidebarSortMode): void {
   const containsCurrentSession = groupSessions.some((session) => session.id === sessionState.currentSessionId);
   const isCollapsed = collapsedProjects.has(project.id);
   const isPinnedInUpdatedMode = sortMode === 'updated' && Boolean(project.pinned);
   const runningCount = groupSessions.reduce((count, session) => count + (session.isRunning ? 1 : 0), 0);
   const unreadCount = groupSessions.reduce((count, session) => count + (session.hasUnread ? 1 : 0), 0);
+  // 旗子数量只从当前项目组的会话投影派生，不另存项目状态。
+  const flaggedCount = groupSessions.reduce((count, session) => count + (session.flagged ? 1 : 0), 0);
 
   const group = document.createElement('section');
   group.className = 'project-group'
@@ -429,15 +427,19 @@ function renderProjectGroup(project: any, groupSessions: any[], container: Docum
 
   const header = document.createElement('div');
   header.className = 'project-group-header' + (isCollapsed ? ' collapsed' : '');
+  header.setAttribute('role', 'group');
   header.dataset.projectId = project.id;
   header.setAttribute('aria-expanded', String(!isCollapsed));
-  header.setAttribute('aria-label', `${project.name}，${groupSessions.length} 个会话${isPinnedInUpdatedMode ? '，已置顶' : ''}`);
+  header.setAttribute('aria-label', `${project.name}，${groupSessions.length} 个会话${flaggedCount ? `，该项目有 ${flaggedCount} 个已标记会话` : ''}${isPinnedInUpdatedMode ? '，已置顶' : ''}`);
 
   const main = document.createElement('div');
   main.className = 'project-group-main';
 
-  const chevron = document.createElement('span');
+  const chevron = document.createElement('button');
   chevron.className = 'project-group-chevron';
+  chevron.type = 'button';
+  chevron.setAttribute('aria-expanded', String(!isCollapsed));
+  chevron.setAttribute('aria-label', `${isCollapsed ? '展开' : '收起'}项目：${project.name}`);
   chevron.textContent = '▸';
 
   const copy = document.createElement('div');
@@ -473,6 +475,14 @@ function renderProjectGroup(project: any, groupSessions: any[], container: Docum
   if (parentPath) copy.appendChild(pathLine);
 
   main.appendChild(chevron);
+  if (flaggedCount > 0) {
+    const flagBadge = document.createElement('span');
+    flagBadge.className = 'project-group-flag session-item-flag';
+    flagBadge.title = `该项目有 ${flaggedCount} 个已标记会话`;
+    flagBadge.setAttribute('aria-hidden', 'true');
+    flagBadge.innerHTML = SESSION_FLAG_ICON_MARKUP;
+    main.appendChild(flagBadge);
+  }
   if (isPinnedInUpdatedMode) {
     const pinBadge = document.createElement('span');
     pinBadge.className = 'project-group-pin';
@@ -565,7 +575,9 @@ function renderProjectGroup(project: any, groupSessions: any[], container: Docum
   header.appendChild(main);
   if (actions.childElementCount) header.appendChild(actions);
 
-  header.addEventListener('click', () => {
+  header.addEventListener('click', (event) => {
+    // 折叠按钮触发的原生 click 会冒泡；重绘后把键盘焦点接回对应按钮。
+    const restoreChevronFocus = event.target === chevron;
     if (isCollapsed) {
       collapsedProjects.delete(project.id);
     } else {
@@ -573,6 +585,9 @@ function renderProjectGroup(project: any, groupSessions: any[], container: Docum
     }
     saveCollapsedProjects();
     renderSessionList();
+    if (restoreChevronFocus) {
+      findProjectGroupElement(project.id)?.querySelector<HTMLButtonElement>('.project-group-chevron')?.focus();
+    }
   });
   group.appendChild(header);
 

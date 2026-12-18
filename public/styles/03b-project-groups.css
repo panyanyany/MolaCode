@@ -30,12 +30,28 @@
   background: var(--yellow);
 }
 .project-group-chevron {
-  font-size: 10px;
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
   color: var(--text-muted);
+  font: inherit;
+  font-size: 10px;
   transition: transform 150ms, color 120ms;
   flex-shrink: 0;
   width: 10px;
+  height: 12px;
   text-align: center;
+  cursor: pointer;
+}
+.project-group-chevron:focus-visible {
+  outline: 2px solid var(--accent, var(--blue));
+  outline-offset: 2px;
+  border-radius: 2px;
 }
 .project-group-header:hover .project-group-chevron {
   color: var(--text-primary);
@@ -43,6 +59,7 @@
 .project-group-header:not(.collapsed) .project-group-chevron {
   transform: rotate(90deg);
 }
+.project-group .project-group-flag { pointer-events: auto; }
 .project-group-pin {
   display: inline-flex;
   align-items: center;

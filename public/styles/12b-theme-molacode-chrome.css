@@ -35,9 +35,6 @@ html[data-theme^="molacode"] .topbar-project-btn:hover:not(:disabled) {
 html[data-theme^="molacode"] .topbar-project-icon {
   color: var(--accent);
 }
-html[data-theme^="molacode"] .theme-toggle-btn {
-  display: inline-flex;
-}
 html[data-theme^="molacode"] .app-topbar-actions { gap: 4px; }
 html[data-theme^="molacode"] .topbar-icon-btn {
   width: 30px;

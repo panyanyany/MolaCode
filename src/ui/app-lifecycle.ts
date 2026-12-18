@@ -29,6 +29,7 @@ type AppLifecycleOptions = {
   composeState: any;
   getPendingOutgoingMessage: () => any;
   retryPendingOutgoingMessage: (reason?: string) => void;
+  requiresSessionBeforeMessageSubmit?: () => boolean;
   sessionExportSnapshots: Map<string, any>;
   deepClone: (value: any) => any;
   maybeConfirmPendingOutgoingMessage: (messages: any[]) => void;
@@ -100,7 +101,18 @@ export function createAppLifecycleController(options: AppLifecycleOptions) {
         options.sessionState.currentSessionId &&
         pendingOutgoingMessage.sessionId !== options.sessionState.currentSessionId
       ) return;
-      setTimeout(() => options.retryPendingOutgoingMessage('auth-restored'), 1200);
+      const clientMessageId = pendingOutgoingMessage.clientMessageId;
+      const sessionId = pendingOutgoingMessage.sessionId ?? null;
+      setTimeout(() => {
+        const currentPending = options.getPendingOutgoingMessage();
+        // 定时器只属于触发认证恢复时的消息与目标，避免命中新消息或首页草稿。
+        if (!currentPending || currentPending.clientMessageId !== clientMessageId) return;
+        if ((currentPending.sessionId ?? null) !== sessionId) return;
+        const currentSessionId = options.sessionState.currentSessionId ?? null;
+        if (sessionId && currentSessionId && currentSessionId !== sessionId) return;
+        if (options.requiresSessionBeforeMessageSubmit?.()) return;
+        options.retryPendingOutgoingMessage('auth-restored');
+      }, 1200);
     });
     document.addEventListener('webcoding-auth-failed', () => {
       options.clearLoginPendingState();

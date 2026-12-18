@@ -57,7 +57,8 @@ import {
 } from './state';
 import {
   setupSessionManager,
-  setCurrentSessionRunningState, restoreInitialSession, resetChatView,
+  setCurrentSessionRunningState, restoreInitialSession, resetChatView, returnToHomeView,
+  requiresSessionBeforeMessageSubmit,
   applySessionSnapshot, setSessionLoading, clearSessionLoading, isBlockingSessionLoad,
   finishSessionSwitch, finalizeLoadedSession, openSession, isSessionViewConfirmed, getSessionViewTarget,
 } from './session/manager';
@@ -106,7 +107,7 @@ import {
   getCwdSuggestions,
   getDirectoryListing,
 } from './ui/settings';
-import { applyTheme, getStoredTheme, toggleMolaCodeLightDark } from './ui/theme';
+import { applyTheme, getStoredTheme } from './ui/theme';
 import { fetchExportSnapshot } from './ui/export-snapshot';
 import { createSessionExportController } from './ui/session-export';
 import type { SkillBinding } from './shared/skill-menu';
@@ -393,7 +394,6 @@ function maybeConfirmPendingOutgoingMessage(messages = []) {
 function retryPendingOutgoingMessage(reason = 'retry') {
   if (!pendingOutgoingMessage) return;
   if (!connectionState.ws || connectionState.ws.readyState !== WebSocket.OPEN) return;
-  if (sessionState.currentSessionId && pendingOutgoingMessage.sessionId && sessionState.currentSessionId !== pendingOutgoingMessage.sessionId) return;
   send({
     type: 'message',
     text: pendingOutgoingMessage.text,
@@ -498,11 +498,6 @@ function setVH() {
 setVH();
 refreshInputMaxHeightCache();
 applyTheme(getStoredTheme(), { skipPersist: true });
-// 顶栏深浅主题快捷切换：在 MolaCode 深色与亮色之间一键切换并同步侧栏宽度。
-document.getElementById('theme-toggle-btn')?.addEventListener('click', () => {
-  applyTheme(toggleMolaCodeLightDark(getStoredTheme()));
-  syncSidebarWidthForViewport();
-});
 window.addEventListener('resize', setVH);
 window.addEventListener('orientationchange', () => setTimeout(setVH, 100));
 window.addEventListener('resize', refreshInputMaxHeightCache);
@@ -571,6 +566,7 @@ const quickMessagesController = createQuickMessagesController({
   input: msgInput,
   autoResize: () => autoResize(),
   sendMessage: () => sendMessage(),
+  canSendImmediately: () => canSubmitComposerMessage(),
 });
 const skills = setupSkillComposer({
   input: msgInput, button: skillToggle, panel: $('#skill-menu-panel'),
@@ -592,6 +588,8 @@ const voiceInputController = createVoiceInputController({
 });
 const workspaceUiController = createWorkspaceUiController({
   workspaceInsightsContent,
+  messagesDiv: document.getElementById('messages'),
+  onOpenSession: (id) => openSession(id, { closeSidebarOnApply: true }),
   getProjects: () => projects,
   getVisibleSessions: () => getVisibleSessions(),
   getCurrentSessionId: () => sessionState.currentSessionId,
@@ -635,6 +633,7 @@ const commandPickerController = createCommandPickerController({
     }
     send(payload);
   },
+  showToast: (message) => showToast(message),
   openAgyModelPicker: () => {
     if (!modelPickerController.isPanelOpen()) modelPickerController.open();
   },
@@ -723,6 +722,7 @@ const appLifecycleController = createAppLifecycleController({
   composeState,
   getPendingOutgoingMessage: () => pendingOutgoingMessage,
   retryPendingOutgoingMessage: (reason) => retryPendingOutgoingMessage(reason),
+  requiresSessionBeforeMessageSubmit: () => requiresSessionBeforeMessageSubmit(),
   sessionExportSnapshots,
   deepClone,
   maybeConfirmPendingOutgoingMessage: (messages) => maybeConfirmPendingOutgoingMessage(messages),
@@ -1125,12 +1125,20 @@ function sendMessage() {
   if (!isBlockingSessionLoad()) skills.prepareSend(submitPreparedMessage);
 }
 
+/** 普通发送和快捷消息立即发送共用首页拦截，避免拒绝后覆盖输入草稿。 */
+function canSubmitComposerMessage() {
+  if (isBlockingSessionLoad()) return false;
+  if (!requiresSessionBeforeMessageSubmit()) return true;
+  showToast('请先选择或新建会话，再发送这条消息。');
+  return false;
+}
+
 /** 仅确认过的技能来源随请求进入原有发送路径。 */
 function submitPreparedMessage(skillBindings?: SkillBinding[]) {
   const text = msgInput.value.trim();
   const isPlanModeActive = sessionState.currentMode === 'plan' && sessionState.currentAgent === 'claude';
   const hasRenderedMessages = !!document.querySelector('#messages .msg');
-  if ((!text && composeState.pendingAttachments.length === 0) || isBlockingSessionLoad()) return;
+  if ((!text && composeState.pendingAttachments.length === 0) || !canSubmitComposerMessage()) return;
   if ((composeState.isGenerating || sessionState.currentSessionRunning) && !isPlanModeActive) {
     if (canSteerAgent(sessionState.currentAgent) && sessionState.currentSessionId) {
       if (composeState.pendingAttachments.length > 0) {
@@ -1266,6 +1274,9 @@ function clearLoginPendingState() {
 
 // --- Event Listeners ---
 appLifecycleController.bindLoginHandlers();
+
+// 品牌按钮显式返回首页；会话管理器负责解除视图订阅并保留输入草稿。
+document.getElementById('home-btn')?.addEventListener('click', () => returnToHomeView());
 
 menuBtn.addEventListener('click', () => {
   sidebar.classList.contains('open') ? closeSidebar() : openSidebar();
@@ -1681,6 +1692,7 @@ setupSessionManager({
   highlightActiveSession: () => highlightActiveSession(),
   renderSessionList: () => renderSessionList(),
   closeSidebar: () => closeSidebar(),
+  closeGitPanel: () => closeGitPanel(),
   scrollToBottom: () => scrollToBottom(),
   buildWelcomeMarkup: (agent) => buildWelcomeMarkup(agent),
   setStatsDisplay: (msg) => setStatsDisplay(msg),

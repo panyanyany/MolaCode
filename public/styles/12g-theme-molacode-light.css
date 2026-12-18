@@ -1,8 +1,3 @@
-/* === 顶栏深浅主题一键切换图标显隐 === */
-.theme-toggle-btn .theme-icon-moon { display: none; }
-html[data-theme="molacode-light"] .theme-toggle-btn .theme-icon-sun { display: none; }
-html[data-theme="molacode-light"] .theme-toggle-btn .theme-icon-moon { display: block; }
-
 /* === MolaCode 亮色模式（三层色彩表面：低饱和鼠尾草侧栏 #DCE7DC × 暖浅羊皮纸画布 #F5F1E8 × 纯白浮动卡片 #FFFFFF） === */
 html[data-theme="molacode-light"] {
   color-scheme: light;

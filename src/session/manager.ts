@@ -55,6 +55,7 @@ import { confirmCachedSessionBaseline, handleServerMessage, rememberTerminalMess
 import { recordCompletionScrollStage } from '../ui/chat/completion-scroll-debug';
 import { restoreScrollBookmark } from '../ui/chat/scrollbar';
 import { resolveSessionPermissionMode } from './session-permission-mode';
+import { invalidatePendingSessionCreations } from './session-create-intent';
 import { createSessionViewState } from './session-view-state';
 import { runCachedSessionFocus } from './session-cached-focus';
 import { recordTraffic } from '../diagnostics/session-recorder';
@@ -91,6 +92,7 @@ let _renderPendingAttachments: (() => void) | null = null;
 let _highlightActiveSession: (() => void) | null = null;
 let _renderSessionList: (() => void) | null = null;
 let _closeSidebar: (() => void) | null = null;
+let _closeGitPanel: (() => void) | null = null;
 let _scrollToBottom: (() => void) | null = null;
 let _buildWelcomeMarkup: ((agent: string) => string) | null = null;
 let _setStatsDisplay: ((msg: any) => void) | null = null;
@@ -173,6 +175,7 @@ export function setupSessionManager(handlers: {
   highlightActiveSession: () => void;
   renderSessionList: () => void;
   closeSidebar: () => void;
+  closeGitPanel?: () => void;
   scrollToBottom: () => void;
   buildWelcomeMarkup: (agent: string) => string;
   setStatsDisplay: (msg: any) => void;
@@ -213,6 +216,7 @@ export function setupSessionManager(handlers: {
   _highlightActiveSession = handlers.highlightActiveSession;
   _renderSessionList = handlers.renderSessionList;
   _closeSidebar = handlers.closeSidebar;
+  _closeGitPanel = handlers.closeGitPanel ?? null;
   _scrollToBottom = handlers.scrollToBottom;
   _buildWelcomeMarkup = handlers.buildWelcomeMarkup;
   _setStatsDisplay = handlers.setStatsDisplay;
@@ -296,6 +300,11 @@ export function setCurrentSessionRunningState(isRunning: boolean): void {
 // ============================================================
 
 export function restoreInitialSession(agent?: string): void {
+  // 用户显式回到首页后，迟到的重连恢复不能把视图切回最近会话；整页刷新会重置该意图。
+  if (explicitHomeNavigationIntent) {
+    logSessionFlow('restore-initial:skip-explicit-home', { currentSessionId: sessionState.currentSessionId });
+    return;
+  }
   const selectedAgent = _getSelectedAgent?.() || 'claude';
   const targetAgent = agent ? String(agent) : selectedAgent;
   logSessionFlow('restore-initial:start', {
@@ -313,7 +322,7 @@ export function restoreInitialSession(agent?: string): void {
     const urlMeta = getSessionMeta(urlSessionId);
     if (urlMeta) {
       logSessionFlow('restore-initial:pick-url-session', { sessionId: urlSessionId });
-      openSession(urlSessionId);
+      openSession(urlSessionId, { navigationSource: 'initial_restore' });
       return;
     }
     // D4: 无效会话 ID 静默回退并清除 URL 参数。
@@ -328,7 +337,7 @@ export function restoreInitialSession(agent?: string): void {
       agent: lastOpenedMeta.agent || null,
       updated: lastOpenedMeta.updated || null,
     });
-    openSession(lastOpenedId);
+    openSession(lastOpenedId, { navigationSource: 'initial_restore' });
     return;
   }
 
@@ -340,7 +349,7 @@ export function restoreInitialSession(agent?: string): void {
       agent: lastMeta.agent || null,
       updated: lastMeta.updated || null,
     });
-    openSession(lastSessionId);
+    openSession(lastSessionId, { navigationSource: 'initial_restore' });
     return;
   }
 
@@ -355,7 +364,7 @@ export function restoreInitialSession(agent?: string): void {
       updated: mostRecent?.updated || null,
       count: allSessions.length,
     });
-    openSession(mostRecent.id);
+    openSession(mostRecent.id, { navigationSource: 'initial_restore' });
     return;
   }
 
@@ -367,7 +376,7 @@ export function restoreInitialSession(agent?: string): void {
 // Reset chat view (new/empty session state)
 // ============================================================
 
-export function resetChatView(agent?: string): void {
+export function resetChatView(agent?: string, options: { preserveComposer?: boolean; home?: boolean } = {}): void {
   const leaving = new Set([sessionState.currentSessionId, sessionView.target]);
   sessionView.select(null);
   if (connectionState.ws?.readyState === WebSocket.OPEN) {
@@ -409,8 +418,10 @@ export function resetChatView(agent?: string): void {
   sessionState.currentRuntimeCount = 0;
   composeState.isGenerating = false;
   composeState.pendingText = '';
-  composeState.pendingAttachments = [];
-  composeState.uploadingAttachments = [];
+  if (!options.preserveComposer) {
+    composeState.pendingAttachments = [];
+    composeState.uploadingAttachments = [];
+  }
   composeState.activeToolCalls.clear();
   _clearPreviewCode?.();
   const modeSelect = getModeSelect();
@@ -420,7 +431,7 @@ export function resetChatView(agent?: string): void {
   sessionState.currentMode = mode;
   if (modeSelect) modeSelect.value = mode;
   _updateAgentScopedUI?.();
-  if (chatTitle) chatTitle.textContent = '新会话';
+  if (chatTitle) chatTitle.textContent = '首页';
   _updateCwdBadge?.();
   if (messagesDiv) {
     getActiveVirtualMessageList()?.reset();
@@ -430,11 +441,52 @@ export function resetChatView(agent?: string): void {
     delete messagesDiv.dataset.renderSnapshotKey;
     delete messagesDiv.dataset.renderMessageCount;
     delete messagesDiv.dataset.renderLastIdentity;
+    if (options.home) messagesDiv.scrollTop = 0;
   }
   _setStatsDisplay?.(null);
   _renderPendingAttachments?.();
   _highlightActiveSession?.();
   _renderWorkspaceInsights?.();
+}
+
+/** 保存当前渲染正文的阅读位置，供切换缓存会话或回到首页后复用。 */
+function captureSessionScrollBookmark(sessionId: string | null | undefined): void {
+  if (!sessionId) return;
+  const messagesDiv = getMessagesDiv();
+  if (!messagesDiv) return;
+  const anchor = getActiveVirtualMessageList()?.getScrollAnchor(messagesDiv) ?? null;
+  sessionScrollOffsets.set(sessionId, {
+    bottomOffset: Math.max(0, messagesDiv.scrollHeight - messagesDiv.scrollTop),
+    ...(anchor ? { anchorKey: anchor.key, anchorOffset: anchor.offsetTop } : {}),
+    ...getSessionScrollContentKey(messagesDiv),
+  });
+}
+
+let explicitHomeNavigationIntent = false;
+let homeRequiresSessionBeforeSubmit = false;
+
+/** 首页留下的草稿只能在选中会话快照归属确认后提交。 */
+export function requiresSessionBeforeMessageSubmit(): boolean {
+  return homeRequiresSessionBeforeSubmit && !sessionState.currentSessionId;
+}
+
+/** 品牌入口的显式导航：解除旧会话视图，但不向运行时发送停止命令。 */
+export function returnToHomeView(): void {
+  explicitHomeNavigationIntent = true;
+  homeRequiresSessionBeforeSubmit = true;
+  invalidatePendingSessionCreations();
+  const activeLoad = sessionState.activeSessionLoad;
+  if (activeLoad?.sessionId) {
+    sessionLoadTiming.cancel(activeLoad.sessionId, activeLoad.loadRequestId);
+    cancelHttpSessionSnapshot(activeLoad.sessionId);
+  }
+  // 空视图会重置虚拟列表；先覆盖切换缓存会话时保存的旧阅读书签。
+  captureSessionScrollBookmark(sessionState.currentSessionId);
+  // 使本地缓存读取和异步加载回调失去当前导航身份，再复用统一的空视图收尾。
+  sessionOpenIntent += 1;
+  _closeSidebar?.();
+  _closeGitPanel?.();
+  resetChatView(_getSelectedAgent?.(), { preserveComposer: true, home: true });
 }
 
 // ============================================================
@@ -495,6 +547,9 @@ export function applySessionSnapshot(snapshot: any, options: any = {}): void {
     composeState.activeToolCalls.clear();
   }
   sessionState.currentSessionId = snapshot.sessionId;
+  if (homeRequiresSessionBeforeSubmit && snapshot.sessionId && sessionView.target === snapshot.sessionId) {
+    homeRequiresSessionBeforeSubmit = false;
+  }
   sessionState.loadedHistorySessionId = snapshot.sessionId;
   sessionState.currentHistoryTotal = Number.isFinite(snapshot.historyTotal) ? snapshot.historyTotal : ((snapshot.messages || []).length || 0);
   sessionState.currentHistoryBuffered = Number.isFinite(snapshot.historyBuffered) ? snapshot.historyBuffered : ((snapshot.messages || []).length || 0);
@@ -967,16 +1022,7 @@ function showCachedSession(
     progressive: true,
   });
   if (sessionState.currentSessionId && sessionState.currentSessionId !== sessionId) {
-    const messagesDiv = getMessagesDiv();
-    if (messagesDiv) {
-      const previousSessionId = sessionState.currentSessionId;
-      const anchor = getActiveVirtualMessageList()?.getScrollAnchor(messagesDiv) ?? null;
-      sessionScrollOffsets.set(previousSessionId, {
-        bottomOffset: Math.max(0, messagesDiv.scrollHeight - messagesDiv.scrollTop),
-        ...(anchor ? { anchorKey: anchor.key, anchorOffset: anchor.offsetTop } : {}),
-        ...getSessionScrollContentKey(messagesDiv),
-      });
-    }
+    captureSessionScrollBookmark(sessionState.currentSessionId);
   }
   clearSessionLoading();
   touchSessionCache(sessionId);
@@ -1031,9 +1077,27 @@ let sessionOpenIntent = 0;
 /** 内存无权威正文时先查本地；导航、登出或删除发生后，旧读取不能再切换视图。 */
 export function openSession(sessionId: string, options: any = {}): void {
   if (!sessionId) return;
+  const automaticSync = options.forceSync && options.context?.reason && !isUserInitiatedSessionNavigation(options);
+  if (explicitHomeNavigationIntent && automaticSync) {
+    logSessionFlow('open-session:skip-explicit-home', {
+      sessionId,
+      currentSessionId: sessionState.currentSessionId || null,
+      loadContextReason: options.context?.reason || null,
+    });
+    return;
+  }
+  // 普通打开入口（包括通知回跳）都代表用户选择，只有自动同步受首页意图保护。
+  explicitHomeNavigationIntent = false;
+  // 用户从会话列表明确选中目标后，旧新建回执不能再抢占；回执自身打开不算新选择。
+  const userSelectedSession = !automaticSync && options.navigationSource !== 'initial_restore'
+    && !options.sessionCreationReceipt;
+  const expiredCreation = userSelectedSession && invalidatePendingSessionCreations();
+  // 同目标重选通常快速返回；创建请求已改绑服务端时，旧确认不能再短路重绑。
+  if (expiredCreation && sessionView.target === sessionId) {
+    sessionView.invalidate();
+  }
   // 旧会话仍可见时，完成/校正/恢复事件可能按画面身份发起同步。
   const selectedTarget = sessionView.target;
-  const automaticSync = options.forceSync && options.context?.reason && !isUserInitiatedSessionNavigation(options);
   const stillOwnsView = selectedTarget && (selectedTarget === sessionState.activeSessionLoad?.sessionId
     || selectedTarget === sessionState.currentSessionId);
   if (automaticSync && stillOwnsView && selectedTarget !== sessionId) return;

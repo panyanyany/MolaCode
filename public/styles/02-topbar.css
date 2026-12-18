@@ -14,10 +14,23 @@
   z-index: 50;
 }
 .app-topbar-brand {
+  appearance: none;
   display: flex;
   align-items: center;
   gap: 8px;
   flex-shrink: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.app-topbar-brand:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 4px;
+  border-radius: 3px;
 }
 .topbar-project-wrap {
   position: absolute;
@@ -58,12 +71,6 @@
 }
 .topbar-project-btn:disabled {
   cursor: default;
-}
-.theme-toggle-btn {
-  display: none;
-}
-.theme-toggle-btn[hidden] {
-  display: none !important;
 }
 .topbar-project-icon {
   flex: 0 0 auto;

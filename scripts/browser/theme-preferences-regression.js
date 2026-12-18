@@ -183,7 +183,11 @@ async (page) => {
   await ready(page);
   assert(await page.locator('html').getAttribute('data-theme') === 'molacode', '新用户默认使用深色主题');
   assert(await page.locator('.brand-molacode').isVisible(), '显示 MolaCode 主题标识');
-  assert(await page.locator('#theme-toggle-btn').isVisible(), 'MolaCode 主题显示顶栏深浅切换按钮');
+  assert(await page.getByRole('button', { name: '返回首页' }).isVisible(), '品牌是可访问的首页按钮');
+  assert(await page.getByRole('button', { name: '返回首页' }).evaluate(button => {
+    button.focus();
+    return document.activeElement === button;
+  }), '品牌按钮可用键盘聚焦');
   assert(await page.locator('#sidebar').evaluate(el => el.getBoundingClientRect().width) === 244, '默认桌面侧栏收紧');
   assert(await page.evaluate(() => localStorage.getItem('webcoding-theme')) === null, '默认值没有误写为用户偏好');
   await verifyThemeVisuals(page, {
@@ -193,8 +197,12 @@ async (page) => {
     inputBg: 'rgb(43, 46, 42)',
   });
 
-  await page.locator('#theme-toggle-btn').click();
-  assert(await page.locator('html').getAttribute('data-theme') === 'molacode-light', '顶栏一键切换到亮色主题');
+  await page.locator('#settings-btn').click();
+  assert(await page.locator('#theme-select option[value="molacode"]').textContent().then(text => /深色/.test(text)), '设置清晰标注 MolaCode 深色主题');
+  assert(await page.locator('#theme-select option[value="molacode-light"]').textContent().then(text => /亮色/.test(text)), '设置清晰标注 MolaCode 亮色主题');
+  await page.locator('#theme-select').selectOption('molacode-light');
+  await page.locator('#settings-overlay .settings-close').click();
+  assert(await page.locator('html').getAttribute('data-theme') === 'molacode-light', '设置切换到亮色主题');
   await page.reload();
   await ready(page);
   assert(await page.locator('html').getAttribute('data-theme') === 'molacode-light', '刷新保留亮色主题');
@@ -208,13 +216,11 @@ async (page) => {
   await page.locator('#settings-btn').click();
   await page.locator('#theme-select').selectOption('localhost');
   assert(await page.locator('html').getAttribute('data-theme') === 'localhost', '极简主题仍可切换');
-  assert(await page.locator('#theme-toggle-btn').isHidden(), '极简主题下隐藏 MolaCode 深浅切换按钮');
   await page.locator('#theme-select').selectOption('default');
   await page.reload();
   await ready(page);
   assert(await page.locator('html').getAttribute('data-theme') === 'default', '刷新保留经典主题');
   assert(await page.locator('.brand-classic').isVisible(), '旧主题显示原有标识');
-  assert(await page.locator('#theme-toggle-btn').isHidden(), '经典主题下隐藏 MolaCode 深浅切换按钮');
   assert(await page.locator('#sidebar').evaluate(el => el.getBoundingClientRect().width) === 320, '旧主题使用原有侧栏宽度');
   await page.locator('#settings-btn').click();
   await page.locator('#theme-select').selectOption('molacode');
@@ -270,7 +276,7 @@ async (page) => {
       const rect = icon.getBoundingClientRect();
       return style.backgroundImage !== 'none' && Math.round(rect.width) === 14 && Math.round(rect.height) === 14;
     }), '手机助手头像 Agent 图标正常加载且尺寸为 14px');
-    for (const id of ['menu-btn', 'file-panel-btn', 'git-panel-btn', 'theme-toggle-btn', 'settings-btn', 'model-usage-btn',
+    for (const id of ['menu-btn', 'file-panel-btn', 'git-panel-btn', 'settings-btn', 'model-usage-btn',
       'chat-outline-btn', 'model-picker-btn', 'effort-control-btn', 'mode-control-btn', 'provider-control-btn',
       ...(supportsSpeech ? ['voice-input-btn'] : []), 'attach-btn', 'session-debug-toggle']) {
       const control = view.locator(`#${id}`);
@@ -344,7 +350,9 @@ async (page) => {
     }
     // 切换亮色模式验收移动端内边距未遭桌面规则覆写且深浅选中态更多按钮高对比。
     await view.setViewportSize({ width: 390, height: 844 });
-    await view.locator('#theme-toggle-btn').click();
+    await view.locator('#settings-btn').click();
+    await view.locator('#theme-select').selectOption('molacode-light');
+    await view.locator('#settings-overlay .settings-close').click();
     assert(await view.locator('html').getAttribute('data-theme') === 'molacode-light', '移动端可切换到亮色主题');
     assert(await view.evaluate(() => {
       const bubble = document.querySelector('.msg.assistant .msg-bubble');
@@ -353,7 +361,9 @@ async (page) => {
       return parseFloat(style.paddingLeft) === 10 && parseFloat(style.paddingRight) === 10
         && Math.abs(input.left - 6) <= 1 && Math.abs(innerWidth - input.right - 6) <= 1;
     }), '亮色移动端保留 10px 紧凑气泡内边距与 6px 浮动输入台边距');
-    await view.locator('#theme-toggle-btn').click();
+    await view.locator('#settings-btn').click();
+    await view.locator('#theme-select').selectOption('molacode');
+    await view.locator('#settings-overlay .settings-close').click();
 
     assert(await card.getByRole('button', { name: '关闭并停止' }).isVisible(), '移动端仍可停止原任务');
     const submit = card.getByRole('button', { name: '提交回答' });

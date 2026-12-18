@@ -35,6 +35,7 @@ type QuickMessagesControllerOptions = {
   input: HTMLTextAreaElement;
   autoResize: () => void;
   sendMessage: () => void;
+  canSendImmediately?: () => boolean;
 };
 
 const ACTIVE_GROUP_STORAGE_KEY = 'webcoding-quick-message-active-group';
@@ -330,6 +331,8 @@ export function createQuickMessagesController(options: QuickMessagesControllerOp
       chip.textContent = item.text.length > 50 ? `${item.text.slice(0, 50)}…` : item.text;
       chip.title = item.immediateSend ? `立即发送：${item.text}` : item.text;
       chip.addEventListener('click', () => {
+        // 首页或加载中的发送会被拒绝，先检查再覆盖用户草稿和附件对应的输入状态。
+        if (item.immediateSend && options.canSendImmediately && !options.canSendImmediately()) return;
         options.input.value = item.text;
         options.autoResize();
         if (item.immediateSend) {

@@ -1,11 +1,13 @@
 import { waitForSessionFocus } from './session-focus-attempts';
 import { beginSnapshotRequest } from './http-session-lifecycle';
+import { matchesConfirmedSessionNotificationVersion } from './session-notification-version';
 
 type FocusOptions = {
   sessionId: string;
   loadRequestId: string;
   updated: string | null | undefined;
   eventSequence?: number;
+  notificationVersion?: number;
   onCancelled(): void;
   isCurrent(): boolean;
   canSend?(): boolean;
@@ -16,15 +18,16 @@ type FocusOptions = {
 
 /** 统一版本判断；只比较服务端确认，不以侧边栏列表替代权威正文版本。 */
 export function getCachedFocusDecision(
-  cached: { updated?: unknown; eventSequence?: unknown },
+  cached: { updated?: unknown; eventSequence?: unknown; notificationVersion?: unknown },
   value: unknown,
 ) {
-  const focused = value as { updated?: unknown; eventSequence?: unknown; isRunning?: unknown } | null;
+  const focused = value as { updated?: unknown; eventSequence?: unknown; notificationVersion?: unknown; isRunning?: unknown } | null;
   const updated = focused?.updated;
   const sequenceChanged = typeof focused?.eventSequence === 'number' && typeof cached.eventSequence === 'number'
     && focused.eventSequence !== cached.eventSequence;
+  const notificationVersionChanged = !matchesConfirmedSessionNotificationVersion(cached.notificationVersion, focused?.notificationVersion);
   const reason = typeof updated !== 'string' || !updated ? 'unknown_version'
-    : updated !== cached.updated ? 'version_changed' : sequenceChanged ? 'sequence_changed'
+    : updated !== cached.updated ? 'version_changed' : notificationVersionChanged ? 'notification_version_changed' : sequenceChanged ? 'sequence_changed'
       : focused?.isRunning === true ? 'running' : 'current_window';
   return { current: reason === 'current_window', reason, focused };
 }

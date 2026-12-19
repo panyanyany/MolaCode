@@ -200,6 +200,13 @@ export function setupWsDispatch(handlers) {
           handlers.wsSend(ws, { type: 'error', message: 'focus_session handler unavailable' });
         }
         break;
+      case 'session_read':
+        if (typeof handlers.handleSessionRead === 'function') {
+          handlers.handleSessionRead(ws, msg.sessionId, msg.notificationVersion);
+        } else {
+          handlers.wsSend(ws, { type: 'error', message: 'session_read handler unavailable' });
+        }
+        break;
       case 'preload_session':
         if (typeof handlers.handlePreloadSession === 'function') {
           handlers.handlePreloadSession(ws, msg.sessionId, msg);

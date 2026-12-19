@@ -105,6 +105,27 @@ test('HTTP 会话快照拒绝未认证、非法 ID 和未知会话', () => {
   }
 });
 
+test('阅读确认复用正文 ETag，新结果即使同时间戳也必须返回新窗口', () => {
+  const session = { id: 'session-a', agent: 'claude', messages: [{ role: 'assistant', content: '结果' }],
+    notificationVersion: 3, readVersion: 2 };
+  const { deps } = createDeps(new Map(), { loadSession: () => session });
+  const api = setupSessionHttpSnapshot(deps as any);
+  const request = (etag?: string) => {
+    const res = createResponse();
+    const req = createRequest({ authorization: 'Bearer token-a', 'if-none-match': etag });
+    api.handleSessionSnapshotRequest(req, res, new URL(req.url));
+    return res;
+  };
+  const first = JSON.parse(request().body);
+  assert.equal(first.snapshot.hasUnread, true);
+  session.readVersion = 3;
+  assert.equal(request(first.etag).status, 304);
+  session.notificationVersion = 4;
+  const next = request(first.etag);
+  assert.equal(next.status, 200);
+  assert.equal(JSON.parse(next.body).snapshot.notificationVersion, 4);
+});
+
 test('HTTP 会话快照 ETag 稳定且排除 loadRequestId', () => {
   const { deps } = createDeps();
   const api = setupSessionHttpSnapshot(deps as any);

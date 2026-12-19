@@ -149,6 +149,21 @@
   font-weight: 700;
   line-height: 1.2;
 }
+/* 红点依附现有计数，项目折叠时也能看到，数量变化不挤压项目名称。 */
+.project-group.has-unread .project-group-count {
+  position: relative;
+}
+.project-group.has-unread .project-group-count::after {
+  content: '';
+  position: absolute;
+  top: -2px;
+  right: -2px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--danger);
+  pointer-events: none;
+}
 .project-group-name {
   display: block;
   font-family: var(--font-mono);

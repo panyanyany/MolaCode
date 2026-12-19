@@ -5,6 +5,7 @@ import { buildSessionMessageWindow } from './session-message-window';
 import { buildSessionTransportWindow } from './session-transport-window';
 import { projectSessionSettings } from './session-settings';
 import type { AgySessionOptions } from '../src/shared/agy-session-options';
+import { getSessionReadState } from './session-read-state';
 
 type SessionLike = Record<string, any> | null | undefined;
 type RuntimeEntry = Record<string, any>;
@@ -125,6 +126,7 @@ export function createSessionSnapshotBuilder(deps: SnapshotBuilderDeps) {
       totalCost: session1.totalCost || 0,
       totalUsage: session1.totalUsage || null,
       updated: session1.updated,
+      ...getSessionReadState(session1),
       eventSequence: session1.eventSequence || 0,
       isRunning: deps.activeProcesses.has(session1.id),
       ...(activeEntry ? { turnModel: projectTurnModel(activeEntry) } : {}),

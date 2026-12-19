@@ -87,6 +87,14 @@ test('steer 使用独立的 WebSocket 消息分发入口', () => {
   assert.deepEqual(calls, ['session-3:追加约束']);
 });
 
+test('session_read 转发通知版本给服务端确认处理器', () => {
+  const calls: unknown[][] = [];
+  const dispatch = setupWsDispatch({ handleSessionRead: (...args: unknown[]) => calls.push(args) });
+  const socket = {};
+  dispatch(socket, { type: 'session_read', sessionId: 'session-9', notificationVersion: 7 });
+  assert.deepEqual(calls, [[socket, 'session-9', 7]]);
+});
+
 test('历史分页请求透传 requestSeq 以关联迟到响应', () => {
   const calls: unknown[][] = [];
   const dispatch = setupWsDispatch({

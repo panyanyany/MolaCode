@@ -96,3 +96,62 @@ test('重连清除旧确认，HTTP失败后必须取得新连接的版本', asyn
     assert.equal(loads, 1);
   } finally { resetHttpSessionSnapshotCache(); }
 });
+
+test('同时间同序号但通知版更新时，HTTP失败后的 focus 确认不能复用旧正文', async () => {
+  resetHttpSessionSnapshotCache();
+  let calls = 0, unchanged = 0, loads = 0;
+  const settled = deferred<void>();
+  try {
+    requestHttpSessionSnapshot({ sessionId: 'notification-rebound', loadRequestId: 'request', authToken: 'token',
+      hasAuthoritativeContent: () => true,
+      cachedVersion: { updated: 'same-time', eventSequence: 7, notificationVersion: 3 },
+      isCurrent: () => true, canReuseCachedVersion: () => true,
+      fetchJson: async () => { throw new TypeError('network'); }, sendFocus: () => {},
+      waitForFocusAck: async () => {
+        calls++;
+        return { updated: 'same-time', eventSequence: 7, notificationVersion: 4, isRunning: false };
+      },
+      apply: () => assert.fail('旧正文不能被确认为当前'),
+      fallback: () => { loads++; settled.resolve(); },
+      onNotChanged: () => { unchanged++; settled.resolve(); },
+    });
+    await settled.promise;
+    assert.equal(calls, 1, '已有的权威 focus 确认足以发现通知版变化');
+    assert.equal(unchanged, 0);
+    assert.equal(loads, 1);
+  } finally { resetHttpSessionSnapshotCache(); }
+});
+
+test('重连 focus 通知版比 HTTP 正文更新时要求再次校验正文', async () => {
+  resetHttpSessionSnapshotCache();
+  const { resumeHttpSessionDownload } = await import('../../src/session/http-session-loader');
+  let calls = 0, revalidations = 0;
+  const logs: string[] = [];
+  const firstAck = deferred<void>(), secondAck = deferred<void>(), response = deferred<Response>(), settled = deferred<void>();
+  try {
+    requestHttpSessionSnapshot({ sessionId: 'notification-reconnect', loadRequestId: 'request', authToken: 'token',
+      hasAuthoritativeContent: () => true, isCurrent: () => true,
+      fetchJson: async () => response.promise, sendFocus: () => {},
+      waitForFocusAck: async () => {
+        calls++;
+        if (calls === 1) { firstAck.resolve(); return { updated: 'same-time', eventSequence: 7, notificationVersion: 3 }; }
+        secondAck.resolve();
+        return { updated: 'same-time', eventSequence: 7, notificationVersion: 4 };
+      },
+      apply: () => ({ outcome: 'applied', ownsRepresentation: () => true }), fallback: () => assert.fail('不得降级'),
+      onRevalidationRequired: () => { revalidations++; settled.resolve(); },
+      log: event => logs.push(event),
+    });
+    await firstAck.promise;
+    assert.equal(resumeHttpSessionDownload('notification-reconnect', 'token', true), 'request');
+    await secondAck.promise;
+    response.resolve(new Response(JSON.stringify({ ok: true, snapshot: {
+      sessionId: 'notification-reconnect', loadRequestId: 'request', authoritative: true,
+      updated: 'same-time', eventSequence: 7,
+      notificationVersion: 3, messages: [], historyTotal: 0, historyBuffered: 0,
+    } }), { status: 200 }));
+    const didRevalidate = await Promise.race([settled.promise.then(() => true), new Promise<boolean>(resolve => setTimeout(() => resolve(false), 1500))]);
+    assert.equal(didRevalidate, true, `事件: ${logs.join(', ')}`);
+    assert.equal(revalidations, 1);
+  } finally { resetHttpSessionSnapshotCache(); }
+});

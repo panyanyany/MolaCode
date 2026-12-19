@@ -163,6 +163,7 @@ const SILENT_DISCONNECT_MESSAGE_TYPES = new Set([
   'preload_session',
   'list_sessions',
   'session_event_ack',
+  'session_read',
   'ping',
   'auth',
   'get_projects_git_status',

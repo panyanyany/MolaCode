@@ -25,6 +25,8 @@ const suites = {
   'session-ready-window-regression.js': ['session-traffic-fixture.ts', 8127],
   'session-loading-regression.js': ['session-loading-fixture.ts', 8126],
   'session-network-recovery-regression.js': ['session-traffic-fixture.ts', 8127],
+  'session-read-state-regression.js': ['session-traffic-fixture.ts', 8127],
+  'session-read-terminal-regression.js': ['session-traffic-fixture.ts', 8127],
   'session-large-cache-regression.js': ['session-loading-fixture.ts', 8126],
   'user-input-regression.js': ['user-input-fixture.ts', 8136],
   'user-input-presentation-regression.js': ['user-input-fixture.ts', 8136],

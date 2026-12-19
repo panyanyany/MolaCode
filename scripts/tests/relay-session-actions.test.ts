@@ -147,6 +147,39 @@ test("停止动作使用180秒预算", async () => {
   assert.equal(calls[0][2], 180000);
 });
 
+test("停止菜单绑定运行中的原生会话身份并标记用户意图", async () => {
+  const sent: any[] = [];
+  const active: any = { agent: "relay", relaySessionId: id };
+  const calls: any[] = [];
+  const actions = setupRelaySessionActions({
+    loadSession: () => ({ agent: "relay", cwd: process.cwd() }),
+    activeProcesses: new Map([["web", active]]),
+    getRuntimeSessionState: () => ({ entry: { runtimeId: id, runtimeFingerprint: RELAY_FINGERPRINT } }),
+    wsSend: (_ws: any, message: any) => sent.push(message),
+    run: async (...args: any[]) => { calls.push(args); assert.equal(active.userAbortRequested, true); return { stopped: true }; },
+  });
+  await actions.handleRelaySessionAction({}, { sessionId: "web", action: "stop" });
+  assert.equal(calls.length, 1);
+  assert.equal(active.userAbortRequested, true);
+  active.relaySessionId = "another";
+  await actions.handleRelaySessionAction({}, { sessionId: "web", action: "stop" });
+  assert.equal(calls.length, 1);
+  assert.equal(sent.at(-1).type, "relay_session_error");
+});
+
+test("停止菜单CLI失败时回滚本次用户停止标记", async () => {
+  const active: any = { agent: "relay", relaySessionId: id };
+  const actions = setupRelaySessionActions({
+    loadSession: () => ({ agent: "relay", cwd: process.cwd() }),
+    activeProcesses: new Map([["web", active]]),
+    getRuntimeSessionState: () => ({ entry: { runtimeId: id, runtimeFingerprint: RELAY_FINGERPRINT } }),
+    wsSend: () => {},
+    run: async () => { throw new Error("stop rejected"); },
+  });
+  await actions.handleRelaySessionAction({}, { sessionId: "web", action: "stop" });
+  assert.equal(active.userAbortRequested, false);
+});
+
 test("打开和刷新只读导入用户与助手，不调用开发模型", async () => {
   const { importRelayReadHistory } =
     await import("../../srv/relay-session-history");

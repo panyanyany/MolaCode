@@ -67,6 +67,8 @@ export interface WsSessionInfoMessage {
   cwd?: string;
   isRunning?: boolean;
   hasUnread?: boolean;
+  notificationVersion?: number;
+  readVersion?: number;
   messages: ChatMessage[];
   historyTotal?: number;
   historyBuffered?: number;
@@ -204,6 +206,8 @@ export interface SessionMeta {
   cwd?: string;
   isRunning?: boolean;
   hasUnread?: boolean;
+  notificationVersion?: number;
+  readVersion?: number;
   flagged?: boolean;
   updatedAt?: number;
   createdAt?: number;

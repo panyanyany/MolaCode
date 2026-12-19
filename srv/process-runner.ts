@@ -348,7 +348,8 @@ export function setupProcessRunner(deps) {
     nativeHistoryGc,
     publish(session) {
       for (const client of getAuthenticatedClients()) {
-        wsSend(client, { type: 'session_cleared', sessionId: session.id });
+        wsSend(client, { type: 'session_cleared', sessionId: session.id,
+          notificationVersion: session.notificationVersion, readVersion: session.readVersion, hasUnread: session.hasUnread });
       }
       const synchronized = broadcastSessionSnapshot(session, null, { authoritative: true, replaceMessages: true });
       broadcastSessionListForSession(session.id);

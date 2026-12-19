@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { realpath } from "node:fs/promises";
 import { RELAY_FINGERPRINT, relayResume } from "./relay-session-link";
+import { markUserAbort } from "./process-user-abort";
 export const RELAY_STOP_TIMEOUT_MS = 180000;
 const uuid =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -93,6 +94,7 @@ export function setupRelaySessionActions(deps: any) {
       action,
       ...(msg.requestId ? { requestId: msg.requestId } : {}),
     };
+    let rollbackAbort: (() => void) | null = null;
     try {
       if (msg.requestId && !uuid.test(msg.requestId))
         throw new Error("请求编号无效");
@@ -115,6 +117,12 @@ export function setupRelaySessionActions(deps: any) {
       } else {
         id = relayResume(state?.entry)!;
         if (!id) throw new Error("尚未打开中转沙箱会话");
+      }
+      if (action === "stop") {
+        const active = deps.activeProcesses?.get(sessionId);
+        if (active && (active.agent !== "relay" || active.relaySessionId !== id))
+          throw new Error("当前运行身份已改变，未停止中转沙箱会话");
+        if (active) rollbackAbort = markUserAbort(active, () => deps.activeProcesses?.get(sessionId) === active);
       }
       if (deps.isSessionClearing?.(sessionId))
         throw new Error("网页会话正在清理，请稍后操作");
@@ -191,6 +199,7 @@ export function setupRelaySessionActions(deps: any) {
         result,
       });
     } catch (error) {
+      rollbackAbort?.();
       deps.wsSend(ws, {
         type: "relay_session_error",
         ...response,

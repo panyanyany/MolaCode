@@ -4,6 +4,7 @@ import test from 'node:test';
 import { projectAgyRuntimeEvent } from '../../srv/agy-runtime';
 import { toolStateLabel, toolStateClass, toolGroupSummaryText } from '../../src/ui/chat/tool-model';
 import { createProcessFinalizer } from '../../srv/process-finalizer';
+import { createProcessMessageHandler } from '../../srv/process-message-handler';
 
 function createBase(entryExtras: Record<string, any> = {}, depOverrides: Record<string, any> = {}) {
   const viewer: any = { readyState: 1 };
@@ -117,13 +118,16 @@ test('successful codex turn is split, persisted, and broadcast', () => {
     && message.messageId === 'assistant-message-1'
   )));
   assert.equal(session.hasUnread, true);
+  assert.equal(session.notificationVersion, 1);
+  assert.equal(session.readVersion, 0);
   assert.equal(viewer.sent.filter((message: any) => message.type === 'done').length, 1);
 });
 
-test('runtime failure appends one retryable system message', () => {
-  const { calls, entry, finalizer, session, pendingCompactRetries } = createBase({
+test('runtime failure appends one retryable system message and advances unread version with a viewer', () => {
+  const { calls, entry, finalizer, session, pendingCompactRetries, viewer } = createBase({
     lastError: 'remote compaction failed',
   }, { isCodexCompactFailure: () => true });
+  viewer.sent = [];
   session.messages[0].messageId = 'source-message';
   pendingCompactRetries.set('session-1', { sourceMessageId: 'source-message', autoRetryCount: 0 });
 
@@ -135,6 +139,18 @@ test('runtime failure appends one retryable system message', () => {
   assert.equal(systemMessages[0].retryAction.type, 'codex_compact_retry');
   assert.equal(systemMessages[0].retryAction.sourceMessageId, 'source-message');
   assert.equal(calls.saved, 1);
+  assert.equal(session.hasUnread, true);
+  assert.equal(session.notificationVersion, 1);
+  assert.equal(session.readVersion, 0);
+  assert.ok(viewer.sent.some((message: any) => message.type === 'error'));
+});
+
+test('主动停止不推进未读版本', () => {
+  const h = createBase({ userAbortRequested: true, lastError: 'stopped' });
+  h.finalizer.finalizeProcess(h.entry, 1, 'SIGTERM', 'stopped');
+  assert.equal(h.session.notificationVersion, undefined);
+  assert.equal(h.session.readVersion, undefined);
+  assert.equal(h.session.hasUnread, undefined);
 });
 
 test('正常退出但没有输出时补一条可见提示，而不是静默收尾', () => {
@@ -185,6 +201,127 @@ test('context limit schedules automatic compact once', () => {
   assert.equal(retry?.autoRetryCount, 1);
   assert.ok(viewer.sent.some((message: any) => message.type === 'system_message' && message.message === 'auto start'));
   assert.deepEqual(handledMessages.map((message: any) => message.text), ['/compact']);
+  assert.equal(base.session.notificationVersion, undefined, '安排中的自动 compact 不生成终态提醒');
+});
+
+test('自动 compact 同步拒绝后补记一次失败并清理对应重试状态', () => {
+  const base = createBase({ lastError: 'context window exceeds maximum length', fullText: 'context window exceeds maximum length' });
+  const retry = { reason: 'normal', autoRetryCount: 0 };
+  base.pendingCompactRetries.set('session-1', retry);
+  const finalizer = createProcessFinalizer({
+    ...base.deps,
+    isContextLimitError: () => true,
+    handleMessage: () => ({ accepted: false, persisted: false, reason: 'OpenCode 当前不支持 /compact。' }),
+  });
+  base.viewer.sent = [];
+  finalizer.finalizeProcess(base.entry, 1, null, 'context window exceeds maximum length');
+  assert.equal(base.pendingCompactRetries.has('session-1'), false);
+  assert.equal(base.session.notificationVersion, 1);
+  assert.match(base.session.messages.at(-1).content, /自动重试未能启动/);
+  assert.equal(base.viewer.sent.filter((message: any) => message.type === 'system_message' && /自动重试未能启动/.test(message.message)).length, 1);
+});
+
+test('自动技能校验异步拒绝后补记失败并清理重试状态', async () => {
+  const base = createBase({ lastError: 'context window exceeds maximum length', fullText: 'context window exceeds maximum length' });
+  base.pendingCompactRetries.set('session-1', { reason: 'normal', autoRetryCount: 0 });
+  const finalizer = createProcessFinalizer({ ...base.deps,
+    isContextLimitError: () => true,
+    handleMessage: () => Promise.resolve({ accepted: false, persisted: false, reason: '技能来源校验失败' }),
+  });
+  base.viewer.sent = [];
+  finalizer.finalizeProcess(base.entry, 1, null, 'context window exceeds maximum length');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(base.pendingCompactRetries.has('session-1'), false);
+  assert.equal(base.session.notificationVersion, 1);
+  assert.match(base.session.messages.at(-1).content, /技能来源校验失败/);
+});
+
+test('自动技能校验迟到拒绝遇到新运行时不改状态', async () => {
+  const base = createBase({ lastError: 'context window exceeds maximum length', fullText: 'context window exceeds maximum length' });
+  const retry = { reason: 'normal', autoRetryCount: 0 };
+  base.pendingCompactRetries.set('session-1', retry);
+  let rejectSubmission!: (result: any) => void;
+  const finalizer = createProcessFinalizer({ ...base.deps,
+    isContextLimitError: () => true,
+    handleMessage: () => new Promise(resolve => { rejectSubmission = resolve; }),
+  });
+  base.viewer.sent = [];
+  finalizer.finalizeProcess(base.entry, 1, null, 'context window exceeds maximum length');
+  const scheduledRetry = base.pendingCompactRetries.get('session-1');
+  const nextEntry = { sessionId: 'session-1' } as any;
+  base.deps.activeProcesses.set('session-1', nextEntry);
+  rejectSubmission({ accepted: false, persisted: false, reason: '技能来源已失效' });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(base.session.notificationVersion, undefined);
+  assert.equal(base.pendingCompactRetries.get('session-1'), scheduledRetry);
+  assert.equal(base.session.messages.some((message: any) => /自动重试未能启动/.test(message.content || '')), false);
+});
+
+test('真实消息处理器启动拒绝保留重试身份并补发终态失败', () => {
+  const base = createBase();
+  const source = base.session.messages[0];
+  source.messageId = 'source-message';
+  base.pendingCompactRetries.set('session-1', {
+    sourceMessageId: source.messageId, reason: 'auto', autoRetryCount: 1, mode: 'yolo',
+  });
+  base.deps.pendingSlashCommands.set('session-1', { kind: 'compact' });
+  const expectedRetry = base.pendingCompactRetries.get('session-1');
+  let spawnAttempts = 0;
+  const handler = createProcessMessageHandler({
+    activeProcesses: base.deps.activeProcesses,
+    pendingSlashCommands: base.deps.pendingSlashCommands,
+    pendingCompactRetries: base.pendingCompactRetries,
+    maxMessageAttachments: 4,
+    wsSessionMap: new Map([[base.viewer, 'session-1']]),
+    loadSession: base.deps.loadSession,
+    saveSession: base.deps.saveSession,
+    sendSessionList: () => {},
+    getSessionAgent: () => 'codex',
+    sessionModelLabel: () => 'model',
+    buildSessionRuntimeMeta: () => ({}),
+    getRuntimeSessionId: () => 'runtime-1',
+    wsSend: base.deps.wsSend,
+    resolveMessageAttachments: (attachments: any[]) => attachments,
+    runDir: () => '/tmp/run', outputPath: () => '/tmp/run/output', errorPath: () => '/tmp/run/error',
+    pidPath: () => '/tmp/run/pid', addViewer: () => {},
+    broadcastSessionSnapshot: () => {}, broadcastSessionListForSession: () => {},
+    broadcastRunningSessionStart: () => {}, handleSlashCommand: () => {},
+    buildSpawnSpecForAgent: () => {
+      spawnAttempts += 1;
+      assert.equal(base.pendingCompactRetries.get('session-1'), expectedRetry, '同次重放在真实处理器复制时保留原记录身份');
+      return { error: '启动参数拒绝' };
+    },
+    startCodexAppServerTurn: () => false,
+    runtimeConsumesPreparedInput: () => false, startOutputPolling: () => {}, finalizeProcess: () => {},
+    logReplyHistoryServer: () => {}, compactStartMessage: () => 'compact',
+    buildStreamingEntry: () => base.entry, collectLiveSessionViewers: () => [base.viewer],
+  } as any).handleMessage;
+  const finalizer = createProcessFinalizer({ ...base.deps, handleMessage: handler });
+  base.viewer.sent = [];
+  finalizer.finalizeProcess(base.entry, 0, null, '');
+  assert.equal(spawnAttempts, 1);
+  assert.equal(base.pendingCompactRetries.has('session-1'), false);
+  assert.equal(base.deps.pendingSlashCommands.has('session-1'), false);
+  assert.equal(base.session.notificationVersion, 1);
+  assert.match(base.session.messages.at(-1).content, /启动参数拒绝/);
+});
+
+test('用户停止压缩回合后不调用真实消息处理器重放', () => {
+  const base = createBase({ userAbortRequested: true });
+  const source = base.session.messages[0];
+  source.messageId = 'source-message';
+  base.pendingCompactRetries.set('session-1', { sourceMessageId: source.messageId, reason: 'auto', autoRetryCount: 1 });
+  base.deps.pendingSlashCommands.set('session-1', { kind: 'compact' });
+  let submissions = 0;
+  const finalizer = createProcessFinalizer({
+    ...base.deps,
+    handleMessage: () => { submissions += 1; return { accepted: true, sessionId: 'session-1' }; },
+  });
+  finalizer.finalizeProcess(base.entry, 0, 'SIGTERM', 'stopped');
+  assert.equal(submissions, 0);
+  assert.equal(base.pendingCompactRetries.has('session-1'), false);
+  assert.equal(base.deps.pendingSlashCommands.has('session-1'), false);
+  assert.equal(base.session.notificationVersion, undefined);
 });
 
 function activeProcessesHas(deps: any, sessionId: string) {
@@ -317,6 +454,31 @@ test('压缩后原始消息已不存在时不以新消息或缓存文本替代',
   h.pendingCompactRetries.set(h.session.id, { sourceMessageId: 'deleted', text: '过期的原文' });
   h.finalizer.finalizeProcess(h.entry, 0, null, '');
   assert.equal(h.pendingCompactRetries.has(h.session.id), false);
+  assert.equal(h.session.notificationVersion, 1, '找不到原消息时不应吞掉终态提醒');
+});
+
+test('自动续跑耗尽后真正失败仍推进未读版本', () => {
+  const h = createBase({ lastError: 'context window exceeds maximum length' }, {
+    isContextLimitError: () => true,
+  });
+  h.session.messages[0].messageId = 'source';
+  h.pendingCompactRetries.set(h.session.id, { sourceMessageId: 'source', reason: 'auto', autoRetryCount: 2 });
+  h.finalizer.finalizeProcess(h.entry, 1, null, 'context window exceeds maximum length');
+  assert.equal(h.session.notificationVersion, 1);
+  assert.equal(h.session.readVersion, 0);
+  assert.equal(h.session.hasUnread, true);
+});
+
+test('终态持久化与广播先于失败错误消息发送', () => {
+  const order: string[] = [];
+  const h = createBase({ lastError: 'boom' }, {
+    saveSession: () => order.push('save'),
+    broadcastSessionSnapshot: () => { order.push('snapshot'); },
+    wsSend: (_target: any, message: any) => { order.push(message.type); },
+  });
+  h.finalizer.finalizeProcess(h.entry, 1, null, 'boom');
+  assert.ok(order.indexOf('save') < order.indexOf('snapshot'));
+  assert.ok(order.indexOf('snapshot') < order.indexOf('error'));
 });
 
 test('恢复同一输入后再次压缩丢失提示，停止自动重放并保留待续接状态', () => {

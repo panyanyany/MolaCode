@@ -7,6 +7,7 @@ import type { SessionSqliteStore } from './session-sqlite-store';
 import { attachmentMetaPath, resolveAttachmentStoragePath } from './attachment-store';
 import { validateNativeHistoryTargets } from './agent-history';
 import { createNativeHistoryGc, type NativeHistoryGc } from './native-history-gc';
+import { clearSessionUnread } from './session-read-state';
 
 interface ClearDependencies {
   contextReset: SessionContextReset;
@@ -73,6 +74,7 @@ export function createSessionClearer(deps: ClearDependencies) {
         },
         apply(current) {
           current.messages = [];
+          clearSessionUnread(current);
           delete current.importedRolloutPath;
           delete current.pendingThreadCarryover;
         },

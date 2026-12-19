@@ -147,3 +147,48 @@ test('已有权威正文时，随后的 preview 不降级内容权威', async ()
   assert.equal(getSessionContentAuthority('session-preserve'), 'authoritative');
   assert.equal(getSessionCacheAssessment('session-preserve').windowReady, true, '保留正文时也保留最新窗口资格');
 });
+
+test('预览提前合并后写缓存仍保留原正文 ETag，换正文后清除旧 ETag', async () => {
+  installBrowserMocks();
+  const { normalizeSessionSnapshot, cacheSessionSnapshot, getSessionCacheValidator } = await import('../../src/session/cache');
+  const { mergeSnapshotMetadataPreservingMessagesWithResult } = await import('../../src/ws/handlers');
+  const { getSnapshotBodyPreservationReason } = await import('../../src/session/history-window-policy');
+  const { sessionState } = await import('../../src/state');
+  const sessionId = 'preview-preserved-etag';
+  sessionState.sessions = [{ id: sessionId, title: 't', agent: 'opencode', updated: 'body-v1', hasUnread: false, isRunning: false }] as any;
+  sessionState.sessionCache = new Map();
+
+  const full = normalizeSessionSnapshot({
+    sessionId, agent: 'opencode', authoritative: true, replaceMessages: true,
+    messages: [
+      { role: 'user', content: '问题', clientMessageId: 'u1' },
+      { role: 'assistant', content: '完整正文'.repeat(100), messageId: 'a1' },
+    ],
+    historyBuffered: 2, historyTotal: 2, historyPending: false, updated: 'body-v1', eventSequence: 5,
+  });
+  cacheSessionSnapshot(full, { etag: '"body-v1"' });
+
+  const rawPreview = {
+    sessionId, agent: 'opencode', preloadOnly: true, projection: 'preview',
+    messages: [{ role: 'assistant', content: '另一条截断预览', messageId: 'preview-only' }],
+    historyBuffered: 1, historyTotal: 3, historyPending: true, updated: 'body-v1', eventSequence: 5,
+  };
+  // 真实预加载先 normalize；无法对齐时它已提前保留旧正文并还原投影。
+  const rawPreservationReason = getSnapshotBodyPreservationReason(full, rawPreview);
+  assert.equal(rawPreservationReason, 'lossy_preview');
+  const normalizedPreview = normalizeSessionSnapshot(rawPreview);
+  assert.deepEqual(normalizedPreview.messages, full.messages);
+  assert.equal(normalizedPreview.projection, null);
+  const merged = mergeSnapshotMetadataPreservingMessagesWithResult(normalizedPreview, rawPreservationReason);
+  assert.equal(merged.bodyPreservationReason, 'lossy_preview');
+  cacheSessionSnapshot(merged.snapshot, { bodyPreservationReason: merged.bodyPreservationReason });
+  assert.equal(getSessionCacheValidator(sessionId), '"body-v1"');
+
+  const replacement = normalizeSessionSnapshot({
+    sessionId, agent: 'opencode', authoritative: true, replaceMessages: true,
+    messages: [{ role: 'assistant', content: '真实的新正文', messageId: 'a2' }],
+    historyBuffered: 1, historyTotal: 1, historyPending: false, updated: 'body-v2', eventSequence: 6,
+  }, { preferIncomingMessages: true });
+  cacheSessionSnapshot(replacement);
+  assert.equal(getSessionCacheValidator(sessionId), null, 'ETag 不得跨到实际替换后的正文');
+});

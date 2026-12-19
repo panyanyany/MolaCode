@@ -1,3 +1,5 @@
+import type { SessionMeta } from '../types';
+import type { CachedSessionSnapshot } from '../session/session-cache-types';
 import type { ChatMessage, ChatTextDelta } from '../ui/chat/types';
 import { chatImageCache } from '../ui/chat/generated-image-cache';
 import { beginCompletionScrollTrace, recordCompletionScrollStage } from '../ui/chat/completion-scroll-debug';
@@ -61,15 +63,16 @@ import { SessionSynchronizer, type SessionSyncResult, type SessionSyncStatus } f
 import { decideSessionSnapshotApplication } from '../session/snapshot-sequence';
 import { shouldPreserveStreamingSnapshot } from '../session/session-snapshot-policy';
 import { hasUnrenderedSnapshotUserMessages } from '../ui/chat/dom';
-import { mergeSnapshotHistoryWindow } from '../session/history-window-policy';
+import { retainedBodyReadState, getSnapshotBodyPreservationReason, mergeSnapshotHistoryWindow } from '../session/history-window-policy';
 import { resolveSnapshotWritePolicy } from '../session/snapshot-write-policy';
 import { logProjectRemoveDebug } from '../ui/project-remove-debug';
 import { createSessionSyncRecovery, type SnapshotApplicationResult } from '../session/session-sync-recovery';
 import { isAssistantLifecycleEvent } from '../session/message-protocol';
 import { matchesSessionLoad } from '../session/session-load-identity';
 import { setupRelaySessionControls } from "../ui/relay-session-controls";
-import { showSidebarContextMenu } from "../ui/sidebar";
+import { showSidebarContextMenu, updateSessionUnreadPresentation } from "../ui/sidebar";
 import { consumeSessionCreationIntent } from '../session/session-create-intent';
+import { projectUnread, mergeUnreadState, type UnreadVersion } from '../session/unread-state';
 let relayControls: ReturnType<typeof setupRelaySessionControls> | undefined;
 // ---------------------------------------------------------------------------
 // DI interface
@@ -412,12 +415,26 @@ function summarizeSessionSnapshotDecision(sessionId: string, incomingSnapshot: a
   };
 }
 
-export function mergeSnapshotMetadataPreservingMessages(incomingSnapshot: any): any {
+export function mergeSnapshotMetadataPreservingMessagesWithResult(
+  incomingSnapshot: CachedSessionSnapshot,
+  originalBodyPreservationReason: ReturnType<typeof getSnapshotBodyPreservationReason> = null,
+): {
+  snapshot: CachedSessionSnapshot;
+  bodyPreservationReason: ReturnType<typeof getSnapshotBodyPreservationReason>;
+} {
   const sessionId = String(incomingSnapshot?.sessionId || '').trim();
-  const cached = sessionId ? (stateSessionState.sessionCache.get(sessionId) as any)?.snapshot : null;
-  if (!cached?.messages) return incomingSnapshot;
+  const cached = sessionId ? stateSessionState.sessionCache.get(sessionId)?.snapshot : null;
+  if (!cached?.messages) return { snapshot: incomingSnapshot, bodyPreservationReason: null };
   // 替换语义、历史进度计算和“是否保留旧消息”统一由历史窗口策略决定。
-  return mergeSnapshotHistoryWindow(cached, incomingSnapshot);
+  return {
+    snapshot: mergeSnapshotHistoryWindow(cached, incomingSnapshot) as CachedSessionSnapshot,
+    bodyPreservationReason: originalBodyPreservationReason
+      || getSnapshotBodyPreservationReason(cached, incomingSnapshot),
+  };
+}
+
+export function mergeSnapshotMetadataPreservingMessages(incomingSnapshot: CachedSessionSnapshot): CachedSessionSnapshot {
+  return mergeSnapshotMetadataPreservingMessagesWithResult(incomingSnapshot).snapshot;
 }
 
 export function setupMessageHandlers(deps: MessageHandlerDeps): void {
@@ -524,7 +541,7 @@ function handleSessionDebugMessage(msg: any): void {
 }
 
 function handleSessionListMessage(msg: any): void {
-  const incomingSessions = Array.isArray(msg.sessions) ? msg.sessions : [];
+  const incomingSessions = Array.isArray(msg.sessions) ? msg.sessions.map((session: SessionMeta) => projectUnread(session.id, session)) : [];
   const currentSessionId = String(_d!.sessionState.currentSessionId || '').trim();
   const shouldPreserveCurrentRunning = !!(
     currentSessionId &&
@@ -620,9 +637,28 @@ function applyPreviewSnapshot(msg: any): void {
   handleSessionInfoMessage(msg);
 }
 
+/** 只归并列表里的阅读进度，不把较新的通知版本贴到旧正文或预览上。 */
+function applyReadMetadata(msg: UnreadVersion & { sessionId?: string; type?: string }): void {
+  if (!_d) return;
+  const id = msg.sessionId;
+  if (typeof id !== 'string' || !id || !Number.isSafeInteger(msg.notificationVersion)
+    || !Number.isSafeInteger(msg.readVersion)) return;
+  const unread = mergeUnreadState(id, msg);
+  const sessions: SessionMeta[] = _d.sessionState.sessions;
+  const current = sessions.find(item => item.id === id);
+  if (current && (current.notificationVersion !== unread.notificationVersion || current.readVersion !== unread.readVersion
+    || current.hasUnread !== unread.hasUnread)) {
+    _d.sessionState.sessions = sessions.map(item => item === current ? { ...item, ...unread } : item);
+    stateSessionState.sessions = _d.sessionState.sessions;
+    if (current.hasUnread !== unread.hasUnread) updateSessionUnreadPresentation(id, unread.hasUnread);
+  }
+  if (msg.type === 'session_read_state') emitWsEvent('session_read_state', { sessionId: id, ...unread });
+}
+
 /** 权威加载先落地，再沿相同入口补齐窗口之后的有序事件。 */
 function handleSessionInfoMessage(msg: any): SnapshotApplicationResult {
   const sessionId = msg?.sessionId;
+  if (!msg?.preloadOnly) applyReadMetadata(msg);
   const awaitingSnapshot = !msg?.orderedEvent && !msg?.preloadOnly && sessionSyncRecovery.needsSnapshot(sessionId);
   if (!awaitingSnapshot) return applySessionInfoMessage(msg);
   const decision = sessionSyncRecovery.inspectSnapshot(sessionId, msg);
@@ -658,6 +694,9 @@ function applySessionInfoMessage(msg: any, isSnapshotRecovery = false): Snapshot
     })),
   });
   // 是否整体替换由唯一权威策略决定，避免这里再手写 authoritative/replaceMessages 判断。
+  // normalize 可能先合并预览并还原旧投影；在丢失来源信息前记录本次正文保留原因。
+  const cachedBeforeNormalize = stateSessionState.sessionCache.get(String(msg?.sessionId || ''));
+  const originalBodyPreservationReason = getSnapshotBodyPreservationReason(cachedBeforeNormalize?.snapshot, msg);
   const preferIncomingMessages = resolveSnapshotWritePolicy(msg).replaceMessages;
   const snapshot = normalizeSessionSnapshot(msg, { preferIncomingMessages });
   const isActiveSessionLoadResponse = _d!.sessionState.activeSessionLoad?.sessionId === snapshot.sessionId;
@@ -689,6 +728,7 @@ function applySessionInfoMessage(msg: any, isSnapshotRecovery = false): Snapshot
     ? {
         ...mergedViewSnapshot,
         messages: cloneMessages(cachedViewMessages),
+        ...retainedBodyReadState(cachedViewSnapshot.snapshot, mergedViewSnapshot),
         // 视图沿用更长缓存时，同步分页计数，避免短窗口元数据触发错误的历史状态。
         historyBuffered: Math.max(
           cachedViewMessages.length,
@@ -750,7 +790,8 @@ function applySessionInfoMessage(msg: any, isSnapshotRecovery = false): Snapshot
   }
   if (msg.preloadOnly) {
     // preload 快照通常只有服务端首屏窗口，不能覆盖客户端已经补齐的历史缓存。
-    const cachedPreloadSnapshot = mergeSnapshotMetadataPreservingMessages(snapshot);
+    const mergedPreload = mergeSnapshotMetadataPreservingMessagesWithResult(snapshot, originalBodyPreservationReason);
+    const cachedPreloadSnapshot = mergedPreload.snapshot;
     logSessionLoadDebug('history:load-context-response', {
       sessionId: snapshot.sessionId || null,
       requestSeq: null,
@@ -780,7 +821,7 @@ function applySessionInfoMessage(msg: any, isSnapshotRecovery = false): Snapshot
       remaining: Number.isFinite(cachedPreloadSnapshot.historyRemaining) ? cachedPreloadSnapshot.historyRemaining : null,
       preload: true,
     });
-    cacheSessionSnapshot(cachedPreloadSnapshot);
+    cacheSessionSnapshot(cachedPreloadSnapshot, { bodyPreservationReason: mergedPreload.bodyPreservationReason });
     // preload 只改缓存元数据时也会影响侧边栏“已缓存条数”，必须同步刷新既有 DOM。
     _d!.updateSessionItemLoadedMessageCount?.(snapshot.sessionId);
     return { outcome: 'rejected' };
@@ -829,7 +870,8 @@ function applySessionInfoMessage(msg: any, isSnapshotRecovery = false): Snapshot
       rememberTerminalMessages(msg.sessionId, snapshot.messages);
       if (msg.isRunning === false) streamingReconciler.clear(snapshot.sessionId);
     }
-    cacheSessionSnapshot(mergeSnapshotMetadataPreservingMessages(snapshot));
+    const mergedSnapshot = mergeSnapshotMetadataPreservingMessagesWithResult(snapshot, originalBodyPreservationReason);
+    cacheSessionSnapshot(mergedSnapshot.snapshot, { bodyPreservationReason: mergedSnapshot.bodyPreservationReason });
     _d!.updateSessionItemLoadedMessageCount?.(snapshot.sessionId);
     logSessionLoadDebug('ws:session-info:cached-without-apply:cache-state', {
       sessionId: snapshot.sessionId || null,
@@ -2038,6 +2080,7 @@ const SERVER_MESSAGE_HANDLERS: Record<string, (msg: any) => void | SnapshotAppli
   auth_result: handleAuthResultMessage,
   session_debug: handleSessionDebugMessage,
   session_list: handleSessionListMessage,
+  session_read_state: applyReadMetadata,
   session_info: handleSessionInfoMessage,
   assistant_started: (msg: unknown) => {
     if (isAssistantLifecycleEvent(msg) && msg.type === 'assistant_started') stampStreamingAssistantIdentity(msg);
@@ -2059,6 +2102,8 @@ const SERVER_MESSAGE_HANDLERS: Record<string, (msg: any) => void | SnapshotAppli
     }
   },
   session_cleared: (msg) => {
+    // 清空在服务端已提交阅读进度；全端轻量归并，不扩大正文广播范围。
+    applyReadMetadata(msg);
     // 错误示范：只重绘空消息会留下旧 IDB 正文与在途 HTTP，切回会话时旧记录会复活。
     if (msg.sessionId) streamingReconciler.clear(String(msg.sessionId).trim());
     previewQueue.invalidate(msg.sessionId);
@@ -2201,8 +2246,11 @@ export function handleServerMessage(msg: unknown): void | SnapshotApplicationRes
     || (m?.type === 'password_changed' && m.success === true)) {
     resetHttpSessionSnapshotCache(); previewQueue.reset(); chatImageCache.clearAll(); streamingReconciler.clearAll(); replayDeduplicator.clearAll();
   }
-  // focus ack 不改变 UI；转成事件后供 HTTP loader 等待事件路由绑定结果。
-  if (m?.type === 'session_focused') emitWsEvent('session_focused', m);
+  // focus 同步服务端已知的阅读进度，不产生新的已读确认。
+  if (m?.type === 'session_focused') {
+    applyReadMetadata(m);
+    emitWsEvent('session_focused', m);
+  }
   // 保留原始快照事件通知；会话设置由 applySessionSnapshot 统一应用，订阅者不得旁路覆盖状态。
   if (m?.type === 'session_info') emitWsEvent('session_info', m);
   // 新回执携带完整设置。旧服务仍走下方分字段处理器。

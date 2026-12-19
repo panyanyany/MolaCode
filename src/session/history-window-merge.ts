@@ -130,17 +130,20 @@ function findHistoryWindowOverlap(cachedMessages: ChatMessage[], incomingMessage
   return 0;
 }
 
-export function mergeCachedHistoryWindow(
+export type CachedHistoryMergeResult = { messages: ChatMessage[]; bodySource: 'incoming' | 'cached' };
+
+/** 正文来源随合并结果显式返回，调用方不应依赖数组引用来推断来源。 */
+export function mergeCachedHistoryWindowResult(
   payload: HistoryWindowPayload,
   messages: ChatMessage[],
   cachedMessages: ChatMessage[],
   mergeAssistantMessageFields: MergeAssistantMessageFields,
-): ChatMessage[] {
-  if (!payload?.sessionId || !payload?.historyPending) return messages;
+): CachedHistoryMergeResult {
+  if (!payload?.sessionId || !payload?.historyPending) return { messages, bodySource: 'incoming' };
   const incomingMessages = Array.isArray(messages) ? messages : [];
   const normalizedCachedMessages = Array.isArray(cachedMessages) ? cachedMessages : [];
   if (normalizedCachedMessages.length < incomingMessages.length) {
-    return incomingMessages;
+    return { messages: incomingMessages, bodySource: 'incoming' };
   }
 
   let baseCached = normalizedCachedMessages;
@@ -160,7 +163,7 @@ export function mergeCachedHistoryWindow(
   }
   if (!overlap) {
     // 历史仍在分页时，无法对齐的短窗口不能抹掉已经加载的较长历史。
-    return normalizedCachedMessages;
+    return { messages: normalizedCachedMessages, bodySource: 'cached' };
   }
 
   const isTerminalSnapshot = payload.isRunning === false;
@@ -175,5 +178,14 @@ export function mergeCachedHistoryWindow(
   ));
   const appended = incomingMessages.slice(overlap);
   const merged = prefix.concat(mergedOverlap, appended);
-  return merged;
+  return { messages: merged, bodySource: 'incoming' };
+}
+
+export function mergeCachedHistoryWindow(
+  payload: HistoryWindowPayload,
+  messages: ChatMessage[],
+  cachedMessages: ChatMessage[],
+  mergeAssistantMessageFields: MergeAssistantMessageFields,
+): ChatMessage[] {
+  return mergeCachedHistoryWindowResult(payload, messages, cachedMessages, mergeAssistantMessageFields).messages;
 }

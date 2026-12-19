@@ -63,3 +63,20 @@ test('会话快照构建器保持窗口、运行状态与元数据契约', () =>
   assert.equal(payload.historyPending, true);
   assert.equal(payload.messages.at(-1)?.content, '正在生成');
 });
+
+test('会话权威快照透传未读版本三字段', () => {
+  const builder = createSessionSnapshotBuilder({
+    normalizeSession: (session) => session,
+    getAgent: () => 'claude',
+    activeProcesses: new Map(),
+    refreshAttachments: (messages) => messages,
+    resolveDisplayModel: () => '',
+  });
+  const payload = builder.buildSessionInfoPayload({
+    id: 'session-read', agent: 'claude', title: '未读', updated: '2026-12-19T00:00:00Z',
+    notificationVersion: 4, readVersion: 2,
+  });
+  assert.equal(payload.notificationVersion, 4);
+  assert.equal(payload.readVersion, 2);
+  assert.equal(payload.hasUnread, true);
+});

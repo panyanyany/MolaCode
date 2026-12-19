@@ -104,6 +104,25 @@ test('停止的明确 RPC 拒绝可重试；超时结果未知保持 stopping', 
   } finally { manager.close('stop-rejection'); t.mock.timers.reset(); }
 });
 
+test('旧停止请求迟到拒绝不能清除后来绑定运行条目的停止标记', async () => {
+  const proc = new FakeProcess(); const manager = createCodexAppServerManager({ spawnProcess: () => proc });
+  try {
+    await manager.startTurn({ id: 'stop-replaced-entry', cwd: '/tmp' }, {}, '开始', 'm');
+    proc.emitLine({ id: 725, method: 'item/tool/requestUserInput', params: { ...question, isBlocking: true } });
+    const state = manager.getState('stop-replaced-entry');
+    const oldEntry: any = { userAbortRequested: false };
+    state.entry = oldEntry;
+    const request = manager.getUserInputRequests('stop-replaced-entry')[0];
+    const pending = manager.stopUserInput('stop-replaced-entry', request.requestId, 'thread-1', 'turn-1');
+    const nextEntry: any = { userAbortRequested: true };
+    state.entry = nextEntry;
+    proc.emitLine({ id: proc.requests.at(-1).id, error: { code: -32000, message: 'late rejection' } });
+    await assert.rejects(pending, /late rejection/);
+    assert.equal(oldEntry.userAbortRequested, true);
+    assert.equal(nextEntry.userAbortRequested, true);
+  } finally { manager.close('stop-replaced-entry'); }
+});
+
 for (const kind of ['async', 'nonblocking', 'auto-resolution']) {
   test(`${kind} 提问真实关闭原进程，未退出前不收尾；迟到事件不影响续接的新进程`, async () => {
     const proc = new FakeProcess(); const nextProc = new FakeProcess(); const failures: any[] = []; const completions: any[] = [];

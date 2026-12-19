@@ -18,6 +18,7 @@ import { generateUUID, deepClone, formatFileSize, escapeHtml, normalizeSafeHref,
 import { AGENT_LABELS, canSteerAgent, CUSTOM_MODEL_OPTION_VALUE, DEFAULT_AGENT } from './constants';
 import { settingCommand } from './shared/session-settings';
 import { resolveSessionPermissionMode } from './session/session-permission-mode';
+import { createSessionReadPresentationLifecycle, resetUnreadState } from './session/unread-state';
 import { listOpencodeModelRefs } from './shared/opencode-directory';
 import { QUICK_MESSAGE_LIMIT } from './shared/quick-message-protocol';
 import { emitWsEvent, clearWsEvent, onWsEvent } from './ws/events';
@@ -1548,6 +1549,16 @@ onWsEvent('codex_config', () => {
 });
 // 首次认证成功后才建立订阅，避免本地凭据预读和登录回执重复请求。
 let usageAuthenticated = false;
+const sessionReadPresentation = createSessionReadPresentationLifecycle({
+  send: (sessionId, notificationVersion) => send({ type: 'session_read', sessionId, notificationVersion }),
+  getCurrentSessionId: () => sessionState.currentSessionId || null,
+  getRoot: () => document.getElementById('messages'),
+});
+onWsEvent('session_read_state', (packet: any) => {
+  if (typeof packet?.sessionId === 'string') {
+    sessionReadPresentation.acknowledged(packet.sessionId, packet.readVersion);
+  }
+});
 const usageControls = setupUsageControls({
   getToken: () => usageAuthenticated ? connectionState.authToken || '' : '',
   getSessionId: () => sessionState.currentSessionId,
@@ -1558,6 +1569,8 @@ const usageControls = setupUsageControls({
   hasProviderOverride: () => !!sessionState.currentSessionId && !!sessionState.codexProviderOverride,
 });
 subscribeAuthToken(token => {
+  resetUnreadState();
+  sessionReadPresentation.clear();
   if (!token) usageAuthenticated = false;
   sessionExportSnapshots.clear();
   usageControls.reset();
@@ -1567,6 +1580,7 @@ onWsEvent('model_usage_updated', (update: ModelUsageUpdate) => {
   if (usageAuthenticated) usageControls.invalidate(update);
 });
 document.addEventListener('webcoding-auth-restored', () => {
+  sessionReadPresentation.reconnect(sessionState.currentSessionId);
   // 重连可能错过采集通知，即使本地快照仍有效也要重新核验。
   if (usageAuthenticated) return usageControls.reconnect();
   usageAuthenticated = true;

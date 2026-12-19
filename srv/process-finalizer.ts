@@ -7,6 +7,8 @@ import { createMessageId } from './message-identity';
 import { turnStartedAtIso } from './turn-timing';
 import { collectClosingQuestionHistory, settleBlockingQuestionHistory } from './session-question-history';
 import type { PlogFn, RuntimeEntryLike, SessionLike, ViewerLike, WsSendFn } from './process-runner-types';
+import { advanceSessionNotification, getSessionReadState } from './session-read-state';
+import type { MessageSubmissionResult } from './message-submission';
 
 export type ProcessFinalizerDeps = {
   activeProcesses: Map<string, RuntimeEntryLike>;
@@ -46,7 +48,7 @@ export type ProcessFinalizerDeps = {
     viewer: ViewerLike,
     message: Record<string, any>,
     options?: Record<string, any>,
-  ) => void;
+  ) => MessageSubmissionResult | void | Promise<MessageSubmissionResult | void>;
   isCodexCompactFailure: (agent: string, text: string) => boolean;
   isCodexCompactionLostPrompt: (entry: RuntimeEntryLike) => boolean;
   isContextLimitError: (text: string) => boolean;
@@ -110,6 +112,67 @@ export function createProcessFinalizer(deps: ProcessFinalizerDeps) {
     removeCodexCheckpoint,
     stopOutputPolling,
   } = deps;
+
+  /** 仅原自动提交仍拥有重试记录时补发失败，避免迟到的拒绝影响新任务。 */
+  function reportAutomaticSubmissionFailure(
+    entry: RuntimeEntryLike,
+    expectedRetry: Record<string, any> | null,
+    expectedSlash: Record<string, any> | null,
+    rawError: unknown,
+  ) {
+    const sessionId = entry.sessionId;
+    if (entry.userAbortRequested || activeProcesses.has(sessionId)
+      || (expectedRetry && pendingCompactRetries.get(sessionId) !== expectedRetry)
+      || (expectedSlash && pendingSlashCommands.get(sessionId) !== expectedSlash)) return;
+    if (expectedRetry) pendingCompactRetries.delete(sessionId);
+    if (expectedSlash) pendingSlashCommands.delete(sessionId);
+    if (rawError && typeof rawError === 'object' && 'cancelled' in rawError && rawError.cancelled === true) return;
+    const message = rawError instanceof Error ? rawError.message : String(rawError ?? '自动重试未受理');
+    plog?.('ERROR', 'process_automatic_retry_rejected', { sessionId, message, stack: rawError instanceof Error ? rawError.stack : null });
+    const session = loadSession(sessionId);
+    if (!session || session.id !== sessionId) return;
+    const content = `自动重试未能启动：${message || '提交未获受理'}。请手动重试。`;
+    const now = new Date().toISOString();
+    if (pushSystemMessageOnce(session, entry, { content, timestamp: now })) {
+      advanceSessionNotification(session);
+      saveSession(session);
+      broadcastSessionSnapshot(session, null, {}, { turnTerminal: true });
+      const snapshot = typeof getSessionListSnapshot === 'function' ? getSessionListSnapshot({ forceRefresh: true }) : null;
+      broadcastPrebuiltSessionList({
+        targetViewers: collectLiveSessionViewers(sessionId, entry),
+        authenticatedClients: Array.from(getAuthenticatedClients()),
+        sessions: snapshot,
+        sendSessionList,
+      });
+    }
+  }
+
+  /** 普通提交同步返回，带技能的重放还需等待目录校验。 */
+  function submitAutomaticRetry(entry: RuntimeEntryLike, viewer: ViewerLike, message: Record<string, any>, options: Record<string, any>, retry: Record<string, any> | null, slash: Record<string, any> | null) {
+    const reportFailure = (error: unknown) => {
+      try {
+        reportAutomaticSubmissionFailure(entry, retry, slash, error);
+      } catch (reportError) {
+        plog?.('ERROR', 'process_automatic_retry_failure_report_failed', {
+          sessionId: entry.sessionId,
+          message: reportError instanceof Error ? reportError.message : String(reportError),
+          stack: reportError instanceof Error ? reportError.stack : null,
+        });
+        wsSend(entry.ws, { type: 'error', sessionId: entry.sessionId, message: '自动重试失败提示未能保存，请检查服务日志。' });
+      }
+    };
+    const settle = (result: MessageSubmissionResult | void) => {
+      if (result && typeof result === 'object' && result.accepted === false) reportFailure(result.cancelled ? result : result.reason);
+    };
+    try {
+      const result = handleMessage(viewer, message, options);
+      if (result instanceof Promise) {
+        result.then(settle, reportFailure);
+      } else settle(result);
+    } catch (error) {
+      reportFailure(error);
+    }
+  }
 
   /**
    * 追加一条系统消息并广播；若最后一条已是同文案的 system 消息则不重复追加。
@@ -309,7 +372,6 @@ export function createProcessFinalizer(deps: ProcessFinalizerDeps) {
         session.totalCost = Number(session.totalCost || 0) + entry.pendingOpenCodeCost;
       }
     }
-    session.hasUnread = !hasLiveViewers(entry);
     session.updated = now;
     // 非 codex 会话不应存在 streaming checkpoint（那是 codex 专属机制）。早期「推广到所有 agent」
     // 的实验中止/被替换的回合会留下孤儿 checkpoint，回放成重复 assistant 气泡；收敛时清掉，
@@ -318,27 +380,6 @@ export function createProcessFinalizer(deps: ProcessFinalizerDeps) {
       const pruned = session.messages.filter((message: any) => !message?.meta?.streamingCheckpointId);
       if (pruned.length !== session.messages.length) session.messages = pruned;
     }
-    saveSession(session);
-    if (typeof plog === 'function') {
-      const lastMessage = Array.isArray(session?.messages) && session.messages.length > 0
-        ? session.messages[session.messages.length - 1]
-        : null;
-      plog('INFO', '[session-persist] session_finalize_persisted', {
-        sessionId,
-        storedMessageCountAfter: Array.isArray(session?.messages) ? session.messages.length : 0,
-        hasUnread: !!session.hasUnread,
-        lastMessageRole: lastMessage?.role || null,
-        lastAssistantContentLength: lastMessage?.role === 'assistant' ? String(lastMessage.content || '').length : null,
-        lastAssistantSegmentCount: lastMessage?.role === 'assistant' && Array.isArray(lastMessage.segments) ? lastMessage.segments.length : null,
-        lastAssistantToolCallCount: lastMessage?.role === 'assistant' && Array.isArray(lastMessage.toolCalls) ? lastMessage.toolCalls.length : null,
-      });
-    }
-    const terminalBroadcastOk = broadcastSessionSnapshot(session, entry, {}, { turnTerminal: true });
-    // 只有终态有序事件实际提交并广播成功时，才把 eventSequence 附到 done/background_done 供客户端去重。
-    const terminalEventSequence = terminalBroadcastOk !== false && Number.isSafeInteger(session.eventSequence) && session.eventSequence > 0
-      ? session.eventSequence
-      : null;
-
     plog?.(hasNonZeroExit ? 'WARN' : 'INFO', 'process_complete', {
       sessionId: sessionId.slice(0, 8),
       pid: entry.pid || null,
@@ -353,14 +394,40 @@ export function createProcessFinalizer(deps: ProcessFinalizerDeps) {
       stderr: String(stderrText || '').trim() || null,
       requestTooLarge: contextLimitExceeded,
     });
-    let shouldReplayPrevious = false;
-    let shouldReplayWithCarryover = false;
-    let shouldAutoCompact = false;
+    const primaryViewer = getPrimaryViewer(entry);
+    const shouldReplayWithCarryover = !!(!entry.userAbortRequested && codexCompactionLostPrompt && pendingRetry?.sourceMessageId
+      && !pendingRetry.lostPromptReplayed);
+    const shouldReplayPrevious = !!(!entry.userAbortRequested && !codexCompactionLostPrompt && pendingSlash?.kind === 'compact'
+      && pendingRetry?.sourceMessageId && pendingRetry.reason === 'auto' && (!runtimeFailed || !contextLimitExceeded));
+    const nextRetryCount = Number(pendingRetry?.autoRetryCount || 0) + 1;
+    const needsCompact = !entry.userAbortRequested && !codexCompactionLostPrompt && runtimeFailed && pendingSlash?.kind !== 'compact'
+      && contextLimitExceeded && !!getRuntimeSessionId(session);
+    const shouldAutoCompact = needsCompact && nextRetryCount <= maxAutoCompactRetries;
+    // 只有实际重放才扫描原消息。找不到来源时仍须发送失败提示，并给用户保留未读。
+    const wantsReplay = shouldReplayWithCarryover || shouldReplayPrevious;
+    const retrySource = wantsReplay && primaryViewer && pendingRetry ? findRetrySource(session, pendingRetry) : null;
+    const willResume = !!primaryViewer && (!!retrySource || shouldAutoCompact);
+    if (!entry.userAbortRequested && !willResume) advanceSessionNotification(session);
+    saveSession(session);
+    if (typeof plog === 'function') {
+      const lastMessage = Array.isArray(session.messages) && session.messages.length > 0
+        ? session.messages[session.messages.length - 1] : null;
+      plog('INFO', '[session-persist] session_finalize_persisted', {
+        sessionId, storedMessageCountAfter: session.messages?.length || 0, hasUnread: !!session.hasUnread,
+        lastMessageRole: lastMessage?.role || null,
+        lastAssistantContentLength: lastMessage?.role === 'assistant' ? String(lastMessage.content || '').length : null,
+        lastAssistantSegmentCount: lastMessage?.role === 'assistant' && Array.isArray(lastMessage.segments) ? lastMessage.segments.length : null,
+        lastAssistantToolCallCount: lastMessage?.role === 'assistant' && Array.isArray(lastMessage.toolCalls) ? lastMessage.toolCalls.length : null,
+      });
+    }
+    const terminalBroadcastOk = broadcastSessionSnapshot(session, entry, {}, { turnTerminal: true });
+    const terminalEventSequence = terminalBroadcastOk !== false && Number.isSafeInteger(session.eventSequence) && session.eventSequence > 0
+      ? session.eventSequence : null;
+
     if (codexCompactionLostPrompt) {
-      if (pendingRetry?.sourceMessageId && !pendingRetry.lostPromptReplayed) {
+      if (shouldReplayWithCarryover) {
         deps.clearCodexRuntimeForCarryover(session, 'context_compacted_lost_prompt', entry);
         wsSend(entry.ws, { type: 'system_message', sessionId, message: 'Codex 自动压缩后没有继续执行本次请求，已清空原生线程并携带历史重放上一条输入…' });
-        shouldReplayWithCarryover = true;
       } else {
         deps.clearCodexRuntimeForCarryover(session, 'context_compacted_lost_prompt_no_retry', entry);
         wsSend(entry.ws, { type: 'system_message', sessionId, message: 'Codex 自动压缩后没有继续执行本次请求，已清空原生线程；请重新发送上一条输入。' });
@@ -368,21 +435,17 @@ export function createProcessFinalizer(deps: ProcessFinalizerDeps) {
     } else if (runtimeFailed) {
       const message = completionError || `运行失败，退出码 ${exitCode}${signal ? `，信号 ${signal}` : ''}`;
       if (pendingSlash?.kind === 'compact') {
-        const retry = pendingCompactRetries.get(sessionId);
-        const autoRetryRequested = !!(retry?.sourceMessageId && retry.reason === 'auto');
-        if (autoRetryRequested && !contextLimitExceeded) {
+        if (shouldReplayPrevious) {
           wsSend(entry.ws, { type: 'system_message', sessionId, message: compactDoneMessage(entry.agent || 'claude') });
           wsSend(entry.ws, { type: 'system_message', sessionId, message: compactAutoResumeMessage(entry.agent || 'claude') });
-          shouldReplayPrevious = true;
         } else if (contextLimitExceeded) {
           pendingCompactRetries.delete(sessionId);
           wsSend(entry.ws, { type: 'system_message', sessionId, message: '已尝试执行 /compact，但仍未成功解除上下文超限。请手动缩小输入范围后重试。' });
         } else {
           wsSend(entry.ws, { type: 'system_message', sessionId, message: compactDoneMessage(entry.agent || 'claude') });
         }
-      } else if (contextLimitExceeded && session && getRuntimeSessionId(session)) {
-        const nextRetryCount = Number(pendingRetry?.autoRetryCount || 0) + 1;
-        if (nextRetryCount > maxAutoCompactRetries) {
+      } else if (needsCompact) {
+        if (!shouldAutoCompact) {
           pendingCompactRetries.delete(sessionId);
           wsSend(entry.ws, { type: 'system_message', sessionId, message: '自动 /compact 重试已达到上限，请手动缩短输入内容后再试。' });
         } else {
@@ -395,18 +458,14 @@ export function createProcessFinalizer(deps: ProcessFinalizerDeps) {
             autoRetryCount: nextRetryCount,
           });
           wsSend(entry.ws, { type: 'system_message', sessionId, message: compactAutoStartMessage(entry.agent || 'claude') });
-          shouldAutoCompact = true;
         }
       } else {
         wsSend(entry.ws, { type: 'error', message, sessionId });
       }
     } else if (pendingSlash?.kind === 'compact') {
-      const retry = pendingCompactRetries.get(sessionId);
-      const autoRetryRequested = !!(retry?.sourceMessageId && retry.reason === 'auto');
       wsSend(entry.ws, { type: 'system_message', sessionId, message: compactDoneMessage(entry.agent || 'claude') });
-      if (autoRetryRequested) {
+      if (shouldReplayPrevious) {
         wsSend(entry.ws, { type: 'system_message', sessionId, message: compactAutoResumeMessage(entry.agent || 'claude') });
-        shouldReplayPrevious = true;
       }
     }
 
@@ -439,7 +498,7 @@ export function createProcessFinalizer(deps: ProcessFinalizerDeps) {
     });
     plog?.('INFO', 'unread_debug_finalize_broadcast', {
       sessionId,
-      hasUnread: !!session.hasUnread,
+      ...getSessionReadState(session),
       liveViewerCount: entry?.viewers instanceof Set ? Array.from(entry.viewers).filter((viewer) => viewer?.readyState === 1).length : 0,
       // 沿用日志字段名，计数取自本次去重广播结果。
       refreshedClientCount: uniqueClientCount,
@@ -472,9 +531,8 @@ export function createProcessFinalizer(deps: ProcessFinalizerDeps) {
       void sendNotification?.(notifyTitle, notifyBody);
     }
     cleanupRunDir(sessionId);
-    const primaryViewer = getPrimaryViewer(entry);
-    if ((shouldReplayWithCarryover || shouldReplayPrevious) && primaryViewer && session && pendingRetry) {
-      const source = findRetrySource(session, pendingRetry);
+    if (wantsReplay && primaryViewer && session && pendingRetry) {
+      const source = retrySource;
       if (!source) {
         pendingCompactRetries.delete(sessionId);
         plog?.('WARN', 'process_retry_source_message_missing', {
@@ -483,11 +541,11 @@ export function createProcessFinalizer(deps: ProcessFinalizerDeps) {
         wsSend(entry.ws, { type: 'system_message', sessionId, message: '压缩后无法定位原始输入，未自动重放。请重新发送本次消息。' });
       } else {
         // 新线程丢提示的恢复只做一次。普通压缩续接保留计数，下一次超限必须受原重试上限约束。
-        pendingCompactRetries.set(sessionId, {
-          ...pendingRetry, reason: 'resumed',
-          ...(shouldReplayWithCarryover ? { lostPromptReplayed: true } : {}),
-        });
-        handleMessage(primaryViewer, {
+        // 重放沿用原待重试对象身份，异步旧结果不能覆盖后续任务的记录。
+        pendingRetry.reason = 'resumed';
+        if (shouldReplayWithCarryover) pendingRetry.lostPromptReplayed = true;
+        pendingCompactRetries.set(sessionId, pendingRetry);
+        submitAutomaticRetry(entry, primaryViewer, {
           text: typeof source.message.content === 'string' ? source.message.content : '',
           attachments: Array.isArray(source.message.attachments) ? source.message.attachments : [],
           sessionId, mode: pendingRetry.mode || session.permissionMode || 'yolo',
@@ -496,17 +554,20 @@ export function createProcessFinalizer(deps: ProcessFinalizerDeps) {
           requireExistingSession: true,
           hideInHistory: true,
           replaySourceMessageId: pendingRetry.sourceMessageId,
+          retryState: pendingRetry,
           stoppedQuestionHistoryMessages: source.history,
           ...(shouldReplayWithCarryover ? {
             forceThreadCarryover: true,
             threadResetReason: 'context_compacted_lost_prompt',
             carryoverHistoryMessages: source.history,
           } : {}),
-        });
+        }, pendingRetry, null);
       }
     } else if (shouldAutoCompact && primaryViewer && session) {
-      pendingSlashCommands.set(sessionId, { kind: 'compact' });
-      handleMessage(primaryViewer, { text: '/compact', command: true, sessionId, mode: session.permissionMode || 'yolo' }, { hideInHistory: true });
+      const compactRetry = pendingCompactRetries.get(sessionId) || null;
+      const compactSlash = { kind: 'compact' };
+      pendingSlashCommands.set(sessionId, compactSlash);
+      submitAutomaticRetry(entry, primaryViewer, { text: '/compact', command: true, sessionId, mode: session.permissionMode || 'yolo' }, { hideInHistory: true }, compactRetry, compactSlash);
     } else if (pendingRetry && pendingCompactRetries.get(sessionId) === pendingRetry) {
       pendingCompactRetries.delete(sessionId);
     }

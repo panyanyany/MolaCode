@@ -13,6 +13,7 @@ import { resolveSessionModelMeta } from './session-model-meta';
 import { buildSessionSettingsMeta } from './session-snapshot-builder';
 import { SNAPSHOT_PROJECTIONS } from '../src/session/snapshot-projection';
 import type { PlogFn, RuntimeEntryLike, SessionLike, ViewerLike, WsSendFn } from './process-runner-types';
+import { getSessionReadState } from './session-read-state';
 
 type JsonRecord = Record<string, any>;
 
@@ -140,7 +141,7 @@ export function createSessionBroadcast(deps: SessionBroadcastDeps) {
       model: sessionModelLabel(session),
       displayModel: modelMeta.displayModel || '',
       agent: getSessionAgent(session),
-      hasUnread: false,
+      ...getSessionReadState(session),
       cwd: session.cwd || null,
       projectId: session.projectId || null,
       totalCost: session.totalCost || 0,
@@ -200,7 +201,7 @@ export function createSessionBroadcast(deps: SessionBroadcastDeps) {
     return {
       type: 'session_info', sessionId: session.id, messages, title: session.title,
       mode: session.permissionMode || 'yolo', model: sessionModelLabel(session), displayModel: modelMeta.displayModel || '',
-      agent: getSessionAgent(session), hasUnread: false, cwd: session.cwd || null, projectId: session.projectId || null,
+      agent: getSessionAgent(session), ...getSessionReadState(session), cwd: session.cwd || null, projectId: session.projectId || null,
       totalCost: session.totalCost || 0, totalUsage: session.totalUsage || null, historyTotal,
       historyBuffered: messages.length, historyPending: historyTotal > messages.length, updated: session.updated, isRunning: computedIsRunning,
       ...(activeEntry ? { turnModel: projectTurnModel(activeEntry) } : {}),

@@ -7,8 +7,12 @@ import { deepClone } from '../utils';
 import { Immer } from 'immer';
 import { sessionState } from '../state';
 
-import { mergeCachedHistoryWindow } from './history-window-merge';
-import { preserveLoadedHistory } from './history-window-policy';
+import { mergeCachedHistoryWindowResult } from './history-window-merge';
+import {
+  getMarkedSnapshotBodyPreservationReason, markSnapshotBodyPreservationReason, preserveLoadedHistory,
+  shouldUpdateCachedPreview, getSnapshotBodyPreservationReason,
+  type SnapshotBodyPreservationReason,
+} from './history-window-policy';
 import { isTailWindowProjection, normalizeSnapshotProjection } from './snapshot-projection';
 import { resolveSnapshotWritePolicy, resolveContentAuthority, type ContentAuthority } from './snapshot-write-policy';
 import { cachedStreamingAssistantMatchesSnapshotMessage } from './streaming-assistant-match';
@@ -195,16 +199,25 @@ export function normalizeSessionSnapshot(payload: any, options: { complete?: boo
   const payloadModel = typeof payload?.model === 'string' ? payload.model.trim() : '';
   const normalizedRuntime = normalizeActiveRuntime(payload.activeRuntime, payload.agent, payloadModel || payloadDisplayModel || '');
   const incomingMessages = cloneMessages(payload.messages || []);
-  const messages = options.preferIncomingMessages
-    ? incomingMessages
-    : mergeCachedHistoryWindow(
+  const cachedMessages = options.preferIncomingMessages ? [] : findCachedSessionMessages(payload.sessionId);
+  const previousSnapshot = options.preferIncomingMessages ? undefined : sessionState.sessionCache.get(payload.sessionId)?.snapshot;
+  const mergeResult = options.preferIncomingMessages
+    ? { messages: incomingMessages, bodySource: 'incoming' as const }
+    : mergeCachedHistoryWindowResult(
       payload,
       mergeCachedStreamingAssistantMessage(payload, incomingMessages),
-      findCachedSessionMessages(payload.sessionId),
+      cachedMessages,
       mergeAssistantMessageFields,
     );
+  // 无重叠时历史窗口算法默认保留长缓存；若旧条目本身只是 preview，更新 preview 仍应推进到新版本。
+  const resolvedMerge = mergeResult.bodySource === 'cached' && previousSnapshot
+    && shouldUpdateCachedPreview(previousSnapshot, payload)
+    ? { messages: incomingMessages, bodySource: 'incoming' as const }
+    : mergeResult;
+  const messages = resolvedMerge.messages;
+  const body = resolvedMerge.bodySource === 'cached' ? previousSnapshot : payload;
   const incomingMessageCount = incomingMessages.length;
-  const cachedProgress = !options.preferIncomingMessages
+  const cachedProgress = mergeResult.bodySource === 'incoming' && !options.preferIncomingMessages
     && isTailWindowProjection(normalizeSnapshotProjection(payload.projection))
     ? findCachedSessionProgress(payload.sessionId)
     : null;
@@ -224,14 +237,15 @@ export function normalizeSessionSnapshot(payload: any, options: { complete?: boo
     }
     : null;
   const historyBuffered = historyProgress?.historyBuffered
-    ?? (Number.isFinite(payload.historyBuffered) ? Number(payload.historyBuffered) : (messages.length || 0));
+    ?? (Number.isFinite((body || payload).historyBuffered) ? Number((body || payload).historyBuffered) : (messages.length || 0));
   const historyTotal = historyProgress?.historyTotal
-    ?? (Number.isFinite(payload.historyTotal) ? Number(payload.historyTotal) : (messages.length || 0));
-  const rawProjection = normalizeSnapshotProjection(payload.projection);
+    ?? (Number.isFinite((body || payload).historyTotal) ? Number((body || payload).historyTotal) : (messages.length || 0));
+  const contentSource = body || payload;
+  const rawProjection = normalizeSnapshotProjection(contentSource.projection);
   // complete 由唯一权威策略决定：lossy 投影（preview）即使窗口看似齐全也不能冒充完整权威快照，
   // 否则弱会话缓存会被判 strong，打开会话时直接用被截断的预览正文且不再拉权威快照。
-  const writePolicy = resolveSnapshotWritePolicy(payload);
-  const historyPending = !!payload.historyPending && historyBuffered < historyTotal;
+  const writePolicy = resolveSnapshotWritePolicy(contentSource);
+  const historyPending = !!contentSource.historyPending && historyBuffered < historyTotal;
   const complete = options.complete !== undefined
     ? !!options.complete
     : writePolicy.completeCandidate && !historyPending;
@@ -242,13 +256,13 @@ export function normalizeSessionSnapshot(payload: any, options: { complete?: boo
     : rawProjection;
   const historyRemaining = historyProgress
     ? Math.max(0, historyTotal - historyBuffered)
-    : Number.isFinite(payload.historyRemaining)
-      ? Number(payload.historyRemaining)
+    : Number.isFinite(contentSource.historyRemaining)
+      ? Number(contentSource.historyRemaining)
       : Math.max(0, historyTotal - historyBuffered);
   const agent = normalizeAgent(payload.agent);
   const mode = payload.mode || (agent === 'agy' ? 'default' : 'yolo');
   if (agent === 'agy') rememberSessionPermissionMode(payload.sessionId, mode, payload.permissionModeRevision);
-  return {
+  const normalizedSnapshot: CachedSessionSnapshot = {
     sessionId: payload.sessionId,
     messages,
     title: payload.title || '新会话',
@@ -272,23 +286,29 @@ export function normalizeSessionSnapshot(payload: any, options: { complete?: boo
       ? payload.runtimeCount
       : (normalizedRuntime?.runtimeCount || 0),
     agent,
-    hasUnread: !!payload.hasUnread,
+    hasUnread: !!body?.hasUnread,
+    ...(Number.isSafeInteger(body?.notificationVersion) ? { notificationVersion: body.notificationVersion } : {}),
+    ...(Number.isSafeInteger(body?.readVersion) ? { readVersion: body.readVersion } : {}),
     cwd: payload.cwd ?? null,
     projectId: payload.projectId ?? null,
     totalCost: typeof payload.totalCost === 'number' ? payload.totalCost : 0,
     totalUsage: payload.totalUsage ? deepClone(payload.totalUsage) : null,
-    updated: payload.updated ?? null,
-    eventSequence: Number.isInteger(payload.eventSequence) ? payload.eventSequence : undefined,
+    updated: contentSource.updated ?? null,
+    eventSequence: Number.isInteger(contentSource.eventSequence) ? contentSource.eventSequence : undefined,
     isRunning: !!payload.isRunning,
     historyPending,
     historyTotal,
     historyBuffered,
     historyRemaining,
     complete,
-    replaceMessages: payload.replaceMessages === true,
-    authoritative: payload.authoritative === true,
+    replaceMessages: contentSource.replaceMessages === true,
+    authoritative: contentSource.authoritative === true,
     projection,
   };
+  const bodyPreservationReason = resolvedMerge.bodySource === 'cached' && previousSnapshot
+    ? getSnapshotBodyPreservationReason(previousSnapshot, payload)
+    : null;
+  return markSnapshotBodyPreservationReason(normalizedSnapshot, bodyPreservationReason);
 }
 
 /**
@@ -322,7 +342,10 @@ export function invalidateSessionCache(sessionId: string): void {
 /** 普通 LRU 与当前正文工作集分开计费，不能因大正文超限而立即删除当前会话。 */
 export function pruneSessionCache(): void { pruneSessionMemoryCache(); }
 
-export function cacheSessionSnapshot(snapshot: CachedSessionSnapshot, options: { etag?: string | null } = {}): void {
+export function cacheSessionSnapshot(snapshot: CachedSessionSnapshot, options: {
+  etag?: string | null;
+  bodyPreservationReason?: SnapshotBodyPreservationReason | null;
+} = {}): void {
   if (!snapshot?.sessionId) {
     return;
   }
@@ -342,7 +365,12 @@ export function cacheSessionSnapshot(snapshot: CachedSessionSnapshot, options: {
   const previousAuthoritativeBody = !!previousSnapshot
     && !isLossyEntry(previousEntry)
     && (Array.isArray(previousSnapshot.messages) ? previousSnapshot.messages.length : 0) > 0;
-  const preservingAuthoritativeBody = resolveContentAuthority(snapshot) === 'lossy' && previousAuthoritativeBody;
+  const bodyPreservationReason = options.bodyPreservationReason || getMarkedSnapshotBodyPreservationReason(snapshot);
+  const preservationConfirmed = !!bodyPreservationReason
+    && cachedSnapshot.updated === previousSnapshot?.updated
+    && cachedSnapshot.eventSequence === previousSnapshot?.eventSequence;
+  const preservingAuthoritativeBody = previousAuthoritativeBody
+    && (resolveContentAuthority(snapshot) === 'lossy' || preservationConfirmed);
   const contentAuthority: ContentAuthority = resolveContentAuthority(snapshot) === 'lossy' && !previousAuthoritativeBody
     ? 'lossy'
     : 'authoritative';
@@ -359,6 +387,7 @@ export function cacheSessionSnapshot(snapshot: CachedSessionSnapshot, options: {
   };
   if (preservingAuthoritativeBody) {
     cachedSnapshot.updated = previousSnapshot.updated;
+    // preview 的未读版本也不能嫁接到被保留的旧权威正文。
     // preview 只更新元数据，已保留正文的窗口资格和序号也必须跟随该正文，不能被投影降级。
     cachedSnapshot.authoritative = previousSnapshot.authoritative;
     cachedSnapshot.eventSequence = previousSnapshot.eventSequence;
@@ -492,7 +521,7 @@ export function buildCachedSessionSnapshot(sessionId: string): CachedSessionSnap
   if (meta) {
     snapshot.title = meta.title || snapshot.title;
     snapshot.agent = normalizeAgent(meta.agent || snapshot.agent);
-    snapshot.hasUnread = !!meta.hasUnread;
+    // 通知版本属于列表/快照各自的原始响应，不能将较新列表元数据复制到旧正文。
     // 其他设备可能刚改过模式，旧正文只能合并更高版本的权限。
     if (snapshot.agent === 'agy' && meta.mode && (meta.permissionModeRevision ?? -1) > (snapshot.permissionModeRevision ?? -1)) {
       rememberSessionPermissionMode(sessionId, meta.mode, meta.permissionModeRevision);

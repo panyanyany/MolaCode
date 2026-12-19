@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import type { SessionLike } from './process-runner-types';
 import type { MessageSubmissionResult } from './message-submission';
 import { publishRestartInstance, recoverRestartResumes, restartErrorDetail, type RestartResumeLog } from './restart-resume';
+import { advanceSessionNotification } from './session-read-state';
 
 type StartupDeps = {
   configDir: string; host: string; port: number;
@@ -39,7 +40,7 @@ export function saveRestartNotification(deps: Pick<StartupDeps, 'loadSession' | 
     role: 'system', messageId, timestamp: new Date().toISOString(),
     content: `计划重启续接未自动执行：${reason}。请检查任务状态后手动继续。`,
   }];
-  current.hasUnread = true;
+  advanceSessionNotification(current);
   deps.saveSession(current);
 }
 

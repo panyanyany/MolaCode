@@ -27,6 +27,7 @@ import type { WeakCacheOpenLoadContext } from './session-load-context';
 import { createSessionLoadTimingTracker } from './session-load-timing';
 import { getSessionIdFromUrl, syncSessionToUrl } from './session-url';
 import type { SnapshotStreamingEnd } from '../ui/chat/streaming-diagnostics';
+import type { CachedSessionSnapshot } from './session-cache-types';
 import { streamingRenderScheduler } from '../ui/chat/streaming-render-scheduler';
 import { countRenderedMessages, isMessageRenderComplete, hasUnrenderedSnapshotUserMessages } from '../ui/chat/dom';
 import { getActiveVirtualMessageList } from '../ui/chat/virtual-list-registry';
@@ -72,6 +73,20 @@ let _getSavedModeForAgent: ((agent: string) => string) | null = null;
 let _finishStreamingPerformanceTurn: ((source: string, snapshot?: SnapshotStreamingEnd) => void) | undefined;
 let _renderMessages: ((messages: any[], opts?: any) => void) | null = null;
 const sessionScrollOffsets = new Map<string, SessionScrollBookmark>();
+let sessionPresentationRevision = 0;
+
+/** 只有权威且携带未读通知版的正文，才有资格发布阅读候选。 */
+function getPresentableNotificationVersion(snapshot: CachedSessionSnapshot & { preloadOnly?: boolean }, renderSource: string | undefined): number | null {
+  const projectionAllowed = snapshot?.projection !== 'preview' && snapshot?.projection !== 'turn_start_tail';
+  const authoritative = projectionAllowed && (snapshot?.authoritative === true
+    || snapshot?.projection === 'turn_terminal_tail'
+    || (snapshot?.complete === true && snapshot?.preloadOnly !== true));
+  if (!authoritative || (renderSource === 'session_cache'
+    && getSessionContentAuthority(snapshot?.sessionId) !== 'authoritative')) return null;
+  return Number.isSafeInteger(snapshot?.notificationVersion) && snapshot.notificationVersion > 0
+    && snapshot.notificationVersion > (snapshot.readVersion ?? -1) && snapshot.hasUnread !== false
+    ? snapshot.notificationVersion : null;
+}
 
 export { shouldRestoreSessionScrollBookmark };
 
@@ -495,6 +510,9 @@ export function returnToHomeView(): void {
 
 export function applySessionSnapshot(snapshot: any, options: any = {}): void {
   if (!snapshot) return;
+  const presentationRevision = ++sessionPresentationRevision;
+  const presentationRoot = getMessagesDiv();
+  if (presentationRoot) presentationRoot.dataset.sessionPresentationRevision = String(presentationRevision);
   const closeSidebarAfterSnapshot = shouldCloseSidebarAfterSnapshot(snapshot, options);
   logSessionLoadDebug('load:apply-snapshot:start', {
     sessionId: snapshot.sessionId || null,
@@ -545,6 +563,9 @@ export function applySessionSnapshot(snapshot: any, options: any = {}): void {
     streamingRenderScheduler.cancel();
     composeState.pendingText = '';
     composeState.activeToolCalls.clear();
+  }
+  if (sessionState.currentSessionId !== snapshot.sessionId) {
+    document.dispatchEvent(new CustomEvent('webcoding-session-view-changing', { detail: { sessionId: snapshot.sessionId } }));
   }
   sessionState.currentSessionId = snapshot.sessionId;
   if (homeRequiresSessionBeforeSubmit && snapshot.sessionId && sessionView.target === snapshot.sessionId) {
@@ -689,6 +710,21 @@ export function applySessionSnapshot(snapshot: any, options: any = {}): void {
   });
   _highlightActiveSession?.();
   _renderSessionList?.();
+  // 仅报告已呈现正文自带的版本。预览与启动尾窗不能代替终态结果。
+  const notificationVersion = getPresentableNotificationVersion(snapshot, options.renderSource);
+  const bodyCanBePresented = notificationVersion != null && (shouldRenderMessages || equivalentSnapshotRender);
+  if (options.renderSource !== 'session_cache' && bodyCanBePresented
+    && sessionState.currentSessionId === snapshot.sessionId) {
+    requestAnimationFrame(() => {
+      const root = getMessagesDiv();
+      if (!root || sessionState.currentSessionId !== snapshot.sessionId
+        || root.dataset.sessionPresentationRevision !== String(presentationRevision)
+        || root.dataset.renderSessionId !== snapshot.sessionId) return;
+      document.dispatchEvent(new CustomEvent('webcoding-session-notification-presented', {
+        detail: { sessionId: snapshot.sessionId, notificationVersion: snapshot.notificationVersion, presentationRevision },
+      }));
+    });
+  }
   if (closeSidebarAfterSnapshot) _closeSidebar?.();
   // Failsafe: once the target session has rendered into view, do not leave the
   // blocking overlay hanging forever if the follow-up completion event is missed.
@@ -920,7 +956,8 @@ function beginSessionSwitch(sessionId: string, options: any = {}): void {
     canReuseCachedVersion: () => connectionState.authToken === requestToken
       && sessionState.currentSessionId === sessionId && sessionState.activeSessionLoad?.loadRequestId === loadRequestId
       && sessionState.sessionCache.get(sessionId)?.snapshot.updated === cachedAtRequest?.updated
-      && sessionState.sessionCache.get(sessionId)?.snapshot.eventSequence === cachedAtRequest?.eventSequence,
+      && sessionState.sessionCache.get(sessionId)?.snapshot.eventSequence === cachedAtRequest?.eventSequence
+      && sessionState.sessionCache.get(sessionId)?.snapshot.notificationVersion === cachedAtRequest?.notificationVersion,
     onValidator: (etag) => setSessionCacheValidator(sessionId, etag),
     onRevalidationRequired: () => {
       // 阻塞加载会在下一帧收尾；让其先清理旧遮罩，避免旧收尾误清新请求。
@@ -963,12 +1000,14 @@ function beginSessionSwitch(sessionId: string, options: any = {}): void {
   const isCurrent = () => connectionState.authToken === requestToken && sessionState.currentSessionId === sessionId
     && sessionState.activeSessionLoad?.loadRequestId === loadRequestId;
   void runCachedSessionFocus({ sessionId, loadRequestId, updated: cached.updated, eventSequence: cached.eventSequence,
+    notificationVersion: cached.notificationVersion,
     isCurrent, send: sendSessionViewRequest, wait: waitForCachedFocusAck, canSend: isSocketOpen,
     onCancelled: () => { clearSessionLoading(sessionId, loadRequestId, 'cancelled'); sessionLoadTiming.cancel(sessionId, loadRequestId); },
     log: (event, payload) => logSessionLoadDebug(event, { ...sessionLoadTiming.describe(sessionId, loadRequestId), ...payload }),
     canReuse: () => !sessionSyncRecovery.needsSnapshot(sessionId) && getSessionContentAuthority(sessionId) === 'authoritative'
       && sessionState.sessionCache.get(sessionId)?.snapshot.updated === cached.updated
-      && sessionState.sessionCache.get(sessionId)?.snapshot.eventSequence === cached.eventSequence,
+      && sessionState.sessionCache.get(sessionId)?.snapshot.eventSequence === cached.eventSequence
+      && sessionState.sessionCache.get(sessionId)?.snapshot.notificationVersion === cached.notificationVersion,
     onConfirmed: (confirmedEventSequence) => {
       confirmCachedSessionBaseline(sessionId, confirmedEventSequence ?? cached.eventSequence);
       sessionLoadTiming.complete({ sessionId, loadRequestId, receivedAt: Date.now(), payloadBytes: null,
@@ -1067,6 +1106,20 @@ function showCachedSession(
           viewport: getMessageViewportDebug(),
         });
       }
+    });
+  }
+  // 缓存视图先恢复书签（或明确跳过恢复），之后才发布可确认的正文版本。
+  const presentationRevision = Number(getMessagesDiv()?.dataset.sessionPresentationRevision);
+  const notificationVersion = getPresentableNotificationVersion(snapshot, 'session_cache');
+  if (notificationVersion != null) {
+    requestAnimationFrame(() => {
+      const root = getMessagesDiv();
+      if (!root || sessionState.currentSessionId !== sessionId
+        || root.dataset.sessionPresentationRevision !== String(presentationRevision)
+        || root.dataset.renderSessionId !== sessionId) return;
+      document.dispatchEvent(new CustomEvent('webcoding-session-notification-presented', {
+        detail: { sessionId, notificationVersion, presentationRevision },
+      }));
     });
   }
   return true;
@@ -1244,10 +1297,12 @@ function openSessionFromMemory(sessionId: string, options: any = {}): void {
         && epoch === getSessionCacheEpoch() && sessionState.currentSessionId === sessionId
         && sessionState.sessionCache.has(sessionId) && sessionState.activeSessionLoad?.loadRequestId === loadRequestId;
       void runCachedSessionFocus({ sessionId, loadRequestId, updated: cached.updated, eventSequence: cached.eventSequence,
+        notificationVersion: cached.notificationVersion,
         onCancelled: () => { clearSessionLoading(sessionId, loadRequestId, 'cancelled'); sessionLoadTiming.cancel(sessionId, loadRequestId); },
         isCurrent, send: sendSessionViewRequest, wait: waitForCachedFocusAck, canSend: isSocketOpen,
         log: logSessionLoadDebug,
-        canReuse: () => !sessionSyncRecovery.needsSnapshot(sessionId) && getSessionCacheDisposition(sessionId) === 'strong',
+        canReuse: () => !sessionSyncRecovery.needsSnapshot(sessionId) && getSessionCacheDisposition(sessionId) === 'strong'
+          && sessionState.sessionCache.get(sessionId)?.snapshot.notificationVersion === cached.notificationVersion,
         onRefresh: () => {
           // 错误示范：先 cancel 再当普通刷新，会把已经等待的 focus 时间从 E2E 和提示里抹掉。
           openSession(sessionId, { forceSync: true, blocking: false, continueFromRequestId: loadRequestId,

@@ -455,3 +455,73 @@ test('turn_terminal_tail 合入含流式占位的长缓存后正确升级终态�
   assert.deepEqual(tail.usage, { inputTokens: 100, outputTokens: 50 });
   assert.equal(tail.turnStartedAt, '2026-12-10T07:01:00.100Z', '应继承本地流式阶段的 turnStartedAt');
 });
+
+test('终态尾窗与长缓存无法对齐时，保留正文也必须保留原阅读版本', async () => {
+  installBrowserMocks();
+  const { normalizeSessionSnapshot } = await import('../../src/session/cache');
+  const { sessionState } = await import('../../src/state');
+  const sessionId = 'read-no-overlap';
+  const messages = [{ role: 'assistant', messageId: 'first', content: '旧结果' }];
+  sessionState.sessionCache = new Map([[sessionId, { snapshot: {
+    sessionId, messages, notificationVersion: 1, readVersion: 1, hasUnread: false,
+  } }]]) as any;
+  const retained = normalizeSessionSnapshot({ sessionId, historyPending: true, historyTotal: 80,
+    projection: 'turn_terminal_tail', messages: [{ role: 'assistant', messageId: 'new', content: '新结果' }],
+    notificationVersion: 2, readVersion: 1, hasUnread: true });
+  assert.deepEqual(retained.messages, messages);
+  assert.equal(retained.notificationVersion, 1);
+  assert.equal(retained.hasUnread, false);
+});
+
+test('迟到 preview 无法对齐时沿用缓存正文的投影与正文版本', async () => {
+  installBrowserMocks();
+  const { normalizeSessionSnapshot } = await import('../../src/session/cache');
+  const { sessionState } = await import('../../src/state');
+  const sessionId = 'late-preview-keeps-body-source';
+  const previous = {
+    sessionId,
+    messages: [{ role: 'assistant', messageId: 'old', content: '已缓存完整正文' }],
+    projection: null,
+    complete: true,
+    authoritative: true,
+    updated: 'body-version-3',
+    eventSequence: 12,
+    notificationVersion: 3,
+    readVersion: 2,
+    hasUnread: true,
+  };
+  sessionState.sessionCache = new Map([[sessionId, { snapshot: previous, contentAuthority: 'authoritative' }]]) as any;
+
+  const retained = normalizeSessionSnapshot({
+    sessionId,
+    projection: 'preview',
+    messages: [{ role: 'assistant', messageId: 'new', content: '被截断预览' }],
+    updated: 'body-version-3',
+    eventSequence: 12,
+    notificationVersion: 4,
+    historyPending: true,
+    historyBuffered: 1,
+    historyTotal: 4,
+  });
+
+  assert.deepEqual(retained.messages, previous.messages);
+  assert.equal(retained.projection, null);
+  assert.equal(retained.complete, true);
+  assert.equal(retained.authoritative, true);
+  assert.equal(retained.updated, 'body-version-3');
+  assert.equal(retained.eventSequence, 12);
+  assert.equal(retained.notificationVersion, 3);
+  assert.equal(retained.readVersion, 2);
+});
+
+test('已读列表版本更高时不把旧通知正文判为强缓存', async () => {
+  const { assessSessionCache } = await import('../../src/session/session-cache-read-policy');
+  const assessment = assessSessionCache({
+    snapshot: { messages: [{ role: 'assistant' }], complete: true, updated: 'same-time', notificationVersion: 3 },
+    version: 'same-time', contentAuthority: 'authoritative', weight: 1, lastUsed: 1,
+  }, {
+    id: 's', updated: 'same-time', notificationVersion: 4, readVersion: 4, hasUnread: false,
+  } as any);
+  assert.equal(assessment.reason, 'notification_changed');
+  assert.equal(assessment.disposition, 'weak');
+});

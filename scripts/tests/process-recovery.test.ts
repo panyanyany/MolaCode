@@ -53,6 +53,7 @@ test('重启恢复兼容旧中断记录，并按原请求去重新提示', () =>
   recovery.recoverCodexActivityMarkers();
 
   assert.equal(session.messages.length, 1);
+  assert.equal(session.notificationVersion, undefined, '已存在同 marker 提示时不重复推进未读版');
   assert.deepEqual(saved, [session]);
   assert.deepEqual(cleaned, [sessionId]);
 
@@ -60,8 +61,10 @@ test('重启恢复兼容旧中断记录，并按原请求去重新提示', () =>
   recovery.recoverCodexActivityMarkers();
   recovery.recoverCodexActivityMarkers();
   assert.equal(session.messages.length, 1);
+  assert.equal(session.notificationVersion, 1, '首次补写中断提示时推进一次未读版');
   assert.equal(session.messages[0].retryAction, undefined);
   assert.equal(session.messages[0].meta.codexInterruptedClientMessageId, marker.clientMessageId);
+  assert.equal(session.notificationVersion, 1, '同 marker 重复恢复不再次提醒');
 });
 
 test('recoverProcesses starts polling only when the recovered pid is alive', () => {

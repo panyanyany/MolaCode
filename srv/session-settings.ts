@@ -1,6 +1,7 @@
 import { sessionSettings } from '../src/shared/session-settings';
 import { normalizeServerAgent } from './agent-registry';
 import { normalizeAgySessionOptions } from './agy-options-cache';
+import { reconcileSessionReadState } from './session-read-state';
 
 type Metadata = Record<string, any>;
 
@@ -33,6 +34,8 @@ export function reconcileStoredSettings(previous: Metadata, next: Metadata): voi
 export function reconcileTurnIndependentMeta(previous: Metadata, next: Metadata): void {
   if (previous.flagged === true) next.flagged = true;
   else delete next.flagged;
+  // 未读状态跨正文回写独立存储；旧运行快照不能覆盖已确认的回执。
+  reconcileSessionReadState(previous, next);
 }
 
 /** 只投影可公开的设置。原生 ID、目录凭据和会话内容一律不进入查询回执。 */

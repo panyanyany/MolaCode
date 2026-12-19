@@ -1,6 +1,7 @@
 // 会话快照应用决策：统一序号校验、预览边界与缓存窗口替换规则。
 import type { HistoryWindowSnapshot } from './history-window-policy';
 import { resolveSnapshotWritePolicy } from './snapshot-write-policy';
+import { isSessionBodyNotificationVersionStale } from './session-notification-version';
 
 type SnapshotEnvelope = {
   orderedEvent?: unknown;
@@ -63,12 +64,15 @@ export function decideSessionSnapshotApplication(options: {
   const writePolicy = resolveSnapshotWritePolicy(snapshot);
   const cachedUpdated = readSnapshotVersion(cached?.snapshot, cached?.version);
   const incomingUpdated = readSnapshotVersion(snapshot);
+  const sameTimeNotificationRefresh = !!cached?.snapshot && incomingUpdated === cachedUpdated
+    && isSessionBodyNotificationVersionStale(cached.snapshot.notificationVersion, snapshot.notificationVersion);
   // 错误示范：sessionSeq 相同就跳过权威加载。回合内流式正文更新不一定增加事件序号。
   // 主动加载允许更新版本；显式校正可用同版本正文修复事件写入失败造成的缺口。
   // 错误示范：缓存淘汰后继续要求旧版本存在，会让权威正文永远无法恢复。
   const sameSequenceContentRefresh = trackSequence && incomingSequence === knownSequence
     && isActiveSessionLoadResponse && writePolicy.replaceMessages && !writePolicy.lossyContent
-    && (!cached?.snapshot || (!!cachedUpdated && !!incomingUpdated && incomingUpdated > cachedUpdated)
+    && (!cached?.snapshot || (!!cachedUpdated && !!incomingUpdated
+      && (incomingUpdated > cachedUpdated || sameTimeNotificationRefresh))
       || (isSnapshotRecovery === true && incomingUpdated === cachedUpdated));
   const isStaleSnapshot = trackSequence && Number.isInteger(incomingSequence)
     && incomingSequence > 0 && (incomingSequence < knownSequence

@@ -203,6 +203,17 @@ test('中转沙箱传统停止按钮调用后台停止，不杀观察进程', as
   const controls=createRuntimeControls(h.deps as any);await controls.handleAbort(h.viewer,{sessionId:'session-1'});
   assert.equal(stopped,1);assert.deepEqual(signals,[]);assert.equal(h.viewer.sent.at(-1).type,'done');
 });
+test('中转停止失败只撤销原运行标记且要求精确原生会话身份', async () => {
+  const h=createHarness();h.viewer.sent=[];h.entry.agent='relay';h.entry.relaySessionId='external';
+  h.deps.stopRelaySession=async(_session:any,id:string)=>{assert.equal(id,'external');assert.equal(h.entry.userAbortRequested,true);throw new Error('stop rejected')};
+  await createRuntimeControls(h.deps as any).handleAbort(h.viewer,{sessionId:'session-1'});
+  assert.equal(h.entry.userAbortRequested,false);
+  assert.equal(h.viewer.sent.at(-1).type,'error');
+  delete h.entry.relaySessionId;
+  let called=false;h.deps.stopRelaySession=async()=>{called=true};
+  createRuntimeControls(h.deps as any).handleAbort(h.viewer,{sessionId:'session-1'});
+  assert.equal(called,false);
+});
 test('没有网页CLI连接时仍可显式停止沙箱，停止失败如实上报',async()=>{const h=createHarness({active:false});h.viewer.sent=[];h.session.agent='relay';let called=0;h.deps.stopRelaySession=async()=>{called++;throw new Error('backend stop failed')};await createRuntimeControls(h.deps as any).handleAbort(h.viewer,{sessionId:'session-1'});assert.equal(called,1);assert.equal(h.viewer.sent.at(-1).type,'error');assert.match(h.viewer.sent.at(-1).message,/backend stop failed/)});
 
 // OpenCode 与 Codex 复用同一个 steer 协议、持久化及失败回执。

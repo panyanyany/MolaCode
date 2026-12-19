@@ -16,6 +16,7 @@ import { userInputErrorDetails } from './user-input-errors';
 import { UserInputError } from '../src/shared/user-input';
 import { collectInputFailure } from './codex-user-input-lifecycle';
 import { collectFailedUserInputDetails } from './codex-user-input-failure';
+import { markUserAbort } from './process-user-abort';
 
 const REQUEST_TIMEOUT_MS = 30_000;
 const APP_SERVER_ARGS = ['app-server', '--listen', 'stdio://'];
@@ -835,10 +836,16 @@ export function createCodexAppServerManager(options = {}) {
       throw new UserInputError('问题已不属于当前任务，请刷新后查看最新状态。', 'conflict');
     }
     state.userInput.claimStop(requestId, threadId, turnId);
+    // 用户关闭当前阻塞问题属于主动停止，不应生成终态未读提醒。
+    const entry = state.entry;
+    const rollbackAbort = entry ? markUserAbort(entry, () => sessions.get(sessionId) === state
+      && state.entry === entry && state.turnState.snapshot.threadId === threadId
+      && state.turnState.snapshot.activeTurnId === turnId) : () => {};
     return request(state, 'turn/interrupt', { threadId, turnId }).then(() => ({ accepted: true })).catch(error => {
       // 错误示范：超时只表示结果未知，回 pending 会允许用户作答到一个可能已被中止的任务。
       if (typeof error.code === 'number' && sessions.get(sessionId) === state
         && state.turnState.snapshot.activeTurnId === turnId) state.userInput.releaseStop(requestId, threadId, turnId);
+      rollbackAbort();
       throw error;
     });
   }

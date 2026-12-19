@@ -81,7 +81,7 @@ test('WS 权威加载失败保留会话及请求身份，供前端准确收尾',
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
-test('focus_session 只绑定路由并返回轻量 ack，不携带消息正文', () => {
+test('focus_session 只绑定路由并返回轻量 ack，不携带消息正文且不清未读', () => {
   const sessionId = 'focus-session';
   const root = createSessionFixture(sessionId);
   const viewerCalls: unknown[] = [];
@@ -95,6 +95,9 @@ test('focus_session 只绑定路由并返回轻量 ack，不携带消息正文',
   assert.equal(ack?.sessionId, sessionId);
   assert.equal(ack?.loadRequestId, 'request-1');
   assert.equal(ack?.hadUnread, true);
+  assert.equal(ack?.notificationVersion, 1);
+  assert.equal(ack?.readVersion, 0);
+  assert.equal(ack?.hasUnread, true);
   assert.equal(ack?.isRunning, true);
   assert.equal(ack?.updated, '2026-11-12T16:28:00Z');
   assert.equal(ack?.eventSequence, 7);
@@ -102,9 +105,37 @@ test('focus_session 只绑定路由并返回轻量 ack，不携带消息正文',
   assert.equal(viewerCalls.length, 1);
 
   const session = sessions.loadSession(sessionId);
-  assert.equal(session?.hasUnread, false);
+  assert.equal(session?.hasUnread, true);
+  assert.equal(sessions.getSessionListSnapshot()[0]?.hasUnread, true);
   sessions.sessionStore.close();
   fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('session_read 原子推进版本、双端单次广播且不改时间/正文事件', () => {
+  const sessionId = 'read-session';
+  const root = createSessionFixture(sessionId);
+  const first = { readyState: 1, isAuthenticated: true, wsId: 'page-one' };
+  const second = { readyState: 1, isAuthenticated: true, wsId: 'page-two' };
+  const clients = [first, second];
+  const sessions = createSessions(root, new Map(), { getAuthenticatedClients: () => clients });
+  try {
+    sent.length = 0;
+    const original = sessions.loadSession(sessionId);
+    const eventCount = sessions.sessionEventStore.read(sessionId).length;
+    sessions.handleSessionRead(first, sessionId, 1);
+    const broadcasts = sent.filter(message => message.type === 'session_read_state');
+    assert.equal(broadcasts.length, 2);
+    assert.deepEqual(broadcasts[0], { type: 'session_read_state', sessionId, notificationVersion: 1, readVersion: 1, hasUnread: false });
+    assert.equal(sessions.loadSession(sessionId)?.updated, original?.updated);
+    assert.equal(sessions.sessionEventStore.read(sessionId).length, eventCount);
+    assert.equal(sessions.loadSession(sessionId)?.hasUnread, false);
+
+    sent.length = 0;
+    sessions.handleSessionRead(first, sessionId, 1);
+    assert.deepEqual(sent, [{ type: 'session_read_state', sessionId, notificationVersion: 1, readVersion: 1, hasUnread: false }]);
+    assert.equal(sessions.loadSession(sessionId)?.updated, original?.updated);
+    assert.equal(sessions.sessionEventStore.read(sessionId).length, eventCount);
+  } finally { sessions.sessionStore.close(); fs.rmSync(root, { recursive: true, force: true }); }
 });
 
 test('focus_session 是高优先级命令并可取消同会话排队 preload', () => {
@@ -146,8 +177,10 @@ test('截断编辑在保存新历史前关闭旧运行时，并保留续接标�
     ] });
     fs.writeFileSync(file, JSON.stringify(original));
     const closed: string[] = [];
+    const peer = { readyState: 1, isAuthenticated: true, wsId: 'truncate-peer' };
     let api: ReturnType<typeof createSessions>;
     api = createSessions(root, new Map(), {
+      getAuthenticatedClients: () => [peer],
       contextReset: createSessionContextReset({
         activeProcesses: new Map(),
         loadSession: (id: string) => api.loadSession(id),
@@ -159,12 +192,18 @@ test('截断编辑在保存新历史前关闭旧运行时，并保留续接标�
         clearRuntimeSessionId: (session: any) => { session.codexThreadId = null; session.runtimeContexts = {}; },
       }),
     });
+    sent.length = 0;
     await api.handleTruncateSessionForEdit({}, { sessionId: original.id, anchor: { clientMessageId: 'remove' } });
     assert.deepEqual(closed, [original.id]);
     const saved = api.loadSession(original.id);
     assert.equal(saved?.codexThreadId, null);
     assert.deepEqual(saved?.messages.map((m: any) => m.content), ['保留']);
     assert.equal(saved?.pendingThreadCarryover.reason, 'truncate_edit');
+    assert.equal(saved?.notificationVersion, 1);
+    assert.equal(saved?.readVersion, 1);
+    assert.deepEqual(sent.find(message => message.type === 'session_read_state'), {
+      type: 'session_read_state', sessionId: original.id, notificationVersion: 1, readVersion: 1, hasUnread: false,
+    });
     api.sessionStore.close();
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });

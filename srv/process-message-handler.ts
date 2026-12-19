@@ -24,6 +24,7 @@ import { buildThreadCarryoverNotice, buildThreadCarryoverPayload, CarryoverAttac
 import { collectStoppedQuestionContext, prependStoppedQuestionContext } from './session-question-context';
 import { userInputErrorDetails } from './user-input-errors';
 import { appendAttachmentPromptContext, partitionAttachmentsByKind } from './attachment-prompt';
+import { getSessionReadState } from './session-read-state';
 import type { PlogFn, RuntimeEntryLike, SessionLike, ViewerLike } from './process-runner-types';
 
 type MessageHandlerDeps = {
@@ -137,6 +138,7 @@ export function createProcessMessageHandler(deps: MessageHandlerDeps) {
       allowExpiredAttachmentsWithText?: boolean;
       suppressCarryoverNotice?: boolean;
       replaySourceMessageId?: string;
+      retryState?: Record<string, any>;
     } = {},
   ) {
     const skills = options.prepared?.skills;
@@ -197,6 +199,9 @@ export function createProcessMessageHandler(deps: MessageHandlerDeps) {
     }
 
     if (!session && options.requireExistingSession) return rejectMessage(ws, { type: 'error', message: '会话不存在或已删除', sessionId });
+    if (options.retryState && pendingCompactRetries.get(sessionId) !== options.retryState) {
+      return rejectMessage(ws, { type: 'error', message: '自动重试已被更新请求替换。', sessionId });
+    }
     if (options.expectedSettingsRevision !== undefined && (session?.settingsRevision ?? 0) !== options.expectedSettingsRevision) {
       return rejectMessage(ws, { type: 'error', message: '会话设置已改变，请确认后重新发送。', sessionId });
     }
@@ -392,7 +397,7 @@ export function createProcessMessageHandler(deps: MessageHandlerDeps) {
         totalCost: session.totalCost || 0,
         totalUsage: session.totalUsage || null,
         updated: session.updated,
-        hasUnread: false,
+        ...getSessionReadState(session),
         historyPending: false,
         isRunning: true,
         ...buildSessionRuntimeMeta(session),
@@ -402,14 +407,17 @@ export function createProcessMessageHandler(deps: MessageHandlerDeps) {
     const retrySourceMessageId = persistedInputMessageId || options.replaySourceMessageId;
     if (retrySourceMessageId && !isSystemCommand && (sessionAgent === 'codex' || skills?.length || getRuntimeSessionId(session))) {
       const previousRetry = hideInHistory ? pendingCompactRetries.get(session.id) : null;
-      pendingCompactRetries.set(session.id, {
-        ...(previousRetry || {}),
+      const retryState = options.retryState && previousRetry === options.retryState ? options.retryState : null;
+      const retryValues = {
+        ...(retryState || previousRetry || {}),
         sourceMessageId: retrySourceMessageId,
         ...(skills?.length ? { skillBindings: options.prepared.skillBindings } : {}),
         mode: session.permissionMode || 'yolo',
         reason: hideInHistory ? (previousRetry?.reason || 'resumed') : 'normal',
         autoRetryCount: hideInHistory ? (previousRetry?.autoRetryCount || 0) : 0,
-      });
+      };
+      if (retryState) Object.assign(retryState, retryValues);
+      pendingCompactRetries.set(session.id, retryState || retryValues);
     }
 
     if (spawnSpec?.error) {
@@ -654,10 +662,10 @@ export function createProcessMessageHandler(deps: MessageHandlerDeps) {
   function handleCheckedMessage(ws: ViewerLike, msg: Record<string, any>, replay?: Parameters<typeof handleMessage>[2]) {
     const sessionId = String(msg.sessionId || '').trim();
     const initialView = wsSessionMap.get(ws);
-    const reject = (message: string, persisted?: boolean) => {
+    const reject = (message: string, persisted?: boolean, cancelled = false) => {
       wsSend(ws, { type: 'error', ...(replay ? {} : { code: 'skill_rejected' }), message,
         sessionId: msg.sessionId, clientMessageId: msg.clientMessageId });
-      return { accepted: false, persisted, reason: message };
+      return { accepted: false, persisted, reason: message, ...(cancelled ? { cancelled: true } : {}) };
     };
     return checks.run(sessionId, msg, (prepared, expectedSettingsRevision) => {
       // 用户在目录校验期间可能已切换会话，后台处理不应夺回订阅。
@@ -673,7 +681,7 @@ export function createProcessMessageHandler(deps: MessageHandlerDeps) {
       // 消息写入历史后仍可能被拒绝，唯一计次点为服务端受理。
       if (!replay && submission?.accepted === true) prepared?.recordAccepted();
       return submission;
-    }, message => reject(message, false)) ?? handleMessage(ws, msg, replay);
+    }, (message, cancelled) => reject(message, false, cancelled)) ?? handleMessage(ws, msg, replay);
   }
 
   return {

@@ -2,7 +2,43 @@ import { deepClone } from '../utils';
 import { resolveSnapshotWritePolicy, type SnapshotWriteSnapshot } from './snapshot-write-policy';
 
 // 历史窗口快照只声明合并逻辑实际消费的字段，避免把 WebSocket 消息全量锁死在策略层。
-export type HistoryWindowSnapshot = SnapshotWriteSnapshot;
+export type HistoryWindowSnapshot = SnapshotWriteSnapshot
+  & Pick<import('./session-cache-types').CachedSessionSnapshot, 'notificationVersion' | 'readVersion' | 'hasUnread'>;
+export type SnapshotBodyPreservationReason = 'lossy_preview' | 'history_window';
+const snapshotBodyPreservationReasons = new WeakMap<object, SnapshotBodyPreservationReason>();
+
+/** 规范化阶段可能先合并消息窗口；用弱引用把来源证明带到紧随其后的缓存写入，不污染协议或落盘对象。 */
+export function markSnapshotBodyPreservationReason<T extends object>(
+  snapshot: T,
+  reason: SnapshotBodyPreservationReason | null,
+): T {
+  if (reason) snapshotBodyPreservationReasons.set(snapshot, reason);
+  return snapshot;
+}
+
+export function getMarkedSnapshotBodyPreservationReason(
+  snapshot: object,
+): SnapshotBodyPreservationReason | null {
+  return snapshotBodyPreservationReasons.get(snapshot) ?? null;
+}
+
+/** 保留旧正文时同步保留其可确认的版本，不能把新窗口的版本贴上去。 */
+export function retainedBodyReadState(previous: HistoryWindowSnapshot, incoming: HistoryWindowSnapshot) {
+  if (previous.notificationVersion == null && incoming.notificationVersion == null) return {};
+  return { notificationVersion: previous.notificationVersion, readVersion: previous.readVersion, hasUnread: previous.hasUnread };
+}
+
+/** 正文被保留时，其资格投影和版本必须与正文同源。 */
+function retainedBodyProjection(previous: HistoryWindowSnapshot) {
+  return {
+    projection: previous.projection,
+    authoritative: previous.authoritative,
+    preloadOnly: previous.preloadOnly,
+    replaceMessages: previous.replaceMessages,
+    updated: previous.updated,
+    eventSequence: previous.eventSequence,
+  };
+}
 
 function messageCount(snapshot: HistoryWindowSnapshot | null | undefined): number {
   return Array.isArray(snapshot?.messages) ? snapshot.messages.length : 0;
@@ -17,6 +53,22 @@ export function shouldReplaceHistoryWindow(snapshot: HistoryWindowSnapshot | nul
   return resolveSnapshotWritePolicy(snapshot).replaceMessages;
 }
 
+/** 更新 preview 可替换旧 preview；仅当版本倒退时才保留旧投影。 */
+export function shouldUpdateCachedPreview(
+  previousSnapshot: HistoryWindowSnapshot | null | undefined,
+  incomingSnapshot: HistoryWindowSnapshot,
+): boolean {
+  if (!previousSnapshot || !resolveSnapshotWritePolicy(previousSnapshot).lossyContent
+    || !resolveSnapshotWritePolicy(incomingSnapshot).lossyContent) return false;
+  const previousUpdated = typeof previousSnapshot.updated === 'string' ? previousSnapshot.updated : '';
+  const incomingUpdated = typeof incomingSnapshot.updated === 'string' ? incomingSnapshot.updated : '';
+  if (previousUpdated && incomingUpdated) return incomingUpdated >= previousUpdated;
+  const previousSequence = finiteNumber(previousSnapshot.eventSequence);
+  const incomingSequence = finiteNumber(incomingSnapshot.eventSequence);
+  if (previousSequence !== null && incomingSequence !== null) return incomingSequence >= previousSequence;
+  return false;
+}
+
 // 只有非替换语义、且保留缓存不会丢内容时，才考虑保留客户端已渲染/缓存过的消息。
 export function shouldPreserveCachedMessages(
   previousSnapshot: HistoryWindowSnapshot | null | undefined,
@@ -27,9 +79,12 @@ export function shouldPreserveCachedMessages(
   if (policy.replaceMessages) return false;
   if (String(previousSnapshot.sessionId || '') !== String(incomingSnapshot.sessionId || '')) return false;
   const previousCount = messageCount(previousSnapshot);
-  // lossy 投影（preview）无论条数多少都不能替换缓存正文：它只是侧边栏首帧的低保真副本。
-  // 错误示范：只比较条数——小会话（消息数 ≤ 预览窗口）的条数与缓存相同，会绕过“更小才保留”。
-  if (policy.lossyContent && previousCount > 0) return true;
+  // 权威正文不被 preview 覆盖；但 lossy preview 之间允许推进到更新版本，不能把旧 preview 当权威正文。
+  if (policy.lossyContent && previousCount > 0) {
+    const previousIsLossy = resolveSnapshotWritePolicy(previousSnapshot).lossyContent;
+    if (!previousIsLossy) return true;
+    return !shouldUpdateCachedPreview(previousSnapshot, incomingSnapshot);
+  }
   const incomingCount = messageCount(incomingSnapshot);
   if (incomingCount < previousCount) return true;
 
@@ -39,6 +94,15 @@ export function shouldPreserveCachedMessages(
   const previousBuffered = finiteNumber(previousSnapshot.historyBuffered) ?? previousCount;
   const incomingBuffered = finiteNumber(incomingSnapshot.historyBuffered) ?? incomingCount;
   return incomingBuffered < previousBuffered;
+}
+
+/** 给缓存写入层保留来源证明；merged projection 还原后仅凭快照自身已无法判断它来自 preview。 */
+export function getSnapshotBodyPreservationReason(
+  previousSnapshot: HistoryWindowSnapshot | null | undefined,
+  incomingSnapshot: HistoryWindowSnapshot,
+): SnapshotBodyPreservationReason | null {
+  if (!shouldPreserveCachedMessages(previousSnapshot, incomingSnapshot)) return null;
+  return resolveSnapshotWritePolicy(incomingSnapshot).lossyContent ? 'lossy_preview' : 'history_window';
 }
 
 function mergeHistoryProgress(
@@ -75,6 +139,8 @@ export function preserveLoadedHistory<T extends HistoryWindowSnapshot>(
   return {
     ...nextSnapshot,
     messages: deepClone(previous.messages),
+    ...retainedBodyProjection(previous),
+    ...retainedBodyReadState(previous, incomingSnapshot),
     ...mergeHistoryProgress(previous, incomingSnapshot),
   };
 }
@@ -99,6 +165,8 @@ export function mergeSnapshotHistoryWindow(
   return {
     ...nextSnapshot,
     messages: deepClone(previous.messages),
+    ...retainedBodyProjection(previous),
+    ...retainedBodyReadState(previous, incomingSnapshot),
     historyBuffered: cachedBuffered,
     historyRemaining: nextHistoryRemaining,
     historyTotal: Math.max(historyTotal, messageCount(previous)),

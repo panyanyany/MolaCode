@@ -36,13 +36,13 @@ test('same-sequence foreground HTTP snapshot reaches rendering with updated remo
   } as any);
   const base = { type: 'session_info', sessionId, agent: 'codex', eventSequence: 7,
     authoritative: true, replaceMessages: true, isRunning: true, historyPending: true,
-    historyBuffered: 1, historyTotal: 58,
+    historyBuffered: 1, historyTotal: 58, readVersion: 2,
   };
-  handleServerMessage({ ...base, updated: '2026-10-14T13:34:32.527Z',
+  handleServerMessage({ ...base, notificationVersion: 3, updated: '2026-10-14T13:37:18.867Z',
     messages: [{ role: 'assistant', messageId: 'live', status: 'streaming', content: '旧内容' }],
   });
-  // 正文变新而事件序号未变，必须更新画面，不能只更新缓存版本然后结束同步提示。
-  handleServerMessage({ ...base, updated: '2026-10-14T13:37:18.867Z',
+  // 同序号同时间只推进正文通知版时，也必须显示新系统提示。
+  handleServerMessage({ ...base, notificationVersion: 4, updated: '2026-10-14T13:37:18.867Z',
     messages: [{ role: 'assistant', messageId: 'live', status: 'streaming', content: '另一端的最新内容' }],
   });
   assert.equal(applied.at(-1).options.skipMessageRender, false);

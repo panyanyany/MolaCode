@@ -4,6 +4,7 @@ import { projectSessionSettings } from './session-settings';
 import { bindSessionView } from './session-view';
 import { traceTerminalEventSend } from './session-terminal-delivery';
 import { projectMessageToolDetails } from './session-tool-details';
+import { clearSessionUnread, getSessionReadState, markSessionRead } from './session-read-state';
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -421,7 +422,7 @@ finally:
           id: meta.id,
           title: meta.title || 'Untitled',
           updated: meta.updated,
-          hasUnread: !!meta.hasUnread,
+          ...getSessionReadState(meta),
           flagged: !!meta.flagged,
           agent,
           ...(agent === 'agy' ? { mode: meta.permissionMode || 'default', permissionModeRevision: meta.permissionModeRevision ?? 0 } : {}),
@@ -495,11 +496,20 @@ finally:
         apply(session, plan) {
           session.messages = plan.messages;
           markPendingTruncateEditCarryover(session, plan.anchor);
+          // 截断删除了提醒对应的后续结果，清掉当前通知版并留给 publish 广播。
+          (plan as any).clearedUnread = getSessionReadState(session).hasUnread;
+          clearSessionUnread(session);
         },
         publish(session, plan) {
           // 截断收尾只广播数据，不能抢回等待期间已切走的连接。
           // 权威事件同步到所有观看设备，输入框回填只发给执行截断的页面。
+          const readState = getSessionReadState(session);
           const synchronized = deps.broadcastResetSnapshot(session);
+          if ((plan as any).clearedUnread) {
+            invalidateSessionListCache();
+            const stateMessage = { type: 'session_read_state', sessionId, ...readState };
+            for (const client of deps.getAuthenticatedClients?.() || []) wsSend(client, stateMessage);
+          }
           sendSessionList(ws, { forceRefresh: true });
           wsSend(ws, { type: 'session_truncated_for_edit', sessionId, text: plan.editText, anchor: plan.anchor });
           return synchronized;
@@ -518,7 +528,6 @@ finally:
     const { session, messages: recentMessages, totalCount } = previewWindow;
     return projectSessionPreviewPayload(buildSessionInfoPayload(session, {
       messages: recentMessages,
-      hasUnread: !!session.hasUnread,
       historyTotal: totalCount,
       historyBuffered: recentMessages.length,
       historyPending: totalCount > recentMessages.length,
@@ -531,7 +540,7 @@ finally:
     return buildSessionPreviewPayload(sessionId, limit);
   }
 
-  /** 共享会话绑定：load_session 与 focus_session 必须保持同一条路由/未读语义；清除未读仅更新元数据行。 */
+  /** 共享会话绑定只切换事件路由；未读状态必须由显式阅读确认推进。 */
   function bindConnectionToSession(ws, session) {
     const activeEntry = bindSessionView(wsSessionMap, activeProcesses, ws, session.id);
     const hadUnread = !!session.hasUnread;
@@ -542,22 +551,36 @@ finally:
         currentStoredUnread: !!session.hasUnread,
       });
     }
-    if (session.hasUnread) {
-      session.hasUnread = false;
-      sessionStore.updateSessionMeta(session.id, (meta) => {
-        meta.hasUnread = false;
-      });
-      invalidateSessionListCache();
-      if (typeof deps.plog === 'function') {
-        deps.plog('INFO', 'unread_debug_cleared_on_load', {
-          sessionId: session.id,
-          nextStoredUnread: !!session.hasUnread,
-          forceRefresh: true,
-        });
-      }
-      sendSessionList(ws, { forceRefresh: true });
-    }
     return { hadUnread, activeEntry };
+  }
+
+  /** 显式确认当前通知版本；只推进元数据，绝不写正文事件或更新时间。 */
+  function handleSessionRead(ws, sessionId, notificationVersion) {
+    const rawId = String(sessionId || '');
+    const safeId = sanitizeId(rawId);
+    if (!safeId || safeId !== rawId) return wsSend(ws, { type: 'error', message: 'Invalid session id', sessionId });
+    let advanced = false;
+    // updateSessionMeta 在单一 SQLite 事务中校验版本并返回事务内的当前元数据。
+    const saved = sessionStore.updateSessionMeta(safeId, stored => {
+      advanced = markSessionRead(stored, notificationVersion);
+      return advanced;
+    });
+    if (!saved) return wsSend(ws, { type: 'error', message: 'Session not found', sessionId: safeId });
+    const state = getSessionReadState(saved);
+    if (advanced) {
+      invalidateSessionListCache();
+      deps.plog?.('INFO', 'session_read_advanced', {
+        sessionId: safeId,
+        wsId: ws?.wsId || null,
+        notificationVersion: state.notificationVersion,
+        readVersion: state.readVersion,
+      });
+      const payload = { type: 'session_read_state', sessionId: safeId, ...state };
+      for (const client of deps.getAuthenticatedClients?.() || []) wsSend(client, payload);
+    } else if (Number.isSafeInteger(notificationVersion) && notificationVersion <= state.notificationVersion) {
+      // 重复或迟到回执仅回当前状态给请求端，兼容 ACK 丢失和会话切换期间的弱网重试。
+      wsSend(ws, { type: 'session_read_state', sessionId: safeId, ...state });
+    }
   }
 
   /** focus_session 只维护事件路由和轻量元数据，不读取 session_messages 表也不返回消息正文。 */
@@ -575,6 +598,7 @@ finally:
       // 重连复用旧 HTTP 时用轻量版本证明是否需要再次校验，不把消息正文塞进 ack。
       updated: session.updated ?? null,
       eventSequence: session.eventSequence || 0,
+      ...getSessionReadState(session),
       hadUnread,
     });
   }
@@ -629,7 +653,6 @@ finally:
     bindSessionView(wsSessionMap, activeProcesses, ws, id);
     wsSend(ws, buildSessionInfoPayload(session, {
       messages: [],
-      hasUnread: false,
       historyPending: false,
     }));
     sendSessionList(ws);
@@ -673,7 +696,8 @@ finally:
     const { hadUnread, activeEntry } = bindConnectionToSession(ws, session);
     wsSend(ws, buildSessionInfoPayload(session, {
       messages: recentMessages,
-      hasUnread: hadUnread,
+      ...getSessionReadState(session),
+      hadUnread,
       historyTotal: clientMessageCount,
       historyBuffered: recentMessages.length,
       historyPending,
@@ -998,6 +1022,7 @@ finally:
     resolveMessageForToolDetails: snapshotBuilder.resolveMessageForToolDetails,
     buildSessionPreview,
     handleFocusSession,
+    handleSessionRead,
     sessionEventStore,
     sessionStore,
   };

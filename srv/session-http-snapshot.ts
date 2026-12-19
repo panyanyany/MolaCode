@@ -100,7 +100,9 @@ export function setupSessionHttpSnapshot(deps: SessionSnapshotDeps) {
         authoritative: true,
         replaceMessages: true,
       });
-      const etag = createWeakEtag(canonicalSnapshot);
+      // 已读推进不改变正文；通知版参与验证器，确保新增提醒能刷新快照而读回执无需重复下载。
+      const { readVersion: _readVersion, hasUnread: _hasUnread, ...etagSnapshot } = canonicalSnapshot;
+      const etag = createWeakEtag(etagSnapshot);
       const requestEtag = req.headers['if-none-match'];
       const notChanged = etagMatches(requestEtag, etag);
 

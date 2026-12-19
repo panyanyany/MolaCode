@@ -12,6 +12,7 @@ import { classifyCodexTurnError } from './codex-turn-error';
 import { createMessageId } from './message-identity';
 import { collectStoppedQuestionContext } from './session-question-context';
 import { requestProcessStop } from './process-stop';
+import { markUserAbort } from './process-user-abort';
 import { createSkillCheckQueue, type PreparedSkills, type SkillMenuService } from './skill-menu-handler';
 import type { MessageSubmissionResult } from './message-submission';
 import type { PlogFn, RuntimeEntryLike, SessionLike, ViewerLike, WsSendFn } from './process-runner-types';
@@ -81,28 +82,37 @@ export function createRuntimeControls(deps: RuntimeControlsDeps) {
     const session=loadSession(sessionId);
     if (entry?.agent === 'relay' || session?.agent === 'relay') {
       if(!session)return wsSend(ws,{type:'error',sessionId,message:'Session not found'});
+      if (entry && (!entry.relaySessionId || entry.agent !== 'relay')) {
+        return wsSend(ws, { type: 'error', sessionId, message: '无法确认当前中转沙箱运行身份，请刷新后重试。' });
+      }
+      const rollbackAbort = entry ? markUserAbort(entry, () => activeProcesses.get(sessionId) === entry) : () => {};
       return (deps.stopRelaySession??stopRelayDevelopment)(session,entry?.relaySessionId).then(
         ()=>wsSend(ws,{type:'done',sessionId}),
-        (error:unknown)=>wsSend(ws,{type:'error',sessionId,message:error instanceof Error?error.message:String(error)}),
+        (error:unknown)=>{ rollbackAbort(); wsSend(ws,{type:'error',sessionId,message:error instanceof Error?error.message:String(error)}); },
       );
     }
     // 等待进程退出或初始化期间也必须允许取消，不能报告 done 后继续执行。
     if (entry?.stopAgy) {
+      const rollbackAbort = markUserAbort(entry, () => activeProcesses.get(sessionId) === entry);
       addViewer(entry, ws);
       void entry.stopAgy().catch((error: unknown) => {
+        rollbackAbort();
         plog?.('ERROR', 'agy_interrupt_failed', { sessionId, message: error instanceof Error ? error.message : String(error) });
         wsSend(ws, { type: 'error', sessionId, message: '停止 Antigravity 任务失败，请检查服务日志。' });
       });
       return;
     }
     if (entry?.stopOpenCode) {
+      const rollbackAbort = markUserAbort(entry, () => activeProcesses.get(sessionId) === entry);
       void entry.stopOpenCode().catch((error: unknown) => {
+        rollbackAbort();
         plog?.('ERROR', 'opencode_interrupt_failed', { sessionId, message: error instanceof Error ? error.message : String(error), stack: error instanceof Error ? error.stack : null });
         wsSend(ws, { type: 'error', sessionId, message: '停止 OpenCode 任务失败，请检查服务日志。' });
       });
       return;
     }
     if (entry?.codexStarting) {
+      markUserAbort(entry, () => activeProcesses.get(sessionId) === entry);
       entry.cancelCodexStart?.();
       return;
     }
@@ -112,7 +122,9 @@ export function createRuntimeControls(deps: RuntimeControlsDeps) {
     }
     addViewer(entry, ws);
     if (entry.codexAppServer) {
+      const rollbackAbort = markUserAbort(entry, () => activeProcesses.get(sessionId) === entry);
       codexAppServer.interrupt(sessionId).catch((error: unknown) => {
+        rollbackAbort();
         plog?.('ERROR', 'codex_app_server_interrupt_failed', {
           sessionId,
           message: error instanceof Error ? error.message : String(error),
@@ -121,6 +133,7 @@ export function createRuntimeControls(deps: RuntimeControlsDeps) {
       });
       return;
     }
+    const rollbackAbort = markUserAbort(entry, () => activeProcesses.get(sessionId) === entry);
     try {
       // SIGTERM/升级 SIGKILL 的策略与运行时看门狗共用 srv/process-stop.ts，避免两份实现漂移。
       requestProcessStop(entry, {
@@ -134,6 +147,7 @@ export function createRuntimeControls(deps: RuntimeControlsDeps) {
         isStillCurrent: () => activeProcesses.get(sessionId) === entry,
       });
     } catch (error: unknown) {
+      rollbackAbort();
       plog?.('ERROR', 'process_abort_failed', {
         sessionId,
         pid: entry.pid || null,

@@ -76,6 +76,30 @@ test('newer active authoritative snapshot refreshes content at the same event se
   assert.equal(result.shouldReplaceMessages, true);
 });
 
+test('same-time active authoritative refresh is accepted only when body notification version advances', () => {
+  const base = {
+    message: { eventSequence: 7 }, knownSequence: 7, isActiveSessionLoadResponse: true,
+    cached: { snapshot: { updated: '2026-10-14T13:37:18.867Z', notificationVersion: 3, messages: [{ content: '旧提示' }] } },
+    snapshot: { authoritative: true, updated: '2026-10-14T13:37:18.867Z', notificationVersion: 4,
+      messages: [{ content: '新提示' }] },
+  };
+  const accepted = decideSessionSnapshotApplication(base);
+  assert.equal(accepted.isStaleSnapshot, false);
+  assert.equal(accepted.shouldReplaceMessages, true);
+
+  for (const override of [
+    { message: { eventSequence: 6 } },
+    { snapshot: { ...base.snapshot, notificationVersion: 3 } },
+    { snapshot: { ...base.snapshot, updated: '2026-10-14T13:37:18.866Z' } },
+    { snapshot: { ...base.snapshot, projection: 'preview' } },
+    { isActiveSessionLoadResponse: false },
+  ]) {
+    const rejected = decideSessionSnapshotApplication({ ...base, ...override });
+    assert.equal(rejected.isStaleSnapshot, true);
+    assert.equal(rejected.shouldReplaceMessages, false);
+  }
+});
+
 // 只放宽主动权威加载的同序号新版本；旧序号、旧版本及 preview 不能借机覆盖。
 test('same-sequence refresh keeps old sequence, version and preview guards', () => {
   const base = {

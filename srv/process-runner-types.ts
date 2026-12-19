@@ -45,6 +45,9 @@ export type RuntimeEntryLike = Partial<TurnModel> & {
   stopOpenCode?: () => Promise<void>;
   steerOpenCode?: (text: string, clientMessageId: string) => Promise<import('./opencode-service').OpenCodeDelivery>;
   finalized?: boolean;
+  /** 与当前运行条目绑定的用户停止意图，失败回滚通过 token 防止覆盖后续请求。 */
+  userAbortRequested?: boolean;
+  userAbortRequestToken?: object;
   [key: string]: any;
 };
 

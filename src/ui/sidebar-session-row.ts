@@ -32,7 +32,7 @@ export function syncSessionRowAriaLabel(row: HTMLElement, title?: string): void 
 
 /** 生成会话行；保留原有显示与操作，只将事件归属集中在同一模块。 */
 export function createSessionRow(s: SidebarSession, loadedMessageCount: number | null, actions: SessionRowActions): HTMLElement {
-  const showUnread = !!(s.hasUnread && s.id !== sessionState.currentSessionId);
+  const showUnread = !!s.hasUnread;
   const isFlagged = Boolean(s.flagged);
   const item = document.createElement('div');
   item.className = `session-item${s.id === sessionState.currentSessionId ? ' active' : ''}${showUnread ? ' has-unread' : ''}${s.isRunning ? ' is-running' : ''}${isFlagged ? ' is-flagged' : ''}`;

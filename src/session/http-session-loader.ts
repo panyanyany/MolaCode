@@ -6,6 +6,7 @@ import { createHttpSnapshotDiagnostics, readSnapshotJson, type HttpSnapshotDiagn
 import { createRecordedFetch } from '../diagnostics/recording-http';
 import type { SnapshotApplicationResult } from './session-sync-recovery';
 import type { SnapshotRequest } from './http-session-lifecycle';
+import { isSessionBodyNotificationVersionStale } from './session-notification-version';
 
 const downloads = new Map<string, { request: SnapshotRequest; token: string; id: string; rebind: () => void;
   log: (event: string, payload: Record<string, unknown>) => void }>();
@@ -70,13 +71,14 @@ export type HttpSessionSnapshotOptions = {
   canReuseCachedVersion?: () => boolean;
   /** 请求归属独立于缓存内容变化，避免把缓存更新误当成导航取消。 */
   isCurrent?: () => boolean;
-  cachedVersion?: { updated?: unknown; eventSequence?: unknown };
+  cachedVersion?: { updated?: unknown; eventSequence?: unknown; notificationVersion?: unknown };
   log?: (event: string, payload: Record<string, unknown>) => void;
 };
 
 type SessionSnapshotMessage = {
   updated?: unknown;
   eventSequence?: unknown;
+  notificationVersion?: unknown;
   sessionId?: unknown;
   loadRequestId?: unknown;
   authoritative?: unknown;
@@ -321,18 +323,21 @@ export function requestHttpSessionSnapshot(options: HttpSessionSnapshotOptions):
   if (!application('conditional-etag', () => { etag = resolveConditionalEtag(options.sessionId, options.etag, options.hasAuthoritativeContent); })) return;
   let rebound = false, revalidationQueued = false;
   let appliedSnapshot: SessionSnapshotMessage | undefined;
-  let focusVersion: { updated?: unknown; eventSequence?: unknown; isRunning?: unknown } | undefined;
+  let focusVersion: { updated?: unknown; eventSequence?: unknown; notificationVersion?: unknown; isRunning?: unknown } | undefined;
   const revalidateIfOlder = () => {
     if (!rebound || !appliedSnapshot || !focusVersion || revalidationQueued) return;
     const newerSequence = Number(focusVersion.eventSequence) > Number(appliedSnapshot.eventSequence ?? -1);
     const newerVersion = typeof focusVersion.updated === 'string'
       && (typeof appliedSnapshot.updated !== 'string' || focusVersion.updated > appliedSnapshot.updated);
-    const unknownVersion = focusVersion.updated == null && focusVersion.eventSequence == null;
-    if (!newerSequence && !newerVersion && !unknownVersion) return;
+    const newerNotificationVersion = isSessionBodyNotificationVersionStale(
+      appliedSnapshot.notificationVersion, focusVersion.notificationVersion,
+    );
+    const unknownVersion = focusVersion.updated == null && focusVersion.eventSequence == null && focusVersion.notificationVersion == null;
+    if (!newerSequence && !newerVersion && !newerNotificationVersion && !unknownVersion) return;
     revalidationQueued = true;
     queueMicrotask(() => {
       if (currentRequest.controller.signal.aborted) return;
-      log('http-session-snapshot:revalidate-after-reconnect', { ...identity, reason: unknownVersion ? 'unknown_focus_version' : 'snapshot_older_than_focus' });
+      log('http-session-snapshot:revalidate-after-reconnect', { ...identity, reason: unknownVersion ? 'unknown_focus_version' : newerNotificationVersion ? 'notification_version_changed' : 'snapshot_older_than_focus' });
       application('revalidate', () => options.onRevalidationRequired?.());
     });
   };
@@ -402,6 +407,7 @@ export function requestHttpSessionSnapshot(options: HttpSessionSnapshotOptions):
             const detailed = await confirmCachedSessionFocusDetailed({ ...identity, ...options.cachedVersion,
               updated: String(options.cachedVersion.updated),
               eventSequence: typeof options.cachedVersion.eventSequence === 'number' ? options.cachedVersion.eventSequence : undefined,
+              notificationVersion: typeof options.cachedVersion.notificationVersion === 'number' ? options.cachedVersion.notificationVersion : undefined,
               isCurrent: options.isCurrent,
               canSend: options.canSendFocus,
               onCancelled: () => application('cancel', () => options.onCancelled?.(identity)),

@@ -469,7 +469,7 @@ function renderProjectGroup(project: any, groupSessions: any[], container: Docum
   const countBadge = document.createElement('span');
   countBadge.className = 'project-group-count';
   countBadge.textContent = String(groupSessions.length);
-  countBadge.title = `${groupSessions.length} 个会话`;
+  countBadge.title = projectCountTitle(groupSessions.length, unreadCount);
 
   copy.appendChild(nameSpan);
   if (parentPath) copy.appendChild(pathLine);
@@ -646,6 +646,31 @@ export function renderSessionList(): void {
   const sessionList = getSessionList();
   if (!sessionList) return;
   sessionTitleEditor.preserveDuringRender(sessionList, () => renderSessionListContent(sessionList));
+}
+
+/** 项目总数不变，悬停时可查看其中的未读会话数。 */
+function projectCountTitle(total: number, unread: number): string {
+  return `${total} 个会话${unread ? `，其中 ${unread} 个未读` : ''}`;
+}
+
+/** 只更新当前会话行和项目汇总，避免中断标题编辑或改变排序。 */
+export function updateSessionUnreadPresentation(sessionId: string, hasUnread: boolean): void {
+  const list = getSessionList();
+  if (!list) return;
+  const row = list.querySelector<HTMLElement>(`.session-item[data-id="${CSS.escape(sessionId)}"]`);
+  row?.classList.toggle('has-unread', hasUnread);
+  // 折叠的项目没有挂载会话行，按侧栏使用的同一组会话统计。
+  const sessions = _getVisibleSessions?.() || [];
+  const projectId = sessions.find(session => session.id === sessionId)?.projectId;
+  if (!projectId) return;
+  const group = list.querySelector<HTMLElement>(`.project-group[data-project-id="${CSS.escape(projectId)}"]`);
+  if (!group) return;
+  const count = sessions.filter(session => session.projectId === projectId && session.hasUnread).length;
+  group.classList.toggle('has-unread', count > 0);
+  if (count) group.dataset.unreadCount = String(count);
+  else delete group.dataset.unreadCount;
+  const badge = group.querySelector<HTMLElement>('.project-group-count');
+  if (badge) badge.title = projectCountTitle(Number(group.dataset.sessionCount), count);
 }
 
 /** 列表投影与编辑生命周期分开，所有退出路径都经控制器完成恢复。 */

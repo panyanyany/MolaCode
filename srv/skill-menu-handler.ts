@@ -150,7 +150,7 @@ export function createSkillCheckQueue<Key>(service?: SkillMenuService, captureRe
   const pending = new Map<Key, { tail?: Promise<void> }>();
 
   /** 无在途校验且没有引用时返回 undefined，调用端继续走原同步入口。 */
-  function run<T>(key: Key, msg: Packet, deliver: (prepared?: PreparedSkills, revision?: number) => T, reject: (message: string) => T) {
+  function run<T>(key: Key, msg: Packet, deliver: (prepared?: PreparedSkills, revision?: number) => T, reject: (message: string, cancelled?: boolean) => T) {
     const batch = pending.get(key) ?? {};
     const cancelled = () => pending.get(key) !== batch;
     const prepare = () => !service && hasBindings(msg)
@@ -165,9 +165,9 @@ export function createSkillCheckQueue<Key>(service?: SkillMenuService, captureRe
     try { revision = captureRevision?.(key); }
     catch { readFailed = true; }
     const result = check.then(
-      prepared => cancelled() ? reject('发送已停止。')
+      prepared => cancelled() ? reject('发送已停止。', true)
         : readFailed ? reject('会话设置读取失败，请重新发送。') : deliver(prepared, revision),
-      error => reject(cancelled() ? '发送已停止。' : error.message),
+      error => reject(cancelled() ? '发送已停止。' : error.message, cancelled()),
     );
     // 停止后同一会话可立即重发，旧批次不得清理新队列。
     const cleanup = () => {

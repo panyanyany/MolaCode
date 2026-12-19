@@ -4,6 +4,7 @@ import path from 'node:path';
 import { buildCodexInterruptedMessage, isCodexInterruptedMessage } from './codex-interruption';
 import { resolveRecoveredTurnStartedAtMs } from './turn-timing';
 import type { PlogFn, RuntimeEntryLike, SessionLike } from './process-runner-types';
+import { advanceSessionNotification } from './session-read-state';
 
 type FileSystemLike = {
   existsSync: (path: string) => boolean;
@@ -83,9 +84,9 @@ export function createProcessRecovery(deps: ProcessRecoveryDeps) {
               marker.clientMessageId || '',
               marker.startedAt || '',
             ));
+            advanceSessionNotification(session);
           }
           session.updated = timestamp;
-          session.hasUnread = true;
           saveSession(session);
           plog?.('WARN', 'codex_activity_interrupted_on_startup', {
             sessionId,

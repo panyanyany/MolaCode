@@ -8,6 +8,8 @@ type FocusOptions = {
   updated: string | null | undefined;
   eventSequence?: number;
   notificationVersion?: number;
+  /** 磁盘缓存只有在 focus 回执逐项回显正文身份时才能复用。 */
+  requireExactVersionEvidence?: boolean;
   onCancelled(): void;
   isCurrent(): boolean;
   canSend?(): boolean;
@@ -20,15 +22,25 @@ type FocusOptions = {
 export function getCachedFocusDecision(
   cached: { updated?: unknown; eventSequence?: unknown; notificationVersion?: unknown },
   value: unknown,
+  requireExactVersionEvidence = false,
 ) {
   const focused = value as { updated?: unknown; eventSequence?: unknown; notificationVersion?: unknown; isRunning?: unknown } | null;
   const updated = focused?.updated;
   const sequenceChanged = typeof focused?.eventSequence === 'number' && typeof cached.eventSequence === 'number'
     && focused.eventSequence !== cached.eventSequence;
   const notificationVersionChanged = !matchesConfirmedSessionNotificationVersion(cached.notificationVersion, focused?.notificationVersion);
+  const exactVersionEvidence = !requireExactVersionEvidence || (
+    typeof cached.updated === 'string' && !!cached.updated
+    && Number.isSafeInteger(cached.eventSequence) && Number(cached.eventSequence) >= 0
+    && Number.isSafeInteger(cached.notificationVersion) && Number(cached.notificationVersion) >= 0
+    && focused?.updated === cached.updated
+    && focused?.eventSequence === cached.eventSequence
+    && focused?.notificationVersion === cached.notificationVersion
+    && focused?.isRunning === false
+  );
   const reason = typeof updated !== 'string' || !updated ? 'unknown_version'
     : updated !== cached.updated ? 'version_changed' : notificationVersionChanged ? 'notification_version_changed' : sequenceChanged ? 'sequence_changed'
-      : focused?.isRunning === true ? 'running' : 'current_window';
+      : focused?.isRunning === true ? 'running' : !exactVersionEvidence ? 'incomplete_version_evidence' : 'current_window';
   return { current: reason === 'current_window', reason, focused };
 }
 
@@ -55,7 +67,7 @@ export async function confirmCachedSessionFocusDetailed(options: FocusOptions): 
       options.log('session-cache:focus-retry-failed', { sessionId, loadRequestId, elapsedMs: Date.now() - startedAt });
       return { status: 'refresh' };
     }
-    const { current, reason, focused } = getCachedFocusDecision(options, result.value);
+    const { current, reason, focused } = getCachedFocusDecision(options, result.value, options.requireExactVersionEvidence);
     const updated = focused?.updated;
     const confirmedEventSequence = typeof focused?.eventSequence === 'number'
       ? focused.eventSequence
@@ -64,7 +76,8 @@ export async function confirmCachedSessionFocusDetailed(options: FocusOptions): 
       elapsedMs: Date.now() - startedAt, cachedVersion: options.updated ?? null,
       focusedVersion: typeof updated === 'string' ? updated : null,
       cachedEventSequence: options.eventSequence ?? null, focusedEventSequence: focused?.eventSequence ?? null,
-      reason, decision: current ? 'reuse_window' : 'refresh' });
+      reason,
+      decision: current ? 'reuse_window' : 'refresh' });
     return current ? { status: 'current', eventSequence: confirmedEventSequence } : { status: 'refresh' };
   } finally { request.finish(); }
 }

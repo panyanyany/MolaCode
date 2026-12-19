@@ -1,7 +1,7 @@
 import test from 'node:test';
 import { assessSessionCache } from '../../src/session/session-cache-read-policy';
 import assert from 'node:assert/strict';
-import { createSessionReadConfirmer, mergeUnreadState, resetUnreadState } from '../../src/session/unread-state';
+import { createSessionReadConfirmer, createSessionReadPresentationLifecycle, mergeUnreadState, resetUnreadState } from '../../src/session/unread-state';
 
 test('未读版本只单调前进，旧列表或快照不能把新版本回退', () => {
   resetUnreadState();
@@ -70,4 +70,94 @@ test('有未读的同版缓存可以直接复用，旧版缓存不能冒领通�
     snapshot: { sessionId: 's', messages: [], authoritative: true, historyPending: true } };
   assert.equal(assessSessionCache(entry, meta).disposition, 'weak');
   assert.equal(assessSessionCache({ ...entry, snapshot: { ...entry.snapshot, notificationVersion: 3 } }, meta).disposition, 'strong');
+});
+
+/** 用可控 RAF 验证阅读候选必须跨帧保持同一视图与稳定底部几何。 */
+function withReadPresentationHarness(run: (harness: {
+  emitPresented(version: number): void;
+  emitViewChanging(): void;
+  scroll(): void;
+  frame(): void;
+  root: { scrollTop: number; scrollHeight: number; clientHeight: number; dataset: Record<string, string> };
+  sent: number[];
+  lifecycle: ReturnType<typeof createSessionReadPresentationLifecycle>;
+}) => void) {
+  const originalDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  const originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  const listeners = new Map<string, (event: any) => void>();
+  const scrollListeners = new Map<string, () => void>();
+  const frames = new Map<number, FrameRequestCallback>();
+  let nextHandle = 1;
+  const fakeDocument = {
+    addEventListener: (name: string, listener: (event: any) => void) => listeners.set(name, listener),
+    removeEventListener: (name: string) => listeners.delete(name),
+  };
+  const fakeWindow = {
+    addEventListener: (name: string, listener: () => void) => listeners.set(`window:${name}`, listener),
+    removeEventListener: (name: string) => listeners.delete(`window:${name}`),
+  };
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: fakeDocument });
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: fakeWindow });
+  const root = { scrollTop: 500, scrollHeight: 1000, clientHeight: 500,
+    dataset: { renderSessionId: 's', renderComplete: 'true', sessionPresentationRevision: '7' },
+    addEventListener: (name: string, listener: () => void) => scrollListeners.set(name, listener),
+    removeEventListener: (name: string) => scrollListeners.delete(name),
+  };
+  const sent: number[] = [];
+  const lifecycle = createSessionReadPresentationLifecycle({ send: (_id, version) => sent.push(version),
+    getCurrentSessionId: () => 's', getRoot: () => root as unknown as HTMLElement,
+    isVisibleAndFocused: () => true,
+    requestFrame: callback => { const handle = nextHandle++; frames.set(handle, callback); return handle; },
+    cancelFrame: handle => frames.delete(handle),
+  });
+  try {
+    run({ emitPresented: version => listeners.get('webcoding-session-notification-presented')!({ detail: {
+      sessionId: 's', notificationVersion: version, presentationRevision: 7,
+    } }),
+    emitViewChanging: () => listeners.get('webcoding-session-view-changing')!({}),
+    scroll: () => scrollListeners.get('scroll')!(),
+    frame: () => { const next = frames.entries().next().value as [number, FrameRequestCallback] | undefined;
+      if (next) { frames.delete(next[0]); next[1](0); } },
+    root, sent, lifecycle });
+  } finally {
+    lifecycle.dispose();
+    if (originalDocument) Object.defineProperty(globalThis, 'document', originalDocument);
+    else delete (globalThis as any).document;
+    if (originalWindow) Object.defineProperty(globalThis, 'window', originalWindow);
+    else delete (globalThis as any).window;
+  }
+}
+
+test('瞬时贴底跨帧离开底部不会确认阅读', () => {
+  resetUnreadState();
+  withReadPresentationHarness(({ emitPresented, frame, root, sent }) => {
+    emitPresented(21);
+    frame(); // 首次采样贴底
+    root.scrollTop = 300;
+    frame(); // 确认帧已上翻
+    assert.deepEqual(sent, []);
+  });
+});
+
+test('稳定贴底只确认一次，重连后也必须重新经过稳定检查', () => {
+  resetUnreadState();
+  withReadPresentationHarness(({ emitPresented, frame, lifecycle, root, scroll, sent }) => {
+    emitPresented(22); frame(); frame();
+    assert.deepEqual(sent, [22]);
+    root.scrollTop = 300;
+    lifecycle.reconnect('s');
+    assert.deepEqual(sent, [22], '重连不能直接绕过可见位置校验');
+    root.scrollTop = 500;
+    scroll(); frame(); frame();
+    assert.deepEqual(sent, [22, 22]);
+  });
+});
+
+test('切换会话使已排队的阅读确认帧失效', () => {
+  resetUnreadState();
+  withReadPresentationHarness(({ emitPresented, emitViewChanging, frame, sent }) => {
+    emitPresented(23); frame();
+    emitViewChanging(); frame();
+    assert.deepEqual(sent, []);
+  });
 });

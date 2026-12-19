@@ -80,24 +80,72 @@ export function createSessionReadPresentationLifecycle(input: {
   send: (sessionId: string, notificationVersion: number) => void;
   getCurrentSessionId: () => string | null;
   getRoot: () => HTMLElement | null;
+  requestFrame?: (callback: FrameRequestCallback) => number;
+  cancelFrame?: (handle: number) => void;
+  isVisibleAndFocused?: () => boolean;
 }) {
-  const presented = new Map<string, { version: number; revision: string }>();
+  type ReadCandidate = { version: number; revision: string; root: HTMLElement };
+  const presented = new Map<string, ReadCandidate>();
+  const subscribedRoot = input.getRoot();
+  const requestFrame = input.requestFrame || (callback => window.requestAnimationFrame(callback));
+  const cancelFrame = input.cancelFrame || (handle => window.cancelAnimationFrame(handle));
+  const visibleAndFocused = input.isVisibleAndFocused || (() => document.visibilityState === 'visible' && document.hasFocus());
+  let scheduledFrame: number | null = null;
+  let generation = 0;
+  let disposed = false;
   const eligible = (id: string) => {
     const root = input.getRoot();
-    return input.getCurrentSessionId() === id && document.visibilityState === 'visible' && document.hasFocus()
+    return input.getCurrentSessionId() === id && visibleAndFocused()
       && !!root && root.clientHeight > 0 && root.dataset.renderSessionId === id
       && root.dataset.renderComplete === 'true'
       && root.scrollHeight - root.clientHeight - root.scrollTop <= 6;
   };
   const confirmer = createSessionReadConfirmer({ send: input.send, isEligible: eligible });
+  const cancelScheduledConfirmation = () => {
+    generation++;
+    if (scheduledFrame != null) cancelFrame(scheduledFrame);
+    scheduledFrame = null;
+  };
+  const isCandidateCurrent = (id: string, candidate: ReadCandidate, token: number) =>
+    !disposed && generation === token && presented.get(id) === candidate
+      && input.getCurrentSessionId() === id && input.getRoot() === candidate.root
+      && candidate.root.dataset.sessionPresentationRevision === candidate.revision
+      && candidate.root.dataset.renderSessionId === id;
+  const canSample = (id: string, candidate: ReadCandidate, token: number) =>
+    isCandidateCurrent(id, candidate, token) && eligible(id);
+  const scheduleSample = (
+    id: string,
+    candidate: ReadCandidate,
+    token: number,
+  ) => {
+    if (scheduledFrame != null || !canSample(id, candidate, token)) return;
+    scheduledFrame = requestFrame(() => {
+      scheduledFrame = null;
+      if (!canSample(id, candidate, token)) return;
+      const first = { top: candidate.root.scrollTop, height: candidate.root.scrollHeight, client: candidate.root.clientHeight };
+      scheduledFrame = requestFrame(() => {
+        scheduledFrame = null;
+        if (!canSample(id, candidate, token)) return;
+        const root = candidate.root;
+        const stable = first.top === root.scrollTop && first.height === root.scrollHeight && first.client === root.clientHeight;
+        if (!stable) {
+          // 插入历史或延迟排版改变几何时，只重采仍满足资格的候选；无候选时没有帧轮询。
+          scheduleSample(id, candidate, token);
+          return;
+        }
+        confirmer.presented(id, candidate.version);
+      });
+    });
+  };
   const retry = () => {
     const id = input.getCurrentSessionId();
     if (id) {
       const candidate = presented.get(id);
-      const root = input.getRoot();
-      if (candidate && root?.dataset.sessionPresentationRevision === candidate.revision) {
-        confirmer.presented(id, candidate.version);
-      }
+      if (!candidate) return;
+      const token = ++generation;
+      if (scheduledFrame != null) cancelFrame(scheduledFrame);
+      scheduledFrame = null;
+      scheduleSample(id, candidate, token);
     }
   };
   const onPresented = (event: Event) => {
@@ -107,12 +155,15 @@ export function createSessionReadPresentationLifecycle(input: {
       || !Number.isSafeInteger(detail.presentationRevision) || !root
       || root.dataset.sessionPresentationRevision !== String(detail.presentationRevision)
       || root.dataset.renderSessionId !== detail.sessionId) return;
-    presented.set(detail.sessionId, { version: detail.notificationVersion, revision: String(detail.presentationRevision) });
+    cancelScheduledConfirmation();
+    const candidate = { version: detail.notificationVersion, revision: String(detail.presentationRevision), root };
+    presented.set(detail.sessionId, candidate);
     retry();
   };
   const onViewChanging = (_event: Event) => {
     // 切换视图会使离开页的所有候选失效，防止同一会话旧帧在返回时复用。
     presented.clear();
+    cancelScheduledConfirmation();
   };
   const onScroll = () => retry();
   const onVisibility = () => { if (document.visibilityState === 'visible') retry(); };
@@ -120,21 +171,27 @@ export function createSessionReadPresentationLifecycle(input: {
   document.addEventListener('webcoding-session-notification-presented', onPresented);
   document.addEventListener('webcoding-session-view-changing', onViewChanging);
   document.addEventListener('visibilitychange', onVisibility);
-  input.getRoot()?.addEventListener('scroll', onScroll, { passive: true });
+  subscribedRoot?.addEventListener('scroll', onScroll, { passive: true });
   window.addEventListener('focus', onFocus);
   return {
-    reconnect: (id: string | null) => { confirmer.reconnect(id); retry(); },
+    reconnect: (id: string | null) => {
+      // 生命周期重连不能直接 flush；先清理连接去重，再等待稳定贴底采样。
+      confirmer.reconnect(null);
+      if (id === input.getCurrentSessionId()) retry();
+    },
     acknowledged: (id: string, version: number) => {
       confirmer.acknowledged(id, version);
       const candidate = presented.get(id);
       if (candidate && Number.isSafeInteger(version) && version >= candidate.version) presented.delete(id);
     },
-    clear: () => { presented.clear(); confirmer.clear(); },
+    clear: () => { presented.clear(); confirmer.clear(); cancelScheduledConfirmation(); },
     dispose: () => {
+      disposed = true;
+      cancelScheduledConfirmation();
       document.removeEventListener('webcoding-session-notification-presented', onPresented);
       document.removeEventListener('webcoding-session-view-changing', onViewChanging);
       document.removeEventListener('visibilitychange', onVisibility);
-      input.getRoot()?.removeEventListener('scroll', onScroll);
+      subscribedRoot?.removeEventListener('scroll', onScroll);
       window.removeEventListener('focus', onFocus);
       presented.clear(); confirmer.clear();
     },

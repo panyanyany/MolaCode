@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import type { Virtualizer } from '@tanstack/virtual-core';
 import { VirtualMessageList, buildMessageKeys } from '../../src/ui/chat/virtual-message-list';
 import { reconcileVirtualRows, type MountedVirtualRow } from '../../src/ui/chat/virtual-message-dom';
 import { registerVirtualMessageList } from '../../src/ui/chat/virtual-list-registry';
@@ -535,6 +536,78 @@ test('250 条消息仅挂载视口窗口节点，且终态只原地更新最后 
     assert.equal(list.getMessageCount(), 270);
     assert.equal(list.getOldestMessageIdentity(), 'user-1000');
 
+  } finally {
+    if (prevDocument) Object.defineProperty(globalThis, 'document', prevDocument);
+    else Reflect.deleteProperty(globalThis, 'document');
+  }
+});
+
+test('每代虚拟器回调固定消息与 key 快照，覆盖两条历史前插、等长替换和实时行插入移除', () => {
+  const prevDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  try {
+    Object.defineProperty(globalThis, 'document', {
+      configurable: true,
+      value: { createElement: (tag: string) => new FakeElement(tag.toUpperCase()) },
+    });
+    const container = new FakeElement('ROOT');
+    let instance: Virtualizer<HTMLElement, HTMLElement> | null = null;
+    const list = new VirtualMessageList({
+      getScrollElement: () => container as unknown as HTMLElement,
+      buildMessageElement: () => new FakeElement('DIV') as unknown as HTMLElement,
+      observeRect: (virtualizer, callback) => {
+        instance = virtualizer;
+        callback({ width: 800, height: 500 });
+      },
+      observeOffset: (_virtualizer, callback) => callback(container.scrollTop, false),
+      scrollToFn: (offset) => { container.scrollTop = offset; },
+      initialRect: { width: 800, height: 500 },
+      overscan: 0,
+      gap: 10,
+    });
+
+    const initial = makeMessages(2);
+    list.setMessages('snapshot-session', initial, { reuseSession: false, scrollToEnd: false });
+    const virtualizer = instance as Virtualizer<HTMLElement, HTMLElement>;
+    const firstOptions = virtualizer.options;
+    const firstKey = firstOptions.getItemKey(0);
+    const firstEstimate = firstOptions.estimateSize(0);
+
+    const older = makeMessages(24, 1000);
+    list.prependMessages(older);
+    const afterPrependOptions = virtualizer.options;
+    assert.equal(list.getMessageCount(), 26);
+    assert.equal(afterPrependOptions.getItemKey(24), firstKey, '前插后旧消息应保持原 key');
+    assert.equal(firstOptions.getItemKey(0), firstKey, '前插不能改写旧回调的第 0 条身份');
+    assert.equal(firstOptions.estimateSize(0), firstEstimate, '前插不能改写旧回调的消息估高对象');
+
+    const replacement = makeMessages(26, 2000);
+    list.setMessages('snapshot-session', replacement, { reuseSession: true, scrollToEnd: false });
+    const beforeLiveOptions = virtualizer.options;
+    const replacedKey = beforeLiveOptions.getItemKey(0);
+    const livePredecessorKey = beforeLiveOptions.getItemKey(25);
+    const rangeBeforeLive = beforeLiveOptions.rangeExtractor({ startIndex: 0, endIndex: 2, overscan: 0, count: 26 });
+    assert.notEqual(replacedKey, firstOptions.getItemKey(0), '等长换列表也必须生成新的回调快照');
+    assert.equal(firstOptions.getItemKey(0), firstKey, '等长换列表不能修改之前的 key 闭包');
+
+    const liveElement = new FakeElement('DIV') as unknown as HTMLElement;
+    list.appendLiveMessage('snapshot-session', { role: 'assistant', content: 'stream', status: 'streaming' }, liveElement);
+    const withLiveOptions = virtualizer.options;
+    const liveKey = withLiveOptions.getItemKey(26);
+    assert.equal(list.getMessageCount(), 27);
+    assert.equal(beforeLiveOptions.count, 26);
+    assert.equal(beforeLiveOptions.getItemKey(26), 26, '舊版 options 不應看見後續流式插入');
+    assert.deepEqual(beforeLiveOptions.rangeExtractor({ startIndex: 0, endIndex: 2, overscan: 0, count: 26 }), rangeBeforeLive,
+      '旧版 range 回调不能读到后来新增的实时行');
+    assert.ok(withLiveOptions.rangeExtractor({ startIndex: 0, endIndex: 2, overscan: 0, count: 27 }).includes(26),
+      '当前版 range 回调应保活其版本中的实时行');
+
+    assert.equal(list.releaseLiveMessage(liveElement, true), true);
+    assert.equal(list.getMessageCount(), 26);
+    assert.equal(withLiveOptions.count, 27);
+    assert.equal(withLiveOptions.getItemKey(26), liveKey, '删除实时行不能改写旧回调的 key');
+    assert.ok(withLiveOptions.rangeExtractor({ startIndex: 0, endIndex: 2, overscan: 0, count: 27 }).includes(26),
+      '旧版 range 回调在行被移除后仍读取原版实时行索引');
+    assert.equal(virtualizer.options.getItemKey(25), livePredecessorKey, '移除流式行后前序消息仍保持原身份');
   } finally {
     if (prevDocument) Object.defineProperty(globalThis, 'document', prevDocument);
     else Reflect.deleteProperty(globalThis, 'document');

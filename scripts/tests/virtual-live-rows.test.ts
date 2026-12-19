@@ -14,10 +14,14 @@ test('本地发送接收正式 ID 后继承原行键，前插、重复快照不�
   const pending = element();
   const keys = [live.insert(element()), live.insert(pending)];
   pending.dataset.assistantMessageId = 'answer';
-  assert.deepEqual(live.includeLive([0, 1], ['history', ...keys]), [0, 1, 2]);
+  const original = live.captureIndexes(keys);
+  const prepended = live.captureIndexes(['history', ...keys]);
+  assert.deepEqual(prepended, [1, 2]);
   const completed = [{ ...user, messageId: 'stored' }, { ...assistant, status: 'completed', messageId: 'answer' }];
   assert.deepEqual(live.reconcile([user, assistant], keys, completed), keys);
-  assert.deepEqual(live.includeLive([0], keys), [0]);
+  assert.deepEqual(live.captureIndexes(keys), []);
+  assert.deepEqual(original, [0, 1], '前插与终态对账保留之前的实时行位置快照');
+  assert.deepEqual(prepended, [1, 2]);
   assert.deepEqual(live.reconcile(completed, keys, [{ role: 'user', messageId: 'old' }, ...completed]), ['mid:old', ...keys]);
   assert.equal(live.resolve('mid:answer'), keys[1]);
   live.reset();

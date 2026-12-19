@@ -22,7 +22,8 @@ async function main() {
     cwd: '/tmp/traffic-fixture', mode: 'yolo', messages: [{ role: 'assistant', messageId: `${id}-welcome`, content: `${id} 初始正文`, status: 'completed' }], isRunning: false }]));
   let sessions = initialSessions();
   let slowNetworkFixture = false, largeToolFixture = false, toolDelayMs = 0, snapshotDelayMs = 0;
-  let windowFixture = false, pausedWindow = false;
+  let windowFixture = false, pausedWindow = false, historyPositionFixture = false, historyPositionDelayMs = 0, historyPositionReadCount = 0;
+  let historyPositionSessionId = 'traffic-other';
   // 长流回归默认暂停终态，等浏览器确认末段仍处于运行态后再放行。
   const releasedLongScrollRuns = new Set<number>();
   const toolRequests: string[] = [];
@@ -48,11 +49,15 @@ async function main() {
   let runtime = createRuntime(), dispatch = setupWsDispatch({ ...runtime });
   const snapshot = (id: string, requestId?: string) => {
     const session = sessions.get(id)!;
-    const window = largeToolFixture && id === 'traffic-other' ? toolBuilder.buildSessionMessagesForClient(session, 12)
+      const window = historyPositionFixture && id === historyPositionSessionId ? { messages: session.messages.slice(-(session.messages.length === 36 ? 12 : 2)), totalCount: session.messages.length }
+      : largeToolFixture && id === 'traffic-other' ? toolBuilder.buildSessionMessagesForClient(session, 12)
       : windowFixture && id === 'traffic-other' ? { messages: session.messages.slice(-12), totalCount: session.messages.length } : null;
     return { ...session, ...(window ? { messages: window.messages } : {}), sessionId: id, loadRequestId: requestId, authoritative: true,
       complete: !window || window.totalCount === window.messages.length,
-      historyPending: !!window && window.totalCount > window.messages.length, historyBuffered: window?.messages.length ?? session.messages.length, historyTotal: session.messages.length, updated: (session as any).updated || 'fixture-v1', eventSequence: 0 };
+      historyPending: !!window && window.totalCount > window.messages.length, historyBuffered: window?.messages.length ?? session.messages.length,
+      historyTotal: session.messages.length, updated: (session as any).updated || 'fixture-v1',
+      eventSequence: historyPositionFixture && id === historyPositionSessionId ? (session as any).eventSequence || 0 : 0,
+      ...(historyPositionFixture && id === historyPositionSessionId ? { notificationVersion: (session as any).notificationVersion || 0 } : {}) };
   };
   await build({ entryPoints: [path.join(ROOT_DIR, 'scripts/browser/session-traffic-entry.ts')], bundle: true,
     globalName: 'SessionTrafficSmoke', outfile: path.join(directory, 'app.js') });
@@ -78,7 +83,7 @@ async function main() {
           })));
           runtime.dispose(); await rm(scenarioDirectory, { recursive: true, force: true });
           networkRequests.snapshots.length = 0; networkRequests.previews.length = 0; slowNetworkFixture = false; largeToolFixture = false; toolDelayMs = 0; snapshotDelayMs = 0; toolRequests.length = 0; historyRequests.length = 0;
-          windowFixture = false; pausedWindow = false;
+          windowFixture = false; pausedWindow = false; historyPositionFixture = false; historyPositionSessionId = 'traffic-other'; historyPositionDelayMs = 0; historyPositionReadCount = 0;
           releasedLongScrollRuns.clear();
           if (finish) {
             sessions.clear(); activeScenario = null; res.writeHead(204).end();
@@ -118,6 +123,36 @@ async function main() {
         for (const socket of wss.clients) send(socket, { type: 'session_list',
           sessions: [...sessions.values()].map(({ messages, ...meta }) => meta) });
         res.writeHead(204).end(); return;
+      }
+      // 两条首屏与其余合成历史分开返回，复现分页锚点及缓存确认边界。
+      if (url.pathname === '/fixture/history-position' && req.method === 'POST') {
+        const mode = url.searchParams.get('mode') || 'underfilled';
+        const targetId = url.searchParams.get('target') || 'traffic-other';
+        if (targetId !== 'traffic-other' && targetId !== 'traffic-session') { res.writeHead(400).end(); return; }
+        const count = mode === 'overfull' ? 36 : 118;
+        const session = sessions.get(targetId)! as any;
+        session.messages = Array.from({ length: count }, (_, index) => ({
+          role: index % 2 ? 'assistant' : 'user',
+          clientMessageId: `history-position-${mode}-${index}`,
+          ...(index % 2 ? { messageId: `history-position-${mode}-${index}` } : {}),
+          content: `合成历史消息 ${index}：用于稳定阅读锚点。${mode === 'overfull' ? '\n\n' + '此处是不同真实行高的合成内容，用于测量保锚位置。'.repeat(15) : ''}`,
+          ...(index % 2 ? { status: 'completed' } : {}),
+        }));
+        session.updated = `history-position-${mode}-v1`;
+        session.eventSequence = count;
+        session.notificationVersion = 7;
+        session.readVersion = mode === 'underfilled' ? 2 : count;
+        session.hasUnread = mode === 'underfilled';
+        historyPositionSessionId = targetId;
+        historyPositionFixture = true;
+        historyPositionDelayMs = Number(url.searchParams.get('delay') || 0);
+        historyRequests.length = 0; historyPositionReadCount = 0;
+        for (const socket of wss.clients) send(socket, { type: 'session_list',
+          sessions: [...sessions.values()].map(({ messages, ...meta }) => meta) });
+        res.writeHead(204).end(); return;
+      }
+      if (url.pathname === '/fixture/history-position-state') {
+        res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify({ requests: historyRequests, sessionReads: historyPositionReadCount })); return;
       }
       // 虚拟滚动终态回归使用真实历史快照；页面仍通过真实输入框发送新消息。
       if (url.pathname === '/fixture/long-scroll-session' && req.method === 'POST') {
@@ -259,19 +294,39 @@ async function main() {
         setTimeout(() => send(socket, { type: 'session_list', sessions: [...sessions.values()].map(({ messages, ...meta }) => meta) }), 20); return;
       }
       if (!socket.isAuthenticated) return;
+      if (historyPositionFixture && type === 'session_read' && message.sessionId === historyPositionSessionId) {
+        historyPositionReadCount++;
+        const session = sessions.get(historyPositionSessionId) as any;
+        if (Number.isSafeInteger(message.notificationVersion) && message.notificationVersion <= (session.notificationVersion || 0)) {
+          session.readVersion = Math.max(session.readVersion || 0, message.notificationVersion);
+          session.hasUnread = session.readVersion < (session.notificationVersion || 0);
+          const readState = { type: 'session_read_state', sessionId: historyPositionSessionId,
+            notificationVersion: session.notificationVersion || 0, readVersion: session.readVersion, hasUnread: session.hasUnread };
+          for (const client of wss.clients) if ((client as any).isAuthenticated) send(client, readState);
+        }
+      }
       if (windowFixture && pausedWindow && message.sessionId === 'traffic-other' && ['focus_session', 'load_session'].includes(type)) return;
       if (String(type).startsWith('diagnostic_')) { dispatch(socket, message); return; }
-      if (type === 'focus_session') send(socket, { type: 'session_focused', sessionId: message.sessionId,
-        loadRequestId: message.loadRequestId, updated: (sessions.get(message.sessionId) as any)?.updated || 'fixture-v1', eventSequence: 0 });
-      else if (type === 'request_session_history' && largeToolFixture) {
+      if (type === 'focus_session') {
+        const session = sessions.get(message.sessionId) as any;
+        send(socket, { type: 'session_focused', sessionId: message.sessionId,
+          loadRequestId: message.loadRequestId, updated: session?.updated || 'fixture-v1',
+          eventSequence: historyPositionFixture && message.sessionId === historyPositionSessionId ? session?.eventSequence || 0 : 0,
+          ...(historyPositionFixture && message.sessionId === historyPositionSessionId
+            ? { notificationVersion: session?.notificationVersion || 0, isRunning: !!session?.isRunning } : {}) });
+      }
+      else if (type === 'request_session_history'
+        && (largeToolFixture || (historyPositionFixture && message.sessionId === historyPositionSessionId))) {
         historyRequests.push(message);
         const session = sessions.get(message.sessionId)!;
         const { start, end } = resolveHistoryChunkRange({ messages: session.messages, loadedCount: message.loadedCount,
           loadedAnchor: message.loadedAnchor, chunkSize: 24 });
-        send(socket, { type: 'session_history_chunk', sessionId: session.id, requestSeq: message.requestSeq,
+        const reply = { type: 'session_history_chunk', sessionId: session.id, requestSeq: message.requestSeq,
           messages: session.messages.slice(start, end).map(item => projectMessageToolDetails(item, session.id)),
           remaining: Math.ceil(start / 24), historyRemaining: start, historyBuffered: session.messages.length - start,
-          historyTotal: session.messages.length, loadSource: message.loadSource, loadKind: message.loadKind, loadScope: 'in_session' });
+          historyTotal: session.messages.length, loadSource: message.loadSource, loadKind: message.loadKind, loadScope: 'in_session' };
+        if (historyPositionFixture && message.sessionId === historyPositionSessionId) setTimeout(() => send(socket, reply), historyPositionDelayMs);
+        else send(socket, reply);
       }
       else if (type === 'load_session' || type === 'preload_session') send(socket, { type: 'session_info', ...snapshot(message.sessionId, message.loadRequestId), preloadOnly: type === 'preload_session' });
       else if (type === 'list_sessions') send(socket, { type: 'session_list', sessions: [...sessions.values()].map(({ messages, ...meta }) => meta) });

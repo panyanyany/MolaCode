@@ -72,6 +72,8 @@ export type HttpSessionSnapshotOptions = {
   /** 请求归属独立于缓存内容变化，避免把缓存更新误当成导航取消。 */
   isCurrent?: () => boolean;
   cachedVersion?: { updated?: unknown; eventSequence?: unknown; notificationVersion?: unknown };
+  /** 恢复的磁盘正文必须在复用回执与重新 focus 两条路径都逐项核对版本。 */
+  requireExactCachedVersionEvidence?: boolean;
   log?: (event: string, payload: Record<string, unknown>) => void;
 };
 
@@ -397,7 +399,7 @@ export function requestHttpSessionSnapshot(options: HttpSessionSnapshotOptions):
           let confirmed: 'current' | 'refresh' | 'cancelled';
           let confirmedEventSequence: number | undefined;
           if (reusableAck) {
-            const decision = getCachedFocusDecision(options.cachedVersion, focusVersion);
+            const decision = getCachedFocusDecision(options.cachedVersion, focusVersion, options.requireExactCachedVersionEvidence);
             confirmed = decision.current ? 'current' : 'refresh';
             confirmedEventSequence = typeof focusVersion?.eventSequence === 'number'
               ? focusVersion.eventSequence
@@ -406,6 +408,7 @@ export function requestHttpSessionSnapshot(options: HttpSessionSnapshotOptions):
           } else {
             const detailed = await confirmCachedSessionFocusDetailed({ ...identity, ...options.cachedVersion,
               updated: String(options.cachedVersion.updated),
+              requireExactVersionEvidence: options.requireExactCachedVersionEvidence,
               eventSequence: typeof options.cachedVersion.eventSequence === 'number' ? options.cachedVersion.eventSequence : undefined,
               notificationVersion: typeof options.cachedVersion.notificationVersion === 'number' ? options.cachedVersion.notificationVersion : undefined,
               isCurrent: options.isCurrent,

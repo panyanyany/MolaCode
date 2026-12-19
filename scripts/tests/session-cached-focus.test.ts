@@ -55,3 +55,45 @@ test('缓存确认业务异常原样交给错误收尾，不降级重试', async
     assert.equal(refreshes, 0);
   } finally { resetSnapshotRequests(); }
 });
+
+/** 磁盘缓存恢复必须逐项取得同一正文身份，旧协议及缺字段全部转权威校正。 */
+test('磁盘缓存只接受同一 updated、通知版、事件序号和非运行回执', async t => {
+  const base = { updated: 'v1', eventSequence: 8, notificationVersion: 4, isRunning: false };
+  for (const [label, ack] of [
+    ['same-version', base],
+    ['different-time', { ...base, updated: 'v2' }],
+    ['different-notification', { ...base, notificationVersion: 5 }],
+    ['different-sequence', { ...base, eventSequence: 9 }],
+    ['missing-version', { eventSequence: 8, notificationVersion: 4, isRunning: false }],
+    ['missing-notification', { updated: 'v1', eventSequence: 8, isRunning: false }],
+    ['old-protocol', { updated: 'v1', isRunning: false }],
+    ['running', { ...base, isRunning: true }],
+  ] as const) {
+    await t.test(label, async () => {
+      let outcome = '';
+      try {
+        await runCachedSessionFocus({ sessionId: 'disk', loadRequestId: label, updated: 'v1', eventSequence: 8,
+          notificationVersion: 4, requireExactVersionEvidence: true, isCurrent: () => true, canReuse: () => true,
+          send: () => {}, wait: async () => ack, onCancelled: () => {}, log: () => {},
+          onConfirmed: () => { outcome = 'confirmed'; }, onRefresh: () => { outcome = 'refresh'; }, onError: error => { throw error; },
+        });
+        assert.equal(outcome, label === 'same-version' ? 'confirmed' : 'refresh');
+      } finally { resetSnapshotRequests(); }
+    });
+  }
+});
+
+test('磁盘缓存 focus 返回后若缓存已失效，不确认也不刷新旧目标', async () => {
+  let current = true, outcome = '';
+  try {
+    await runCachedSessionFocus({ sessionId: 'disk', loadRequestId: 'invalidated', updated: 'v1', eventSequence: 8,
+      notificationVersion: 4, requireExactVersionEvidence: true, isCurrent: () => current, canReuse: () => true,
+      send: () => {}, wait: async () => {
+        current = false;
+        return { updated: 'v1', eventSequence: 8, notificationVersion: 4, isRunning: false };
+      }, onCancelled: () => {}, log: () => {},
+      onConfirmed: () => { outcome = 'confirmed'; }, onRefresh: () => { outcome = 'refresh'; }, onError: error => { throw error; },
+    });
+    assert.equal(outcome, '');
+  } finally { resetSnapshotRequests(); }
+});

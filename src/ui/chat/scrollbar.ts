@@ -57,6 +57,14 @@ export function hasUserScrollIntent(): boolean {
   return getProgressiveScrollFollow()?.hasUserScrollIntent() ?? false;
 }
 
+/** 前插历史后的程序滚动只校准输入基线，并消费触发本次分页的旧上翻意图。 */
+export function onHistoryPrependScrollRestored(): void {
+  const messagesDiv = getMessagesDiv();
+  if (!messagesDiv) return;
+  getProgressiveScrollFollow()?.onBatchScrollRestore(messagesDiv.scrollTop);
+  consumedHistoryUserIntentGeneration = historyUserIntentGeneration;
+}
+
 /** 首批由重绘决策设定跟随；同一棵消息树的晚到图片也使用该意图。 */
 export function beginProgressiveScrollFollow(
   epoch: number,

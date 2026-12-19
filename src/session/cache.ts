@@ -323,6 +323,20 @@ function isLossyEntry(entry: SessionCacheEntry | undefined): boolean {
 // Session cache CRUD
 // ---------------------------------------------------------------------------
 const invalidatedSessions = new Map<string, number>();
+// 磁盘恢复的正文需逐项核对服务端版本；身份跟随实际内存条目，避免异步恢复误标新网络正文。
+const pendingRestoredCacheFocus = new WeakSet<SessionCacheEntry>();
+
+export function isSessionCacheAwaitingRestoredFocus(sessionId: string): boolean {
+  // 只依据当前条目身份判断，避免把磁盘读取期间写入的新网络正文误判为待确认。
+  const entry = sessionState.sessionCache.get(sessionId);
+  return !!entry && pendingRestoredCacheFocus.has(entry);
+}
+
+export function clearSessionCacheRestoredFocus(sessionId: string): void {
+  // 确认收尾只解除当前正文的门槛，后续替换正文不受影响。
+  const entry = sessionState.sessionCache.get(sessionId);
+  if (entry) pendingRestoredCacheFocus.delete(entry);
+}
 
 export function touchSessionCache(sessionId: string): void {
   const entry = sessionState.sessionCache.get(sessionId);
@@ -385,6 +399,10 @@ export function cacheSessionSnapshot(snapshot: CachedSessionSnapshot, options: {
     lastUsed: Date.now(),
     etag: preservingAuthoritativeBody ? previousEntry.etag : options.etag || undefined,
   };
+  // preview 等元数据更新若保留了同一份旧正文，也必须继承其待确认状态。
+  if (preservingAuthoritativeBody && previousEntry && pendingRestoredCacheFocus.has(previousEntry)) {
+    pendingRestoredCacheFocus.add(entry);
+  }
   if (preservingAuthoritativeBody) {
     cachedSnapshot.updated = previousSnapshot.updated;
     // preview 的未读版本也不能嫁接到被保留的旧权威正文。
@@ -551,6 +569,7 @@ export async function restoreSessionCache(sessionId: string, isCurrent: () => bo
     return false;
   }
   sessionState.sessionCache.set(sessionId, entry);
+  pendingRestoredCacheFocus.add(entry);
   pruneSessionMemoryCache(sessionId);
   logSessionLoadDebug('session-cache:disk-hit', { sessionId, weight: entry.weight, version: entry.version,
     messageCount: entry.snapshot.messages.length, historyPending: !!entry.snapshot.historyPending });

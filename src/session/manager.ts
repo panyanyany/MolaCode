@@ -10,6 +10,7 @@ import {
   cacheSessionSnapshot, touchSessionCache, buildCachedSessionSnapshot, getSessionCacheDisposition,
   getSessionContentAuthority, getAgentModeStorageKey, getSessionCacheAssessment,
   restoreSessionCache, getSessionCacheValidator, setSessionCacheValidator,
+  isSessionCacheAwaitingRestoredFocus, clearSessionCacheRestoredFocus,
   pruneSessionCache,
 } from './cache';
 import { canRestoreSessionCache, getSessionCacheEpoch } from './session-cache-persistence';
@@ -86,6 +87,58 @@ function getPresentableNotificationVersion(snapshot: CachedSessionSnapshot & { p
   return Number.isSafeInteger(snapshot?.notificationVersion) && snapshot.notificationVersion > 0
     && snapshot.notificationVersion > (snapshot.readVersion ?? -1) && snapshot.hasUnread !== false
     ? snapshot.notificationVersion : null;
+}
+
+/** 正文呈现后在同一渲染代次发布阅读候选，缓存路径还要先恢复滚动书签。 */
+function scheduleNotificationPresentation(
+  sessionId: string,
+  snapshot: CachedSessionSnapshot,
+  renderSource: string | undefined,
+  presentationRevision: number,
+): void {
+  const notificationVersion = getPresentableNotificationVersion(snapshot, renderSource);
+  if (notificationVersion == null) return;
+  requestAnimationFrame(() => {
+    if (!isCurrentPresentation(sessionId, presentationRevision)) return;
+    document.dispatchEvent(new CustomEvent('webcoding-session-notification-presented', {
+      detail: { sessionId, notificationVersion, presentationRevision },
+    }));
+  });
+}
+
+/** 候选只归属于确认时仍展示的同一会话渲染代次。 */
+function isCurrentPresentation(sessionId: string, presentationRevision: number): boolean {
+  const root = getMessagesDiv();
+  return !!root && sessionState.currentSessionId === sessionId
+    && root.dataset.sessionPresentationRevision === String(presentationRevision)
+    && root.dataset.renderSessionId === sessionId;
+}
+
+/** 导航与重连共用恢复正文的阅读候选收尾，且只处理仍待确认的原渲染代次。 */
+function finishRestoredCachePresentation(
+  sessionId: string,
+  snapshot: CachedSessionSnapshot,
+  presentationRevision: number,
+): void {
+  if (!isSessionCacheAwaitingRestoredFocus(sessionId) || !isCurrentPresentation(sessionId, presentationRevision)) return;
+  clearSessionCacheRestoredFocus(sessionId);
+  scheduleNotificationPresentation(sessionId, snapshot, 'session_cache', presentationRevision);
+}
+
+/** 磁盘正文仅在可精确证明同一非运行窗口时免去权威重取。 */
+function canConfirmRestoredDiskWindow(sessionId: string, snapshot: CachedSessionSnapshot | undefined): boolean {
+  const meta = getSessionMeta(sessionId);
+  return !!snapshot && !!meta
+    && !sessionSyncRecovery.needsSnapshot(sessionId)
+    // 恢复请求也要检查列表的通知版本，防止同时间戳的新提醒被旧缓存覆盖。
+    && getSessionCacheDisposition(sessionId) === 'strong'
+    && getSessionContentAuthority(sessionId) === 'authoritative'
+    && snapshot.projection !== 'preview' && snapshot.projection !== 'turn_start_tail'
+    && snapshot.projection !== 'turn_terminal_tail'
+    && !!snapshot.updated && snapshot.updated === meta.updated
+    && Number.isSafeInteger(snapshot.eventSequence) && Number(snapshot.eventSequence) >= 0
+    && Number.isSafeInteger(snapshot.notificationVersion) && Number(snapshot.notificationVersion) >= 0
+    && snapshot.isRunning !== true && meta.isRunning !== true;
 }
 
 export { shouldRestoreSessionScrollBookmark };
@@ -711,19 +764,9 @@ export function applySessionSnapshot(snapshot: any, options: any = {}): void {
   _highlightActiveSession?.();
   _renderSessionList?.();
   // 仅报告已呈现正文自带的版本。预览与启动尾窗不能代替终态结果。
-  const notificationVersion = getPresentableNotificationVersion(snapshot, options.renderSource);
-  const bodyCanBePresented = notificationVersion != null && (shouldRenderMessages || equivalentSnapshotRender);
-  if (options.renderSource !== 'session_cache' && bodyCanBePresented
+  if (options.renderSource !== 'session_cache' && (shouldRenderMessages || equivalentSnapshotRender)
     && sessionState.currentSessionId === snapshot.sessionId) {
-    requestAnimationFrame(() => {
-      const root = getMessagesDiv();
-      if (!root || sessionState.currentSessionId !== snapshot.sessionId
-        || root.dataset.sessionPresentationRevision !== String(presentationRevision)
-        || root.dataset.renderSessionId !== snapshot.sessionId) return;
-      document.dispatchEvent(new CustomEvent('webcoding-session-notification-presented', {
-        detail: { sessionId: snapshot.sessionId, notificationVersion: snapshot.notificationVersion, presentationRevision },
-      }));
-    });
+    scheduleNotificationPresentation(snapshot.sessionId, snapshot, options.renderSource, presentationRevision);
   }
   if (closeSidebarAfterSnapshot) _closeSidebar?.();
   // Failsafe: once the target session has rendered into view, do not leave the
@@ -909,6 +952,7 @@ function beginSessionSwitch(sessionId: string, options: any = {}): void {
   const requestViewGeneration = sessionView.generation;
   const ownsView = () => requestViewGeneration === sessionView.generation && requestToken === connectionState.authToken;
   const cachedAtRequest = sessionState.sessionCache.get(sessionId)?.snapshot;
+  const restoredFocusPendingAtRequest = isSessionCacheAwaitingRestoredFocus(sessionId);
   /** 同一身份的各个降级入口共享发送终态，避免丢包后继续等待。 */
   const fallback = (message: Record<string, unknown>): void => {
     if (!ownsView()) return;
@@ -932,11 +976,13 @@ function beginSessionSwitch(sessionId: string, options: any = {}): void {
       if (ownsView()) sendSessionViewRequest(message);
     },
     canSendFocus: isSocketOpen,
-    waitForFocusAck: (input) => waitForWsEvent('session_focused', {
-      timeoutMs: input.timeoutMs,
-      predicate: (payload: any) => payload?.sessionId === input.sessionId
-        && (!payload?.loadRequestId || payload.loadRequestId === input.loadRequestId),
-    }),
+    waitForFocusAck: (input) => restoredFocusPendingAtRequest
+      ? waitForCachedFocusAck(input)
+      : waitForWsEvent('session_focused', {
+        timeoutMs: input.timeoutMs,
+        predicate: (payload: any) => payload?.sessionId === input.sessionId
+          && (!payload?.loadRequestId || payload.loadRequestId === input.loadRequestId),
+      }),
     apply: handleServerMessage,
     fallback,
     // 渲染异常不能重试网络，也不能让旧请求清理随后启动的新加载。
@@ -950,6 +996,7 @@ function beginSessionSwitch(sessionId: string, options: any = {}): void {
     hasAuthoritativeContent: () => !sessionSyncRecovery.needsSnapshot(sessionId) && getSessionContentAuthority(sessionId) === 'authoritative',
     etag: getSessionCacheValidator(sessionId),
     cachedVersion: cachedAtRequest,
+    requireExactCachedVersionEvidence: restoredFocusPendingAtRequest,
     // 冷加载应用前 currentSessionId 可能仍为空或属于旧视图；以活动加载身份判定归属。
     isCurrent: () => connectionState.authToken === requestToken && sessionState.activeSessionLoad?.sessionId === sessionId
       && sessionState.activeSessionLoad?.loadRequestId === loadRequestId,
@@ -957,7 +1004,9 @@ function beginSessionSwitch(sessionId: string, options: any = {}): void {
       && sessionState.currentSessionId === sessionId && sessionState.activeSessionLoad?.loadRequestId === loadRequestId
       && sessionState.sessionCache.get(sessionId)?.snapshot.updated === cachedAtRequest?.updated
       && sessionState.sessionCache.get(sessionId)?.snapshot.eventSequence === cachedAtRequest?.eventSequence
-      && sessionState.sessionCache.get(sessionId)?.snapshot.notificationVersion === cachedAtRequest?.notificationVersion,
+      && sessionState.sessionCache.get(sessionId)?.snapshot.notificationVersion === cachedAtRequest?.notificationVersion
+      && (!restoredFocusPendingAtRequest || (isSessionCacheAwaitingRestoredFocus(sessionId)
+        && canConfirmRestoredDiskWindow(sessionId, sessionState.sessionCache.get(sessionId)?.snapshot))),
     onValidator: (etag) => setSessionCacheValidator(sessionId, etag),
     onRevalidationRequired: () => {
       // 阻塞加载会在下一帧收尾；让其先清理旧遮罩，避免旧收尾误清新请求。
@@ -974,6 +1023,7 @@ function beginSessionSwitch(sessionId: string, options: any = {}): void {
       if (!sessionSyncRecovery.needsSnapshot(sessionId) && cached && getSessionContentAuthority(sessionId) === 'authoritative') {
         confirmCachedSessionBaseline(sessionId, eventSequence ?? cached.eventSequence);
         applySessionSnapshot({ ...cached, authoritative: true }, { immediate: blocking, progressive: blocking, renderSource: confirmation === 'focus' ? 'focus_version_confirmation' : 'http_session_304', receivedAt: Date.now(), loadRequestId });
+        clearSessionCacheRestoredFocus(sessionId);
         finishSessionSwitch(sessionId);
         return;
       }
@@ -993,23 +1043,30 @@ function beginSessionSwitch(sessionId: string, options: any = {}): void {
   });
   // 已有权威正文的恢复先绑定 viewer 并核对版本；连接健康检查不应重复下载完成会话。
   const cached = sessionState.sessionCache.get(sessionId)?.snapshot;
+  const restoredFocusPending = isSessionCacheAwaitingRestoredFocus(sessionId);
   const canConfirm = !sessionSyncRecovery.needsSnapshot(sessionId) && !blocking && ['foreground_resync', 'reconnect_resync'].includes(reason)
     && getSessionContentAuthority(sessionId) === 'authoritative' && !!cached?.updated
-    && !cached.isRunning && !sessionState.sessions.find(item => item.id === sessionId)?.isRunning;
+    && !cached.isRunning && !sessionState.sessions.find(item => item.id === sessionId)?.isRunning
+    && (!restoredFocusPending || canConfirmRestoredDiskWindow(sessionId, cached));
   if (!canConfirm) { downloadSnapshot(); return; }
+  const presentationRevision = Number(getMessagesDiv()?.dataset.sessionPresentationRevision);
   const isCurrent = () => connectionState.authToken === requestToken && sessionState.currentSessionId === sessionId
     && sessionState.activeSessionLoad?.loadRequestId === loadRequestId;
   void runCachedSessionFocus({ sessionId, loadRequestId, updated: cached.updated, eventSequence: cached.eventSequence,
     notificationVersion: cached.notificationVersion,
+    requireExactVersionEvidence: restoredFocusPending,
     isCurrent, send: sendSessionViewRequest, wait: waitForCachedFocusAck, canSend: isSocketOpen,
     onCancelled: () => { clearSessionLoading(sessionId, loadRequestId, 'cancelled'); sessionLoadTiming.cancel(sessionId, loadRequestId); },
     log: (event, payload) => logSessionLoadDebug(event, { ...sessionLoadTiming.describe(sessionId, loadRequestId), ...payload }),
     canReuse: () => !sessionSyncRecovery.needsSnapshot(sessionId) && getSessionContentAuthority(sessionId) === 'authoritative'
       && sessionState.sessionCache.get(sessionId)?.snapshot.updated === cached.updated
       && sessionState.sessionCache.get(sessionId)?.snapshot.eventSequence === cached.eventSequence
-      && sessionState.sessionCache.get(sessionId)?.snapshot.notificationVersion === cached.notificationVersion,
+      && sessionState.sessionCache.get(sessionId)?.snapshot.notificationVersion === cached.notificationVersion
+      && (!restoredFocusPending || (isSessionCacheAwaitingRestoredFocus(sessionId)
+        && canConfirmRestoredDiskWindow(sessionId, sessionState.sessionCache.get(sessionId)?.snapshot))),
     onConfirmed: (confirmedEventSequence) => {
       confirmCachedSessionBaseline(sessionId, confirmedEventSequence ?? cached.eventSequence);
+      if (restoredFocusPending) finishRestoredCachePresentation(sessionId, cached, presentationRevision);
       sessionLoadTiming.complete({ sessionId, loadRequestId, receivedAt: Date.now(), payloadBytes: null,
         messageCount: cached.messages.length, transport: 'ws' });
       sessionState.loadedHistorySessionId = sessionId;
@@ -1110,17 +1167,9 @@ function showCachedSession(
   }
   // 缓存视图先恢复书签（或明确跳过恢复），之后才发布可确认的正文版本。
   const presentationRevision = Number(getMessagesDiv()?.dataset.sessionPresentationRevision);
-  const notificationVersion = getPresentableNotificationVersion(snapshot, 'session_cache');
-  if (notificationVersion != null) {
-    requestAnimationFrame(() => {
-      const root = getMessagesDiv();
-      if (!root || sessionState.currentSessionId !== sessionId
-        || root.dataset.sessionPresentationRevision !== String(presentationRevision)
-        || root.dataset.renderSessionId !== sessionId) return;
-      document.dispatchEvent(new CustomEvent('webcoding-session-notification-presented', {
-        detail: { sessionId, notificationVersion, presentationRevision },
-      }));
-    });
+  // 磁盘缓存仍待 focus 校验；过早发布会让旧正文确认阅读并清除红点。
+  if (!isSessionCacheAwaitingRestoredFocus(sessionId)) {
+    scheduleNotificationPresentation(sessionId, snapshot, 'session_cache', presentationRevision);
   }
   return true;
 }
@@ -1178,8 +1227,9 @@ export function openSession(sessionId: string, options: any = {}): void {
   void restoreSessionCache(sessionId, isCurrent).then(hit => {
     if (!isCurrent()) return;
     clearSessionLoading(sessionId, localId);
-    logSessionLoadDebug('session-cache:local-read-complete', { sessionId, hit });
-    openSessionFromMemory(sessionId, { ...options, validateLocalCache: hit });
+    logSessionLoadDebug('session-cache:local-read-complete', { sessionId, hit,
+      restoredEntryPendingFocus: isSessionCacheAwaitingRestoredFocus(sessionId) });
+    openSessionFromMemory(sessionId, options);
   }).catch(error => {
     // 应用异常不能伪装成本地未命中，否则会重复网络请求并掩盖渲染堆栈。
     console.error('[session-cache] open failed', { sessionId }, error);
@@ -1220,15 +1270,19 @@ function openSessionFromMemory(sessionId: string, options: any = {}): void {
     });
     return;
   }
+  // 订阅已绑定时，在线重选仍需重试上次未完成的磁盘正文校验。
+  const restoredFocusPending = isSessionCacheAwaitingRestoredFocus(sessionId);
   if (!options.force && sessionId === sessionState.currentSessionId && !sessionState.activeSessionLoad
-    && (isSessionViewConfirmed(sessionId) || connectionState.ws?.readyState !== WebSocket.OPEN)) {
+    && (connectionState.ws?.readyState !== WebSocket.OPEN || (!restoredFocusPending && isSessionViewConfirmed(sessionId)))) {
     consumeSidebarCloseIntent(options);
     return;
   }
 
   const memoryDisposition = getSessionCacheDisposition(sessionId);
-  // 磁盘恢复即使版本吻合也要确认一次服务端；窗口可复用与历史是否完整是两个判断。
-  const disposition = options.validateLocalCache && memoryDisposition === 'strong' ? 'weak' : memoryDisposition;
+  // 磁盘正文仅在具备完整身份字段时进入强缓存 focus 确认；其他情况继续原有弱缓存权威校正。
+  const disposition = restoredFocusPending && memoryDisposition === 'strong'
+    && !canConfirmRestoredDiskWindow(sessionId, sessionState.sessionCache.get(sessionId)?.snapshot)
+    ? 'weak' : memoryDisposition;
   const messagesDiv = getMessagesDiv();
   const hasRenderedContent = !!messagesDiv && messagesDiv.children.length > 0;
   const requestedBlocking = options.blocking !== false;
@@ -1286,9 +1340,10 @@ function openSessionFromMemory(sessionId: string, options: any = {}): void {
   if (disposition === 'strong') {
     // 强缓存恢复保持原语义；只有弱缓存“先预览、后权威同步”才补刷新上下文。
     showCachedSession(sessionId, options);
+    const presentationRevision = Number(getMessagesDiv()?.dataset.sessionPresentationRevision);
     // 缓存完整度只决定正文复用；完整缓存也要确认当前连接的 viewer 与版本。
     const cached = sessionState.sessionCache.get(sessionId)?.snapshot;
-    if (cached && !isSessionViewConfirmed(sessionId)) {
+    if (cached && (restoredFocusPending || !isSessionViewConfirmed(sessionId))) {
       const intent = sessionOpenIntent, token = connectionState.authToken;
       const epoch = getSessionCacheEpoch();
       const loadRequestId = sessionLoadTiming.begin(sessionId, 'active_session_refresh', { scope: token, transport: 'ws' });
@@ -1298,11 +1353,16 @@ function openSessionFromMemory(sessionId: string, options: any = {}): void {
         && sessionState.sessionCache.has(sessionId) && sessionState.activeSessionLoad?.loadRequestId === loadRequestId;
       void runCachedSessionFocus({ sessionId, loadRequestId, updated: cached.updated, eventSequence: cached.eventSequence,
         notificationVersion: cached.notificationVersion,
+        requireExactVersionEvidence: restoredFocusPending,
         onCancelled: () => { clearSessionLoading(sessionId, loadRequestId, 'cancelled'); sessionLoadTiming.cancel(sessionId, loadRequestId); },
         isCurrent, send: sendSessionViewRequest, wait: waitForCachedFocusAck, canSend: isSocketOpen,
         log: logSessionLoadDebug,
         canReuse: () => !sessionSyncRecovery.needsSnapshot(sessionId) && getSessionCacheDisposition(sessionId) === 'strong'
-          && sessionState.sessionCache.get(sessionId)?.snapshot.notificationVersion === cached.notificationVersion,
+          && sessionState.sessionCache.get(sessionId)?.snapshot.updated === cached.updated
+          && sessionState.sessionCache.get(sessionId)?.snapshot.eventSequence === cached.eventSequence
+          && sessionState.sessionCache.get(sessionId)?.snapshot.notificationVersion === cached.notificationVersion
+          && (!restoredFocusPending || (isSessionCacheAwaitingRestoredFocus(sessionId)
+            && canConfirmRestoredDiskWindow(sessionId, sessionState.sessionCache.get(sessionId)?.snapshot))),
         onRefresh: () => {
           // 错误示范：先 cancel 再当普通刷新，会把已经等待的 focus 时间从 E2E 和提示里抹掉。
           openSession(sessionId, { forceSync: true, blocking: false, continueFromRequestId: loadRequestId,
@@ -1310,6 +1370,7 @@ function openSessionFromMemory(sessionId: string, options: any = {}): void {
         },
         onConfirmed: (confirmedEventSequence) => {
           confirmCachedSessionBaseline(sessionId, confirmedEventSequence ?? cached.eventSequence);
+          if (restoredFocusPending) finishRestoredCachePresentation(sessionId, cached, presentationRevision);
           sessionLoadTiming.complete({ sessionId, loadRequestId, receivedAt: Date.now(), payloadBytes: null,
             messageCount: cached.messages.length });
           clearSessionLoading(sessionId, loadRequestId, 'cached_window_confirmed');

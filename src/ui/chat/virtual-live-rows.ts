@@ -9,11 +9,9 @@ export class VirtualLiveRows {
   private serial = 0;
   private readonly elements = new Map<string, HTMLElement>();
   private aliases = new Map<string, string>();
-  private pinnedIndexes: number[] | null = null;
 
   reset(): void {
     this.elements.clear();
-    this.pinnedIndexes = null;
     this.aliases.clear();
   }
 
@@ -21,13 +19,11 @@ export class VirtualLiveRows {
   insert(element: HTMLElement): string {
     const key = 'live:' + ++this.serial;
     this.elements.set(key, element);
-    this.pinnedIndexes = null;
     return key;
   }
 
   adopt(key: string, element: HTMLElement): void {
     this.elements.set(key, element);
-    this.pinnedIndexes = null;
   }
 
   get(key: string): HTMLElement | undefined {
@@ -36,24 +32,12 @@ export class VirtualLiveRows {
 
   remove(key: string): void {
     this.elements.delete(key);
-    this.pinnedIndexes = null;
   }
 
-  /** 前插历史只改变位置，不改变当前气泡的行键。 */
-  prepend(count: number): void {
-    if (this.pinnedIndexes) this.pinnedIndexes = this.pinnedIndexes.map(index => index + count);
-  }
-
-  /** 只在插入或移除实时行后重算索引，不在每次滚动时扫描整段历史。 */
-  includeLive(indexes: number[], keys: readonly string[]): number[] {
-    if (!this.elements.size) return indexes;
-    if (!this.pinnedIndexes) {
-      this.pinnedIndexes = [];
-      keys.forEach((key, index) => {
-        if (this.elements.has(key)) this.pinnedIndexes?.push(index);
-      });
-    }
-    return [...new Set([...indexes, ...this.pinnedIndexes])].sort((a, b) => a - b);
+  /** 在创建虚拟器选项时捕获实时行索引，使该版 range 回调不受后续插入/移除影响。 */
+  captureIndexes(keys: readonly string[]): readonly number[] {
+    if (this.elements.size === 0) return EMPTY_LIVE_INDEXES;
+    return keys.flatMap((key, index) => this.elements.has(key) ? [index] : []);
   }
 
   resolve(key: string): string {
@@ -114,8 +98,9 @@ export class VirtualLiveRows {
       return row;
     });
     this.elements.clear();
-    this.pinnedIndexes = null;
     this.aliases = aliases;
     return result;
   }
 }
+
+const EMPTY_LIVE_INDEXES: readonly number[] = Object.freeze([]);

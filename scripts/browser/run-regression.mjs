@@ -20,6 +20,7 @@ const suites = {
   'session-question-order-regression.js': ['session-traffic-fixture.ts', 8127],
   'theme-preferences-regression.js': ['session-traffic-fixture.ts', 8127],
   'session-completion-scroll-regression.js': ['session-traffic-fixture.ts', 8127],
+  'session-history-position-regression.js': ['session-traffic-fixture.ts', 8127],
   'session-streaming-recovery-regression.js': ['session-traffic-fixture.ts', 8127],
   'session-streaming-virtual-scroll-regression.js': ['session-traffic-fixture.ts', 8127],
   'session-ready-window-regression.js': ['session-traffic-fixture.ts', 8127],

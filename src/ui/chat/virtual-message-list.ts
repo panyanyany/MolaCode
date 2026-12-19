@@ -135,9 +135,10 @@ export class VirtualMessageList {
       ? this.itemKeys.findIndex(key => this.live.get(key)?.id === 'streaming-msg') : -1;
     const index = before < 0 ? this.messages.length : before;
     const key = this.live.insert(element);
-    this.messages.splice(index, 0, { ...message });
-    this.itemKeys.splice(index, 0, key);
-    this.itemFingerprints.splice(index, 0, key);
+    // 结构变化必须换数组快照，旧版 virtualizer 回调仍会读取旧版消息与 key。
+    this.messages = [...this.messages.slice(0, index), { ...message }, ...this.messages.slice(index)];
+    this.itemKeys = [...this.itemKeys.slice(0, index), key, ...this.itemKeys.slice(index)];
+    this.itemFingerprints = [...this.itemFingerprints.slice(0, index), key, ...this.itemFingerprints.slice(index)];
     this.commitLiveRows();
   }
 
@@ -160,12 +161,15 @@ export class VirtualMessageList {
     if (index < 0) return false;
     if (remove) {
       this.live.remove(this.itemKeys[index]);
-      this.messages.splice(index, 1);
-      this.itemKeys.splice(index, 1);
-      this.itemFingerprints.splice(index, 1);
+      this.messages = this.messages.filter((_message, current) => current !== index);
+      this.itemKeys = this.itemKeys.filter((_key, current) => current !== index);
+      this.itemFingerprints = this.itemFingerprints.filter((_fingerprint, current) => current !== index);
       this.commitLiveRows();
     } else {
-      this.messages[index] = { ...this.messages[index], status: 'completed' };
+      this.messages = this.messages.map((message, current) => current === index
+        ? { ...message, status: 'completed' }
+        : message);
+      this.updateVirtualizerOptions();
     }
     return true;
   }
@@ -390,15 +394,7 @@ export class VirtualMessageList {
       if (initialOffset > 0) container.scrollTop = initialOffset;
       this.createVirtualizer(initialOffset);
     } else {
-      // 同会话增量更新（包括头部突然补齐更早历史）：先 setOptions 触发 virtual-core 的原生 anchorTo:'end' 锚点计算，
-      // 再按新总高度撑开舞台 DOM，最后执行 _willUpdate()，防止真实浏览器将补偿后的 scrollTop 夹断回旧高度上限。
-      this.virtualizer.setOptions(this.buildVirtualizerOptions());
-      if (this.listEl) {
-        const prevHeight = Number.parseInt(this.listEl.style.height || '0', 10) || 0;
-        const nextHeight = Math.max(0, Math.round(this.virtualizer.getTotalSize()));
-        if (nextHeight > prevHeight) this.listEl.style.height = `${nextHeight}px`;
-      }
-      this.virtualizer._willUpdate();
+      this.updateVirtualizerOptions();
     }
 
     this.syncDom();
@@ -428,7 +424,6 @@ export class VirtualMessageList {
     const { toPrepend, skippedCount } = filterPrependMessages(olderMessages, this.getMessageIdentities());
     if (toPrepend.length === 0) return { prependedCount: 0, skippedCount };
 
-    const preserveScroll = options.preserveScroll !== false;
     this.messages = [...toPrepend, ...this.messages];
     // 前插不能改变已挂载的本地行键，尤其是仍在接收增量的助手行。
     const previousKeys = new Set(this.itemKeys);
@@ -439,25 +434,20 @@ export class VirtualMessageList {
       return unique;
     });
     this.itemKeys = [...addedKeys, ...this.itemKeys];
-    this.live.prepend(toPrepend.length);
     this.itemFingerprints = [
       ...toPrepend.map((message) => createSingleMessageFingerprint(message)),
       ...this.itemFingerprints,
     ];
     if (this.virtualizer) {
-      // 前置历史期间同步关闭 followOnAppend 与 scrollEndThreshold（-1），避免短会话测量后被 wasAtEnd 拉回底部。
+      // 前置历史沿用用户原有跟随意图；原生 anchorTo 处理锚点，不额外改滚动位置。
       this.virtualizer.setOptions({
         ...this.buildVirtualizerOptions(),
-        anchorTo: preserveScroll ? 'end' : 'start',
-        followOnAppend: false,
-        scrollEndThreshold: -1,
+        ...(options.preserveScroll === false ? { anchorTo: 'start' as const } : {}),
       });
-      if (this.listEl) {
-        this.listEl.style.height = `${Math.max(0, Math.round(this.virtualizer.getTotalSize()))}px`;
-      }
-      this.virtualizer._willUpdate();
+      this.syncVirtualizerAfterOptions();
       this.syncDom();
-      this.updateVirtualizerOptions();
+      // preserveScroll=false 只作用于此次前插；后续列表变化继续使用常驻的 anchorTo:end。
+      if (options.preserveScroll === false) this.updateVirtualizerOptions();
     }
     return { prependedCount: toPrepend.length, skippedCount };
   }
@@ -480,11 +470,16 @@ export class VirtualMessageList {
     const canMeasureDom = typeof ResizeObserver !== 'undefined';
     const gap = this.deps.gap ?? defaultGapForViewport();
     const overscan = this.deps.overscan ?? 6;
+    // 闭包固定在创建本版选项时的不可变快照，旧回调不会被后续结构变更改写含义。
+    const messages = this.messages;
+    const itemKeys = this.itemKeys;
+    const pinnedAssistantIds = this.pinnedAssistantIds;
+    const liveIndexes = this.live.captureIndexes(itemKeys);
     return {
-      count: this.messages.length,
+      count: messages.length,
       getScrollElement: this.deps.getScrollElement,
-      estimateSize: (index: number) => estimateDeferredMessageHeight(this.messages[index]),
-      getItemKey: (index: number) => this.itemKeys[index] ?? index,
+      estimateSize: (index: number) => estimateDeferredMessageHeight(messages[index]),
+      getItemKey: (index: number) => itemKeys[index] ?? index,
       scrollToFn: this.deps.scrollToFn ?? elementScroll,
       observeElementRect: this.deps.observeRect ?? observeElementRect,
       observeElementOffset: this.deps.observeOffset ?? observeElementOffset,
@@ -498,11 +493,10 @@ export class VirtualMessageList {
       anchorTo: 'end' as const,
       followOnAppend: this.followOnAppend,
       scrollEndThreshold: this.followOnAppend ? AUTO_SCROLL_THRESHOLD_PX : -1,
-      rangeExtractor: (range: Range) => this.live.includeLive(mergePinnedAssistantIndexes(
-        defaultRangeExtractor(range),
-        this.messages,
-        this.pinnedAssistantIds,
-      ), this.itemKeys),
+      rangeExtractor: (range: Range) => {
+        const indexes = mergePinnedAssistantIndexes(defaultRangeExtractor(range), messages, pinnedAssistantIds);
+        return liveIndexes.length ? [...new Set([...indexes, ...liveIndexes])].sort((a, b) => a - b) : indexes;
+      },
       onChange: () => {
         if (this.syncing) this.measureAgain = true;
         else this.syncDom();
@@ -519,7 +513,20 @@ export class VirtualMessageList {
   private updateVirtualizerOptions(): void {
     if (!this.virtualizer) return;
     this.virtualizer.setOptions(this.buildVirtualizerOptions());
+    this.syncVirtualizerAfterOptions();
+  }
+
+  /** 统一在虚拟器计算滚动锚点前更新舞台高度，避免浏览器按旧高度夹断滚动偏移。 */
+  private syncVirtualizerAfterOptions(): void {
+    if (!this.virtualizer) return;
+    const nextHeight = Math.max(0, Math.round(this.virtualizer.getTotalSize()));
+    const currentHeight = Number.parseInt(this.listEl?.style.height || '0', 10) || 0;
+    // 增长时先扩舞台，避免锚点补偿偏移被浏览器按旧高度夹断；缩小时等虚拟器完成锚点计算后再收缩。
+    if (this.listEl && nextHeight > currentHeight) this.listEl.style.height = `${nextHeight}px`;
     this.virtualizer._willUpdate();
+    if (this.listEl) {
+      this.listEl.style.height = `${Math.max(0, Math.round(this.virtualizer.getTotalSize()))}px`;
+    }
   }
 
   /** 将虚拟器当前可见窗口同步到 DOM：委托 virtual-message-dom 执行批量卸载、原位替换与新增挂载。 */

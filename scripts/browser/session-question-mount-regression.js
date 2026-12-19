@@ -57,11 +57,23 @@ async (control) => {
         && cachedSegments[1]?.text === '后文' && cachedSegments[2]?.id === 'next-tool'
         && !!stream()?.querySelector('[data-question-batch-id] ~ #tool-next-tool');
 
-      // 通过真实流式入口复用没有消息 ID 的旧历史气泡。
-      smoke.recoveryFrame(historical('复用'));
+      // 已完成的旧回复不可接管，即使末条没有 ID，也只能另开一行。
+      smoke.recoveryFrame(historical('已完成'));
+      const completed = document.querySelector('#messages .msg.assistant');
+      smoke.startStaleStreaming();
+      const completedPreserved = completed?.isConnected && completed.textContent.includes('旧回复 已完成')
+        && stream() !== completed && stream()?.dataset.freshStreamingPlaceholder === 'true';
+
+      // 只有同会话仍在运行的旧记录可以原位续写。它不是本端新建占位，禁止补绑别的回复 ID。
+      smoke.recoveryFrame(historical('清理占位'));
+      smoke.recoveryFrame(snapshot(true, [user, {
+        role: 'assistant', content: '旧回复 续写', timestamp, status: 'streaming',
+      }]));
+      const legacy = document.querySelector('#messages .msg.assistant');
       smoke.startStaleStreaming();
       const adopted = stream();
-      const adoptedLegacy = adopted?.textContent.includes('旧回复') && !adopted.dataset.freshStreamingPlaceholder;
+      const adoptedLegacy = adopted === legacy && adopted?.textContent.includes('旧回复 续写')
+        && !adopted.dataset.freshStreamingPlaceholder;
       smoke.recoveryFrame(running());
       const legacyUnchanged = stream() === adopted && !adopted?.dataset.assistantMessageId;
 
@@ -80,7 +92,7 @@ async (control) => {
         && !!stream()?.querySelector('[data-live-question-batch-id]');
       const ended = snapshot(false, [user, { ...runningMessage, status: 'completed',
         segments: [{ ...questionSegment, status: 'stopped' }] }]);
-      return { rejectedUnchanged, freshRepaired, recoveredOrder, adoptedLegacy, legacyUnchanged, mountedAfterApply, terminal: ended };
+      return { rejectedUnchanged, freshRepaired, recoveredOrder, completedPreserved, adoptedLegacy, legacyUnchanged, mountedAfterApply, terminal: ended };
     });
     for (const [key, passed] of Object.entries(result)) {
       if (!passed) throw new Error(`快照问答挂载验证失败：${key} ${JSON.stringify(result)}`);

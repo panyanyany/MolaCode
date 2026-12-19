@@ -1370,13 +1370,16 @@ function handleSessionFlaggedMessage(msg: any): void {
 }
 
 /** 只把服务端助手身份绑定到当前会话的活气泡，给气泡内交互一个稳定挂载点。 */
-function stampStreamingAssistantIdentity(frame: { sessionId?: unknown; messageId?: unknown }): void {
+function stampStreamingAssistantIdentity(frame: { sessionId?: unknown; messageId?: unknown; assistantItemId?: unknown }): void {
   const { sessionId, messageId } = frame;
   if (typeof sessionId !== 'string' || sessionId !== _d!.sessionState.currentSessionId
     || typeof messageId !== 'string' || !messageId) return;
   const bubble = document.getElementById('streaming-msg');
-  if (bubble?.dataset?.sessionId === sessionId && bubble.dataset.assistantMessageId !== messageId) {
-    bubble.dataset.assistantMessageId = messageId;
+  if (bubble?.dataset?.sessionId !== sessionId) return;
+  if (bubble.dataset.assistantMessageId !== messageId) bubble.dataset.assistantMessageId = messageId;
+  // 多子回合落盘会分配独立 messageId，保留运行条目的身份以对齐各段虚拟行。
+  if (typeof frame.assistantItemId === 'string' && frame.assistantItemId) {
+    bubble.dataset.assistantItemId = frame.assistantItemId;
   }
 }
 

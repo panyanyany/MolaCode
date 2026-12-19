@@ -26,7 +26,7 @@ export interface StreamingRecoveryApplierDeps {
   flushRender: () => void;
   appendToolCall: (id: string, name: string, input: any, done: boolean, kind?: string | null, meta?: any) => void;
   updateToolCall: (id: string, result: any) => void;
-  stampStreamingAssistantIdentity: (frame: { sessionId?: unknown; messageId?: unknown }) => void;
+  stampStreamingAssistantIdentity: (frame: { sessionId?: unknown; messageId?: unknown; assistantItemId?: unknown }) => void;
   syncCachedStreamingState: (
     sessionId: string | null | undefined,
     updater: (snapshot: any, message: any) => void,
@@ -191,7 +191,12 @@ export function reconcileRunningAssistantState(
     }
   }
 
-  deps.stampStreamingAssistantIdentity({ sessionId: normalizedSessionId, messageId: payload?.messageId });
+  // 重连可能漏掉 assistant_started；恢复快照必须把两种服务端身份都绑定到原活气泡。
+  deps.stampStreamingAssistantIdentity({
+    sessionId: normalizedSessionId,
+    messageId: payload?.messageId,
+    assistantItemId: payload?.assistantItemId,
+  });
   deps.syncCachedStreamingState(normalizedSessionId, (snapshot, message) => {
     snapshot.isRunning = true;
     snapshot.complete = false;

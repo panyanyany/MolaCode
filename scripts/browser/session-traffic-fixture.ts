@@ -23,6 +23,8 @@ async function main() {
   let sessions = initialSessions();
   let slowNetworkFixture = false, largeToolFixture = false, toolDelayMs = 0, snapshotDelayMs = 0;
   let windowFixture = false, pausedWindow = false;
+  // 长流回归默认暂停终态，等浏览器确认末段仍处于运行态后再放行。
+  const releasedLongScrollRuns = new Set<number>();
   const toolRequests: string[] = [];
   const historyRequests: Record<string, any>[] = [];
   const toolBuilder = createSessionSnapshotBuilder({ normalizeSession: value => value, getAgent: () => 'codex',
@@ -77,6 +79,7 @@ async function main() {
           runtime.dispose(); await rm(scenarioDirectory, { recursive: true, force: true });
           networkRequests.snapshots.length = 0; networkRequests.previews.length = 0; slowNetworkFixture = false; largeToolFixture = false; toolDelayMs = 0; snapshotDelayMs = 0; toolRequests.length = 0; historyRequests.length = 0;
           windowFixture = false; pausedWindow = false;
+          releasedLongScrollRuns.clear();
           if (finish) {
             sessions.clear(); activeScenario = null; res.writeHead(204).end();
           } else {
@@ -114,6 +117,26 @@ async function main() {
         }
         for (const socket of wss.clients) send(socket, { type: 'session_list',
           sessions: [...sessions.values()].map(({ messages, ...meta }) => meta) });
+        res.writeHead(204).end(); return;
+      }
+      // 虚拟滚动终态回归使用真实历史快照；页面仍通过真实输入框发送新消息。
+      if (url.pathname === '/fixture/long-scroll-session' && req.method === 'POST') {
+        const session = sessions.get('traffic-session')!;
+        session.messages = Array.from({ length: 120 }, (_, index) => ({
+          role: index % 2 === 0 ? 'user' : 'assistant',
+          ...(index % 2 === 0 ? { clientMessageId: `scroll-history-${index}` } : { messageId: `scroll-history-${index}` }),
+          content: `长滚动历史 ${index}：用于真实虚拟列表场景，保持稳定的消息身份。`,
+          ...(index % 2 === 1 ? { status: 'completed' } : {}),
+        } as any));
+        session.isRunning = false;
+        (session as any).updated = 'long-scroll-v1';
+        (session as any).scrollRunCount = 0;
+        res.writeHead(204).end(); return;
+      }
+      if (url.pathname === '/fixture/long-scroll-terminal' && req.method === 'POST') {
+        const run = Number(url.searchParams.get('run'));
+        if (!Number.isInteger(run) || run < 1 || run > 2) { res.writeHead(400).end(); return; }
+        releasedLongScrollRuns.add(run);
         res.writeHead(204).end(); return;
       }
       // 隔离网络验收只操纵临时站点，不向生产配置增加测试开关。
@@ -259,6 +282,59 @@ async function main() {
       else if (type === 'message') {
         const session = sessions.get(message.sessionId)!; session.isRunning = true;
         session.messages.push({ role: 'user', content: message.text, clientMessageId: message.clientMessageId } as any);
+        if (String(message.text).startsWith('browser-long-virtual-scroll')) {
+          const runIndex = (session as any).scrollRunCount = ((session as any).scrollRunCount || 0) + 1;
+          const replyId = `fixture-long-scroll-reply-${message.clientMessageId}`;
+          const streamedReply: any = { role: 'assistant', messageId: replyId, content: '', status: 'streaming', toolCalls: [], segments: [] };
+          session.messages.push(streamedReply);
+          const assistantItemId = `fixture-long-scroll-item-${runIndex}`;
+          send(socket, { type: 'assistant_started', sessionId: session.id, messageId: replyId, assistantItemId, timestamp: new Date().toISOString() });
+          // 多段文本与真实工具事件交错，给浏览器留出用户上翻和测量行高的时间。
+          void (async () => {
+            for (let index = 0; index < 36; index++) {
+              if (index % 3 === 0) {
+                // 生产工具启动会把此前已输出的结论文本标为 process，终态投影也保留该 phase。
+                for (const segment of streamedReply.segments) {
+                  if (segment.type === 'text') segment.phase = 'process';
+                }
+                const toolUseId = `scroll-tool-${index}`;
+                const toolCall: any = { type: 'tool_call', id: toolUseId, name: 'Read', input: { index }, done: false };
+                streamedReply.toolCalls.push(toolCall);
+                send(socket, { type: 'tool_start', sessionId: session.id, toolUseId, name: 'Read', input: { index } });
+                await new Promise(resolve => setTimeout(resolve, 35));
+                const result = `工具 ${index} 的较长结果。${'检查到的历史上下文与文件内容。'.repeat(24)}`;
+                toolCall.result = result; toolCall.done = true;
+                streamedReply.segments.push({ ...toolCall });
+                send(socket, { type: 'tool_end', sessionId: session.id, toolUseId, result });
+              }
+              const text = `第 ${runIndex} 回合流式正文第 ${index + 1} 段：${'逐步生成的诊断内容用于观察滚动位置。'.repeat(3)}\n`;
+              streamedReply.content += text;
+              // 与生产运行时一致：相邻同 phase 文本在终态快照中合并成一个 segment。
+              const lastSegment = streamedReply.segments.at(-1);
+              if (lastSegment?.type === 'text' && lastSegment.phase === 'final') lastSegment.text += text;
+              else streamedReply.segments.push({ type: 'text', text, phase: 'final' });
+              send(socket, { type: 'text_delta', sessionId: session.id,
+                messageId: replyId, assistantItemId, text, phase: 'final' });
+              await new Promise(resolve => setTimeout(resolve, 80));
+            }
+            // 明确等待浏览器采集运行态末段与阅读锚点，避免固定延迟造成终态先于采样。
+            const terminalGateDeadline = Date.now() + 30_000;
+            while (!releasedLongScrollRuns.has(runIndex) && socket.readyState === 1 && Date.now() < terminalGateDeadline) {
+              await new Promise(resolve => setTimeout(resolve, 10));
+            }
+            if (socket.readyState !== 1 || Date.now() >= terminalGateDeadline) return;
+            session.isRunning = false;
+            streamedReply.status = 'completed';
+            // 终态用完整权威会话事件收敛正文、工具 segments 与消息身份，再发 done 结束流式生命周期。
+            send(socket, { type: 'session_event', event: { eventId: `long-scroll-terminal-${runIndex}`, sessionId: session.id,
+              sessionSeq: runIndex, type: 'assistant_completed', timestamp: new Date().toISOString(), payload: { turnTerminal: true,
+                snapshot: { ...session, sessionId: session.id, agent: 'codex', authoritative: true, complete: true,
+                  historyPending: false, historyBuffered: session.messages.length, historyTotal: session.messages.length,
+                  updated: `long-scroll-v${runIndex}`, eventSequence: runIndex, messages: session.messages } } } });
+            send(socket, { type: 'done', sessionId: session.id });
+          })();
+          return;
+        }
         session.messages.push({ role: 'assistant', messageId: 'fixture-assistant-1', content: '回复前缀。', status: 'streaming', toolCalls: [{ id: 'fixture-tool', name: 'Read', input: {}, result: '工具结果', done: true }] } as any);
         send(socket, { type: 'text_delta', sessionId: session.id, text: '回复前缀。', phase: 'final' });
         send(socket, { type: 'tool_start', sessionId: session.id, toolUseId: 'fixture-tool', name: 'Read', input: {} });

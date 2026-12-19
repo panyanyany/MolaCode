@@ -28,7 +28,7 @@
   pointer-events: none;
 }
 .messages::-webkit-scrollbar { display: none; }
-/* 虚拟列表舞台与定位行：保持常规流尾部（#streaming-msg 等）不受虚拟卸载影响 */
+/* 历史和流式消息共用定位行，活跃回复由虚拟列表保活 */
 .messages-virtual-list {
   position: relative;
   width: 100%;

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { VirtualMessageList, buildMessageKeys } from '../../src/ui/chat/virtual-message-list';
+import { reconcileVirtualRows, type MountedVirtualRow } from '../../src/ui/chat/virtual-message-dom';
 import { registerVirtualMessageList } from '../../src/ui/chat/virtual-list-registry';
 import { createMessageFingerprints, createSingleMessageFingerprint } from '../../src/ui/chat/render-performance-policy';
 import type { ChatMessage } from '../../src/ui/chat/types';
@@ -19,6 +20,7 @@ class FakeElement {
   clientTop = 0;
   offsetHeight = 120;
   private _innerHTML = '';
+  private readonly listeners = new Map<string, () => void>();
 
   constructor(public readonly tagName = 'DIV') {}
 
@@ -70,12 +72,25 @@ class FakeElement {
     if (value === '') {
       for (const child of this.children) child.parentElement = null;
       this.children = [];
+    } else if (value.includes('error-dismiss-btn')) {
+      const button = new FakeElement('BUTTON');
+      button.className = 'error-dismiss-btn';
+      this.appendChild(button);
     }
   }
 
   appendChild(child: FakeElement): FakeElement {
     child.parentElement = this;
     this.children.push(child);
+    return child;
+  }
+
+  insertBefore(child: FakeElement, reference: FakeElement | null): FakeElement {
+    if (child.parentElement) child.remove();
+    const index = reference ? this.children.indexOf(reference) : -1;
+    child.parentElement = this;
+    if (index < 0) this.children.push(child);
+    else this.children.splice(index, 0, child);
     return child;
   }
 
@@ -101,6 +116,7 @@ class FakeElement {
       if (selector === '.welcome-msg') return el.classList.contains('welcome-msg');
       if (selector === '.msg-bubble') return el.classList.contains('msg-bubble');
       if (selector === '.msg-segment-pending') return el.classList.contains('msg-segment-pending');
+      if (selector === '.error-dismiss-btn') return el.classList.contains('error-dismiss-btn');
       return false;
     };
     const walk = (node: FakeElement): FakeElement | null => {
@@ -127,7 +143,10 @@ class FakeElement {
     return out;
   }
 
-  addEventListener(): void {}
+  addEventListener(type: string, callback?: () => void): void {
+    if (callback) this.listeners.set(type, callback);
+  }
+  click(): void { this.listeners.get('click')?.(); }
   removeEventListener(): void {}
 
   removeAttribute(name: string): void {
@@ -176,6 +195,255 @@ test('buildMessageKeys 为相同毫秒时间戳的消息生成唯一且确定性
     'id:user:2026-12-08T10:00:00.000Z#1',
     'mid:m-1',
   ]);
+});
+
+test('批量挂载连续前置行时保持真实 DOM 顺序并保留已挂载行节点', () => {
+  const prevDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  try {
+    Object.defineProperty(globalThis, 'document', {
+      configurable: true,
+      value: { createElement: (tag: string) => new FakeElement(tag.toUpperCase()) },
+    });
+    const root = new FakeElement('ROOT');
+    const listEl = new FakeElement('DIV');
+    root.appendChild(listEl);
+    const mountedRows = new Map<string, MountedVirtualRow>();
+    for (const index of [2, 3]) {
+      const key = `k${index}`;
+      const wrapper = new FakeElement('DIV');
+      wrapper.dataset.virtualKey = key;
+      const messageEl = new FakeElement('DIV');
+      wrapper.appendChild(messageEl);
+      listEl.appendChild(wrapper);
+      mountedRows.set(key, {
+        key, index, fingerprint: `f${index}`, wrapper,
+        messageEl,
+      });
+    }
+    const row2 = mountedRows.get('k2');
+    const row3 = mountedRows.get('k3');
+    assert.ok(row2 && row3);
+    const existing = [row2.wrapper, row3.wrapper];
+    const messages = [0, 1, 2, 3].map((index) => ({ role: 'user', content: `m${index}` } as ChatMessage));
+    const virtualItems = messages.map((_message, index) => ({ key: `k${index}`, index, start: index * 100 }));
+
+    reconcileVirtualRows({
+      virtualizer: { getTotalSize: () => 400, measureElement() {}, resizeItem() {} } as never,
+      listEl: listEl as unknown as HTMLElement,
+      virtualItems: virtualItems as never,
+      messages,
+      itemFingerprints: messages.map((_message, index) => `f${index}`),
+      mountedRows,
+      buildMessageElement: () => new FakeElement('DIV') as unknown as HTMLElement,
+    });
+
+    assert.deepEqual(listEl.children.map((wrapper) => wrapper.dataset.virtualKey), ['k0', 'k1', 'k2', 'k3']);
+    assert.equal(listEl.children[2], existing[0], '原有第 2 行节点不应被搬动或重建');
+    assert.equal(listEl.children[3], existing[1], '原有第 3 行节点不应被搬动或重建');
+  } finally {
+    if (prevDocument) Object.defineProperty(globalThis, 'document', prevDocument);
+    else Reflect.deleteProperty(globalThis, 'document');
+  }
+});
+
+test('分段回复间追加用户消息后按终态顺序移动复用行并保留节点身份', () => {
+  const prevDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  try {
+    Object.defineProperty(globalThis, 'document', {
+      configurable: true,
+      value: { createElement: (tag: string) => new FakeElement(tag.toUpperCase()) },
+    });
+    const root = new FakeElement('ROOT');
+    const listEl = new FakeElement('DIV');
+    root.appendChild(listEl);
+    const mountedRows = new Map<string, MountedVirtualRow>();
+    const keys = ['origin', 'reply-first', 'appended-user', 'reply-last'];
+    const streamingMessages = keys.map((key, index) => ({ role: index === 0 || index === 2 ? 'user' : 'assistant', content: key } as ChatMessage));
+    const fingerprints = keys.map(key => `f:${key}`);
+    const virtualizer = { getTotalSize: () => 400, measureElement() {}, resizeItem() {} } as never;
+    const buildMessageElement = () => new FakeElement('DIV') as unknown as HTMLElement;
+
+    const reconcile = (orderedKeys: string[]) => {
+      const messages = orderedKeys.map(key => streamingMessages[keys.indexOf(key)]);
+      reconcileVirtualRows({
+        virtualizer,
+        listEl: listEl as unknown as HTMLElement,
+        virtualItems: orderedKeys.map((key, index) => ({ key, index, start: index * 100 })) as never,
+        messages,
+        itemFingerprints: orderedKeys.map(key => fingerprints[keys.indexOf(key)]),
+        mountedRows,
+        buildMessageElement,
+      });
+    };
+
+    // 流式阶段先按回复首段、追加输入、回复末段的到达顺序挂载。
+    reconcile(keys);
+    const originalWrappers = new Map(keys.map(key => [key, mountedRows.get(key)?.wrapper]));
+    const originalMessages = new Map(keys.map(key => [key, mountedRows.get(key)?.messageEl]));
+
+    // 终态快照将追加输入排到回复首段之前，检查实际 DOM 顺序及复用身份。
+    const terminalOrder = ['origin', 'appended-user', 'reply-first', 'reply-last'];
+    reconcile(terminalOrder);
+
+    assert.deepEqual(listEl.children.map(wrapper => wrapper.dataset.virtualKey), terminalOrder);
+    for (const key of keys) {
+      assert.equal(mountedRows.get(key)?.wrapper, originalWrappers.get(key), `${key} 的包装节点应复用`);
+      assert.equal(mountedRows.get(key)?.messageEl, originalMessages.get(key), `${key} 的消息节点应复用`);
+    }
+  } finally {
+    if (prevDocument) Object.defineProperty(globalThis, 'document', prevDocument);
+    else Reflect.deleteProperty(globalThis, 'document');
+  }
+});
+
+test('实时行书签按统一业务键跨会话重开，身份缺失时保留距底回退', () => {
+  const prevDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  try {
+    Object.defineProperty(globalThis, 'document', {
+      configurable: true,
+      value: { createElement: (tag: string) => new FakeElement(tag.toUpperCase()) },
+    });
+    const container = new FakeElement('ROOT');
+    container.clientHeight = 100;
+    const list = new VirtualMessageList({
+      getScrollElement: () => container as unknown as HTMLElement,
+      buildMessageElement: () => new FakeElement('DIV') as unknown as HTMLElement,
+      observeRect: (_instance, callback) => callback({ width: 800, height: 100 }),
+      observeOffset: (_instance, callback) => callback(container.scrollTop, false),
+      scrollToFn: (offset) => { container.scrollTop = offset; },
+      initialRect: { width: 800, height: 100 },
+      overscan: 0,
+    });
+    list.setMessages('bookmark-session', [{
+      role: 'user', clientMessageId: 'confirmed-user', timestamp: '2026-12-18T12:00:00.000Z', content: 'confirmed',
+    }], { reuseSession: false, scrollToEnd: true });
+    list.appendLiveMessage('bookmark-session', {
+      role: 'user', clientMessageId: 'optimistic-user', timestamp: '2026-12-18T12:01:00.000Z', content: 'pending',
+    }, new FakeElement('DIV') as unknown as HTMLElement);
+    list.scrollToBottom();
+    const bookmark = list.getScrollAnchor();
+    assert.equal(bookmark?.key, 'id:user:optimistic-user');
+
+    const reopened = new VirtualMessageList({
+      getScrollElement: () => container as unknown as HTMLElement,
+      buildMessageElement: () => new FakeElement('DIV') as unknown as HTMLElement,
+      observeRect: (_instance, callback) => callback({ width: 800, height: 100 }),
+      observeOffset: (_instance, callback) => callback(container.scrollTop, false),
+      scrollToFn: (offset) => { container.scrollTop = offset; },
+      initialRect: { width: 800, height: 100 },
+      overscan: 0,
+    });
+    reopened.setMessages('bookmark-session', [
+      { role: 'user', clientMessageId: 'confirmed-user', timestamp: '2026-12-18T12:00:00.000Z', content: 'confirmed' },
+      { role: 'user', clientMessageId: 'optimistic-user', timestamp: '2026-12-18T12:01:00.000Z', content: 'pending' },
+    ], { reuseSession: false, scrollToEnd: false, preserveAnchor: bookmark });
+    assert.equal(reopened.getScrollAnchor()?.key, 'id:user:optimistic-user');
+
+    reopened.appendLiveMessage('bookmark-session', { role: 'system', content: 'unstable live row' }, new FakeElement('DIV') as unknown as HTMLElement);
+    reopened.scrollToBottom();
+    assert.equal(reopened.getScrollAnchor(), null, '无稳定身份的活行不保存无法重建的 live key');
+  } finally {
+    if (prevDocument) Object.defineProperty(globalThis, 'document', prevDocument);
+    else Reflect.deleteProperty(globalThis, 'document');
+  }
+});
+
+test('错误提示沿用已挂载会话归属并保留其可见 DOM 行', async () => {
+  const prevDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  const prevLocation = Object.getOwnPropertyDescriptor(globalThis, 'location');
+  const prevStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  const prevRaf = Object.getOwnPropertyDescriptor(globalThis, 'requestAnimationFrame');
+  let registered = false;
+  let oldSessionId: string | null = null;
+  let stateModule: typeof import('../../src/state') | null = null;
+  try {
+    let container = new FakeElement('ROOT');
+    Object.defineProperty(globalThis, 'document', {
+      configurable: true,
+      value: {
+        readyState: 'loading',
+        createElement: (tag: string) => new FakeElement(tag.toUpperCase()),
+        getElementById: () => container,
+        addEventListener() {},
+      },
+    });
+    Object.defineProperty(globalThis, 'location', { configurable: true, value: { protocol: 'http:', host: 'localhost' } });
+    Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: { getItem: () => null, setItem() {}, removeItem() {} } });
+    Object.defineProperty(globalThis, 'requestAnimationFrame', { configurable: true, value: () => 1 });
+    const { appendError } = await import('../../src/ui/chat/errors');
+    stateModule = await import('../../src/state');
+    const { sessionState } = stateModule;
+    oldSessionId = sessionState.currentSessionId;
+    sessionState.currentSessionId = null;
+    const makeList = (stage: FakeElement) => new VirtualMessageList({
+      getScrollElement: () => stage as unknown as HTMLElement,
+      buildMessageElement: () => new FakeElement('DIV') as unknown as HTMLElement,
+      observeRect: (_instance, callback) => callback({ width: 800, height: 500 }),
+      observeOffset: (_instance, callback) => callback(stage.scrollTop, false),
+      scrollToFn: (offset) => { stage.scrollTop = offset; },
+      initialRect: { width: 800, height: 500 },
+    });
+
+    // 首页和空会话虽已注册列表，但列表未激活；错误提示应沿用普通 DOM 插入和关闭路径。
+    const homeEntry = new FakeElement('DIV');
+    homeEntry.className = 'project-home-entry';
+    container.appendChild(homeEntry);
+    registerVirtualMessageList(makeList(container));
+    registered = true;
+    appendError('home load issue');
+    const homeError = container.children.find((child) => child.className.includes('error-msg'));
+    assert.ok(homeError?.isConnected);
+    assert.equal(container.children[0], homeEntry, '首页项目入口节点应保持原位');
+    homeError?.querySelector('.error-dismiss-btn')?.click();
+    assert.equal(homeEntry.isConnected, true, '关闭首页错误不能移除首页入口');
+    assert.equal(container.children.includes(homeError as unknown as FakeElement), false);
+    registerVirtualMessageList(null);
+    registered = false;
+
+    container = new FakeElement('ROOT');
+    registerVirtualMessageList(makeList(container));
+    registered = true;
+    appendError('empty session issue');
+    const emptyError = container.children.find((child) => child.className.includes('error-msg'));
+    assert.ok(emptyError?.isConnected);
+    assert.equal(container.children.some((child) => child.className === 'messages-virtual-list'), false,
+      '空会话错误不应创建虚拟舞台');
+    emptyError?.querySelector('.error-dismiss-btn')?.click();
+    assert.equal(container.children.length, 0, '关闭空会话错误后应回到真正空容器');
+    registerVirtualMessageList(null);
+    registered = false;
+
+    container = new FakeElement('ROOT');
+    const list = makeList(container);
+    list.setMessages('visible-session', [{ role: 'user', clientMessageId: 'visible-user', content: 'existing' }], {
+      reuseSession: false, scrollToEnd: true,
+    });
+    const existingRow = list.getElementByIndex(0);
+    assert.ok(existingRow && existingRow.isConnected, '前置条件：现有消息节点已挂载');
+    registerVirtualMessageList(list);
+    registered = true;
+
+    appendError('temporary load issue');
+
+    assert.equal(list.getSessionId(), 'visible-session');
+    assert.equal(list.getElementByIndex(0), existingRow, '提示追加不得重建或移除当前可见消息节点');
+    const errorRow = list.getElementByIndex(1);
+    assert.ok(errorRow);
+    errorRow.querySelector('.error-dismiss-btn')?.click();
+    assert.equal(list.getSessionId(), 'visible-session', '关闭提示不得切换消息列表归属');
+    assert.equal(list.getElementByIndex(0), existingRow, '关闭提示应保留原消息 DOM 节点');
+  } finally {
+    if (registered) registerVirtualMessageList(null);
+    if (stateModule) stateModule.sessionState.currentSessionId = oldSessionId;
+    if (prevDocument) Object.defineProperty(globalThis, 'document', prevDocument);
+    else Reflect.deleteProperty(globalThis, 'document');
+    if (prevLocation) Object.defineProperty(globalThis, 'location', prevLocation);
+    else Reflect.deleteProperty(globalThis, 'location');
+    if (prevStorage) Object.defineProperty(globalThis, 'localStorage', prevStorage);
+    else Reflect.deleteProperty(globalThis, 'localStorage');
+    if (prevRaf) Object.defineProperty(globalThis, 'requestAnimationFrame', prevRaf);
+    else Reflect.deleteProperty(globalThis, 'requestAnimationFrame');
+  }
 });
 
 test('250 条消息仅挂载视口窗口节点，且终态只原地更新最后 1 条不重建历史节点', () => {
@@ -266,6 +534,7 @@ test('250 条消息仅挂载视口窗口节点，且终态只原地更新最后 
     assert.equal(prependRes.skippedCount, 1);
     assert.equal(list.getMessageCount(), 270);
     assert.equal(list.getOldestMessageIdentity(), 'user-1000');
+
   } finally {
     if (prevDocument) Object.defineProperty(globalThis, 'document', prevDocument);
     else Reflect.deleteProperty(globalThis, 'document');
@@ -410,7 +679,7 @@ test('非贴底态收到头部暴涨快照（12->55）仍通过常驻 anchorTo=e
   }
 });
 
-test('detachTailAssistantToLiveFlow 仅允许抽离 status=streaming 尾部助手，并防止发送新消息时把旧回复搬到新用户气泡下方', async () => {
+test('实时助手始终留在虚拟列表内，接管只允许同会话 streaming 尾项且不改变列表条数', async () => {
   const prevDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
   const prevHTMLElement = Object.getOwnPropertyDescriptor(globalThis, 'HTMLElement');
   const prevLocation = Object.getOwnPropertyDescriptor(globalThis, 'location');
@@ -418,6 +687,7 @@ test('detachTailAssistantToLiveFlow 仅允许抽离 status=streaming 尾部助�
   const prevLocalStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
   const prevRaf = Object.getOwnPropertyDescriptor(globalThis, 'requestAnimationFrame');
   const prevCaf = Object.getOwnPropertyDescriptor(globalThis, 'cancelAnimationFrame');
+  let restoreSession: (() => void) | null = null;
   try {
     const container = new FakeElement('ROOT');
     container.id = 'messages';
@@ -491,13 +761,18 @@ test('detachTailAssistantToLiveFlow 仅允许抽离 status=streaming 尾部助�
     });
     registerVirtualMessageList(list);
 
-    // 1) 已终态回复绝不能被 detachTailAssistantToLiveFlow 抽离
+    const { sessionState } = await import('../../src/state');
+    const prevCurrentSessionId = sessionState.currentSessionId;
+    restoreSession = () => { sessionState.currentSessionId = prevCurrentSessionId; };
+    sessionState.currentSessionId = 'sess-order';
+
+    // 1) 已终态回复不能被接管。
     const completedHistory: ChatMessage[] = [
       { role: 'user', clientMessageId: 'u-1', timestamp: '2026-12-08T12:45:00.000Z', content: '提交所有修改并推送' },
       { role: 'assistant', messageId: 'a-1', timestamp: '2026-12-08T12:46:32.000Z', content: '已提交并推送到远端 origin/dev', status: 'completed' },
     ];
     list.setMessages('sess-order', completedHistory, { reuseSession: false, scrollToEnd: true });
-    assert.equal(list.detachTailAssistantToLiveFlow(), null, '已终态历史助手消息不得被抽离');
+    assert.equal(list.adoptStreamingTail('sess-order'), null, '已终态历史助手消息不得被接管');
     assert.equal(list.getMessageCount(), 2);
 
     // 2) 用户发送 "hi" 后立即 startGenerating('user_send')：旧回复留在虚拟列表内（hi 上方），新 #streaming-msg 位于 hi 下方
@@ -509,15 +784,16 @@ test('detachTailAssistantToLiveFlow 仅允许抽离 status=streaming 尾部助�
 
     startGenerating('user_send');
 
-    assert.equal(list.getMessageCount(), 2, '旧完成回复必须保留在虚拟列表内，不被抽离到 hi 下方');
-    assert.equal(container.children.length, 3, '顺序应为 [虚拟列表, hi 用户气泡, 新建 #streaming-msg]');
+    assert.equal(list.getMessageCount(), 3, '新流式助手应作为实时行进入虚拟列表');
+    assert.equal(container.children.length, 2, '虚拟列表之外只保留测试中的独立用户节点');
     assert.equal(container.children[0].className, 'messages-virtual-list');
     assert.equal(container.children[1], userHi);
-    assert.equal(container.children[2].id, 'streaming-msg');
-    assert.equal(container.children[2].dataset.freshStreamingPlaceholder, 'true');
+    assert.equal(findById(container, 'streaming-msg')?.dataset.freshStreamingPlaceholder, 'true');
 
     // 3) 即使尾部有 status=streaming，但后面已有新发用户气泡（非虚拟舞台作末尾子节点）时，也不得抽离并颠倒顺序
-    container.children[2].remove();
+    const liveStreaming = findById(container, 'streaming-msg');
+    assert.ok(liveStreaming);
+    assert.equal(list.releaseLiveMessage(liveStreaming as unknown as HTMLElement, true), true);
     const streamingThenUser: ChatMessage[] = [
       completedHistory[0],
       { ...completedHistory[1], status: 'streaming' },
@@ -525,30 +801,29 @@ test('detachTailAssistantToLiveFlow 仅允许抽离 status=streaming 尾部助�
     list.setMessages('sess-order', streamingThenUser, { reuseSession: true });
     container.appendChild(userHi);
     ensureStreamingPlaceholderVisible();
-    assert.equal(list.getMessageCount(), 2, '虚拟舞台之后存在新用户气泡时不得把虚拟尾部搬到其后');
+    assert.equal(list.getMessageCount(), 2, '接管尾部流式助手时不得减少虚拟列表条数');
     assert.equal(container.children[1], userHi);
-    assert.equal(container.children[2].id, 'streaming-msg');
+    const adopted = findById(container, 'streaming-msg');
+    assert.ok(adopted, '接管的流式助手仍由虚拟列表挂载');
 
-    // 4) 当 #messages 末尾就是虚拟舞台且最后一条为 status=streaming 时，允许无缝接管为 #streaming-msg 并失效旧快照指纹
-    const { sessionState } = await import('../../src/state');
-    const prevCurrentSessionId = sessionState.currentSessionId;
+    // 4) 跨会话不能接管；同会话再次恢复仍保留原 DOM 与身份。
     try {
       sessionState.currentSessionId = 'other-session';
-      assert.equal(list.detachTailAssistantToLiveFlow(sessionState.currentSessionId), null, '跨会话不得抽离旧会话尾部气泡');
+      assert.equal(list.adoptStreamingTail(sessionState.currentSessionId), null, '跨会话不得接管旧会话尾部气泡');
       sessionState.currentSessionId = 'sess-order';
       container.dataset.renderSnapshotKey = 'stale-key';
-      container.children[2].remove();
+      adopted?.removeAttribute('id');
       userHi.remove();
       ensureStreamingPlaceholderVisible();
-      assert.equal(list.getMessageCount(), 1, '尾部运行中助手消息应被移出虚拟列表交由常规流续写');
-      assert.equal(container.children.length, 2);
-      assert.equal(container.children[1].id, 'streaming-msg');
-      assert.equal(container.children[1].dataset.assistantMessageId, 'a-1');
-      assert.equal(container.dataset.renderSnapshotKey, undefined, '抽离后必须清理旧 renderSnapshotKey');
+      assert.equal(list.getMessageCount(), 2, '原位接管不得改变列表条数');
+      assert.equal(findById(container, 'streaming-msg'), adopted, '应复用虚拟列表内原助手节点');
+      assert.equal(adopted?.dataset.assistantMessageId, 'a-1');
+      assert.equal(container.dataset.renderSnapshotKey, undefined, '接管后必须失效旧快照指纹');
     } finally {
       sessionState.currentSessionId = prevCurrentSessionId;
     }
   } finally {
+    restoreSession?.();
     registerVirtualMessageList(null);
     if (prevDocument) Object.defineProperty(globalThis, 'document', prevDocument);
     else Reflect.deleteProperty(globalThis, 'document');

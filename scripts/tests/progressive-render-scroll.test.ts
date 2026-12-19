@@ -35,6 +35,17 @@ test('用户下滚回到近底区才能恢复跟随，程序化前置位移和�
   assert.equal(intent.following, false);
 });
 
+test('明确上滚即使仍在几何近底区也保留离底意图，下滚回底后清除', () => {
+  const intent = new ProgressiveScrollFollow(1, true);
+  intent.onUserScroll('up', 'wheel_up', 1000, true, 10);
+  assert.equal(intent.following, false);
+  assert.equal(intent.hasUserScrollIntent(), true);
+
+  intent.onUserScroll('down', 'wheel_down', 1000, true, 20);
+  assert.equal(intent.following, true);
+  assert.equal(intent.hasUserScrollIntent(), false);
+});
+
 // 构造决策输入的默认现场：同一会话、同指纹、已渲染完成，用户停在底部。
 function renderContext(overrides: Partial<Parameters<typeof decideMessageRender>[0]> = {}) {
   return {
@@ -55,6 +66,12 @@ test('发完消息后的重绘仍然视为跟随最新消息', () => {
   // 用户主动上滚后自动贴底意图失效，几何位置也不在底部，才允许保留历史阅读位置。
   assert.equal(decideMessageRender(renderContext({ autoScrollPinned: false, nearBottom: false })).followBottom, false);
   assert.equal(decideMessageRender(renderContext({ autoScrollPinned: false, nearBottom: true })).followBottom, true);
+  // 几何位置仍在阈值内时，明确上滚意图必须优先于近底兜底。
+  assert.equal(decideMessageRender(renderContext({
+    autoScrollPinned: false,
+    nearBottom: true,
+    hasUserScrollIntent: true,
+  })).followBottom, false);
 });
 
 test('保留视口模式下用户仍在跟随最新消息时首批直接贴底', () => {

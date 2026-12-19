@@ -16,6 +16,7 @@ import {
 } from './render-performance-policy';
 import {
   beginProgressiveScrollFollow,
+  hasUserScrollIntent,
   isAutoScrollPinned,
   logScrollLandingDebug,
   updateScrollbar,
@@ -102,6 +103,7 @@ export function buildMsgElement(m: ChatMessage): HTMLElement {
   };
   const el = createMsgElement('assistant', '', [], message);
   if (typeof m.messageId === 'string' && m.messageId) el.dataset.assistantMessageId = m.messageId;
+  if (typeof m.assistantItemId === 'string' && m.assistantItemId) el.dataset.assistantItemId = m.assistantItemId;
   const identity = String(m.clientMessageId || m.timestamp || '').trim();
   if (identity) el.dataset.messageIdentity = identity;
   renderAssistantSegments(el.querySelector('.msg-bubble'), message);
@@ -130,6 +132,7 @@ export function renderMessages(messages: ChatMessage[], options: RenderMessagesO
     ? virtualMessageList.getMessageCount() > 0
     : messagesDiv.children.length > 0;
   // 现场状态只采集一次，跳过重绘与滚动模式的判定都由同一个决策入口产出，避免规则出现两份真相。
+  const readingHistory = sameSession && hasUserScrollIntent();
   const renderDecision = decideMessageRender({
     forceRender: options.forceRender === true,
     sameSession,
@@ -138,6 +141,7 @@ export function renderMessages(messages: ChatMessage[], options: RenderMessagesO
     renderComplete: isMessageRenderComplete(sessionId),
     preserveViewport: options.preserveViewport === true,
     autoScrollPinned: isAutoScrollPinned(),
+    hasUserScrollIntent: readingHistory,
     nearBottom: isNearBottom(messagesDiv),
   });
   if (renderDecision.skipRender) {
@@ -235,7 +239,7 @@ export function renderMessages(messages: ChatMessage[], options: RenderMessagesO
   messagesDiv.dataset.renderLastIdentity = virtualMessageList.getLastMessageIdentity();
   setMessageRenderComplete(true);
 
-  beginProgressiveScrollFollow(epoch, initialScrollMode === 'follow-bottom');
+  beginProgressiveScrollFollow(epoch, initialScrollMode === 'follow-bottom', readingHistory);
   updateScrollbar();
   recordCompletionScrollStage(sessionId, 'virtual-render', {
     epoch,

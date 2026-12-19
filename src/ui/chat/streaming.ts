@@ -130,38 +130,46 @@ function ensureBubbleHasPlaceholder(bubble: Element | null): void {
   bubble.appendChild(createStreamingPlaceholder());
 }
 
-function appendNewStreamingMessage(messagesDiv: HTMLElement, assistantMessageId?: string): void {
+function appendNewStreamingMessage(
+  messagesDiv: HTMLElement,
+  assistantMessageId?: string,
+  followBottom = isAutoScrollPinned(),
+  assistantItemId?: string,
+): void {
   const msgEl = createMsgElement('assistant', '');
   msgEl.id = 'streaming-msg';
   // 只有本轮新建节点可以从权威快照补身份。
   msgEl.dataset.freshStreamingPlaceholder = 'true';
   msgEl.dataset.bubbleId = `bubble-${++streamingBubbleSequence}`;
   if (assistantMessageId) msgEl.dataset.assistantMessageId = assistantMessageId;
+  if (assistantItemId) msgEl.dataset.assistantItemId = assistantItemId;
   if (sessionState.currentSessionId) msgEl.dataset.sessionId = sessionState.currentSessionId;
   ensureBubbleHasPlaceholder(msgEl.querySelector('.msg-bubble'));
-  messagesDiv.appendChild(msgEl);
+  const list = getActiveVirtualMessageList();
+  if (list) {
+    const message: ChatMessage = {
+      role: 'assistant',
+      content: '',
+      status: 'streaming',
+      ...(assistantMessageId ? { messageId: assistantMessageId } : {}),
+      ...(sessionState.currentSessionId ? { sessionId: sessionState.currentSessionId } : {}),
+    };
+    list.appendLiveMessage(sessionState.currentSessionId || null, message, msgEl, { followBottom });
+  } else {
+    // 未装配虚拟列表的独立 DOM 场景保留兼容入口。
+    messagesDiv.appendChild(msgEl);
+  }
 }
 
 function adoptLastAssistantAsStreaming(messagesDiv: HTMLElement): boolean {
   let target: HTMLElement | null = null;
-  const lastChild = messagesDiv.lastElementChild;
-  if (lastChild instanceof HTMLElement && lastChild.classList.contains('assistant')) {
-    target = lastChild;
-  } else if (lastChild instanceof HTMLElement && lastChild.classList.contains('messages-virtual-list')) {
-    // 仅当 #messages 末尾就是虚拟舞台（其后没有新发的用户气泡等常规流节点）时，
-    // 才允许把虚拟列表尾部运行中的助手消息移出至尾部常规流作为 #streaming-msg，避免重复气泡。
-    const virtualList = getActiveVirtualMessageList();
-    if (virtualList?.isActive()) {
-      const detached = virtualList.detachTailAssistantToLiveFlow(sessionState.currentSessionId || null);
-      if (detached) {
-        messagesDiv.appendChild(detached);
-        // 尾部流式气泡已移出虚拟舞台，必须失效旧快照指纹，确保终态快照到来时按最新状态重新收敛进虚拟列表。
-        delete messagesDiv.dataset.renderSnapshotKey;
-        messagesDiv.dataset.renderMessageCount = String(virtualList.getMessageCount());
-        messagesDiv.dataset.renderLastIdentity = virtualList.getLastMessageIdentity();
-        target = detached;
-      }
-    }
+  const list = getActiveVirtualMessageList();
+  if (list) {
+    // 虚拟列表原位接管尾部运行中助手，不把节点搬出舞台，也不减少列表条数。
+    target = list.adoptStreamingTail(sessionState.currentSessionId || null);
+  } else {
+    const lastChild = messagesDiv.lastElementChild;
+    if (lastChild instanceof HTMLElement && lastChild.classList.contains('assistant')) target = lastChild;
   }
   if (!target) return false;
   target.id = 'streaming-msg';
@@ -209,7 +217,8 @@ export function startGenerating(source = 'unknown'): void {
       sessionId: sessionState.currentSessionId,
       staleSessionId: existing.dataset.sessionId,
     });
-    existing.remove();
+    const list = getActiveVirtualMessageList();
+    if (!list?.releaseLiveMessage(existing, true)) existing.remove();
   }
   const activeStreaming = document.getElementById('streaming-msg');
   if (sessionState.currentAgent === 'codex') {
@@ -226,11 +235,12 @@ export function startGenerating(source = 'unknown'): void {
   // 用户刚发送新消息启动的新回合绝不能接管历史助手气泡，必须在新用户气泡之后新建 #streaming-msg。
   const allowAdoptTail = source !== 'user_send';
   if (!activeStreaming && messagesDiv && allowAdoptTail && adoptLastAssistantAsStreaming(messagesDiv)) {
-    // 已复用尾部运行中助手消息（含从虚拟列表移出至常规流）作为 #streaming-msg。
+    // 已复用尾部运行中助手消息作为 #streaming-msg；虚拟列表中的节点保持原位。
   } else if (!activeStreaming) {
-    if (messagesDiv) appendNewStreamingMessage(messagesDiv);
+    if (messagesDiv) appendNewStreamingMessage(messagesDiv, undefined, source === 'user_send' || isAutoScrollPinned());
   }
-  scrollToBottom(true);
+  // 用户发送的贴底授权由 appendUserMessage 发出；流式启动本身不重复制造滚动意图。
+  scrollToBottom();
 }
 
 // 独立 Codex turn 开始时封存当前回复，并创建新的流式回复气泡。
@@ -254,6 +264,7 @@ export function startNextStreamingTurn(): void {
   const assistantMessageId = current?.dataset.sessionId === sessionState.currentSessionId
     ? current?.dataset.assistantMessageId : undefined;
   if (current) {
+    getActiveVirtualMessageList()?.releaseLiveMessage(current, false);
     current.removeAttribute('id');
     delete current.dataset.freshStreamingPlaceholder;
     // 一个运行条目可分出多个流式气泡；助手运行身份只留在当前活气泡。
@@ -264,14 +275,14 @@ export function startNextStreamingTurn(): void {
   lastFinalizedBubbleId = null;
   lastFinalizedText = null;
   repeatedFinalizeSkipReported = false;
-  appendNewStreamingMessage(messagesDiv, assistantMessageId);
+  appendNewStreamingMessage(messagesDiv, assistantMessageId, isAutoScrollPinned(), assistantMessageId ? current?.dataset.assistantItemId : undefined);
   logCodexBubbleDebug('after-bubble-switch', {
     assistantCount: messagesDiv.querySelectorAll('.msg.assistant').length,
     hasStreamingMessage: !!document.getElementById('streaming-msg'),
     activeBubbleId: getStreamingBubbleId(),
     domMessages: summarizeDomMessages(messagesDiv),
   });
-  scrollToBottom(true);
+  scrollToBottom();
 }
 
 export function ensureStreamingPlaceholderVisible(): void {
@@ -287,7 +298,13 @@ export function ensureStreamingPlaceholderVisible(): void {
     sendHidden: !!sendBtn?.hidden,
     abortHidden: !!abortBtn?.hidden,
   });
-  const existing = document.getElementById('streaming-msg');
+  let existing = document.getElementById('streaming-msg');
+  if (existing && sessionState.currentSessionId && existing.dataset.sessionId
+    && existing.dataset.sessionId !== sessionState.currentSessionId) {
+    const list = getActiveVirtualMessageList();
+    if (!list?.releaseLiveMessage(existing, true)) existing.remove();
+    existing = null;
+  }
   if (existing) {
     ensureBubbleHasPlaceholder(existing.querySelector('.msg-bubble'));
     return;
@@ -345,8 +362,10 @@ export function finishGenerating(sessionId?: string, source = 'unknown'): void {
       && Array.from(bubble.children).every(child => child.classList.contains('msg-segment-pending') || child.classList.contains('msg-meta-bar'));
     if (removeEmptyPlaceholder) {
       logSessionDebug('stop-debug:remove-empty-placeholder', { ...streamingDebugTarget(), source });
-      streamEl.remove();
+      const list = getActiveVirtualMessageList();
+      if (!list?.releaseLiveMessage(streamEl, true)) streamEl.remove();
     } else {
+      getActiveVirtualMessageList()?.releaseLiveMessage(streamEl, false);
       streamEl.removeAttribute('id');
       delete streamEl.dataset.freshStreamingPlaceholder;
     }
@@ -404,12 +423,10 @@ export function scheduleRender(): void {
 export function appendStreamingTextSegment(text: string): void {
   const bubble = getStreamingBubble();
   if (!bubble || !text) return;
-  const wasAutoScrollPinned = isAutoScrollPinned();
   if (composeState.pendingText) flushRender();
   clearStreamingPlaceholder(bubble);
   bubble.insertBefore(createTextSegmentElement(text, { format: 'user-input-failure' }), bubble.querySelector('.msg-meta-bar'));
-  if (wasAutoScrollPinned) scrollToBottom(true);
-  else scrollToBottom();
+  scrollToBottom();
 }
 
 export function flushRender(): void {
@@ -427,8 +444,7 @@ function flushStreamingMarkdown(finalize: boolean): void {
       pendingTextLength: composeState.pendingText.length,
     }));
   }
-  // 内容增长会暂时拉大距底部距离；先记住用户是否原本停在底部，避免 updateScrollbar 把程序增长误判为用户上滚。
-  const wasAutoScrollPinned = isAutoScrollPinned();
+  // 内容增长后的滚动仍通过公共接口消费已有用户意图，不在流式增量中重新授权贴底。
   const ensureStartedAt = performance.now();
   const textDiv = ensureStreamingTextSegment();
   if (!textDiv) {
@@ -472,11 +488,7 @@ function flushStreamingMarkdown(finalize: boolean): void {
   }
   const markdownRenderMs = performance.now() - renderStartedAt;
   composeState.pendingText = '';
-  if (wasAutoScrollPinned) {
-    scrollToBottom(true);
-  } else {
-    scrollToBottom();
-  }
+  scrollToBottom();
   const totalDurationMs = performance.now() - ensureStartedAt;
   const flushCount = streamingDiagnostics.recordFlush(totalDurationMs);
   if (shouldLogStreamingFlush(totalDurationMs, finalize, flushCount)) {

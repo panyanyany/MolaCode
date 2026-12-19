@@ -92,13 +92,6 @@ function collectUserMessages(messages: HTMLElement | null): OutlineItem[] {
       const id = identity ? `chat-outline-message-${identity}-${messageIndex}` : `chat-outline-idx-${messageIndex}`;
       items.push({ id, text, element: virtualList.getElementByIndex(messageIndex), messageIndex });
     });
-    // 追加尾部常规流中的乐观用户消息（尚未进入虚拟列表快照）。
-    for (const child of Array.from(messages.children)) {
-      if (!(child instanceof HTMLElement) || !child.classList.contains('msg') || !child.classList.contains('user')) continue;
-      const text = getMessageText(child);
-      if (!text) continue;
-      items.push({ id: ensureOutlineId(child), text, element: child });
-    }
     return items;
   }
   return Array.from(messages.querySelectorAll<HTMLElement>('.msg.user'))

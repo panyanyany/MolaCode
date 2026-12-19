@@ -67,6 +67,8 @@ export interface MessageRenderDecisionInput {
   autoScrollPinned: boolean;
   /** 几何近底兜底判定，阈值见 `AUTO_SCROLL_THRESHOLD_PX`。 */
   nearBottom: boolean;
+  /** 明确上滚/定位后即使几何仍近底，也应保留当前视口。 */
+  hasUserScrollIntent?: boolean;
 }
 
 export interface MessageRenderDecision {
@@ -91,7 +93,7 @@ export function decideMessageRender(input: MessageRenderDecisionInput): MessageR
     && input.sameSnapshotKey
     && input.hasChildren
     && input.renderComplete;
-  const followBottom = input.autoScrollPinned || input.nearBottom;
+  const followBottom = input.autoScrollPinned || (input.nearBottom && !input.hasUserScrollIntent);
   // 重建前后的 DOM 不是同一棵树，距底偏移无法表达“跟随最新消息”，必须在首批直接贴底。
   const scrollMode: InitialRenderScrollMode = (!input.preserveViewport || followBottom)
     ? 'follow-bottom'

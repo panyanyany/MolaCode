@@ -77,6 +77,16 @@ async (page) => {
     });
   }, { count, origin, round, appendExtra });
 
+  // 滑块点按和触底下拖都不应撤销跟随，实际向上拖动才改变阅读位置。
+  const dragThumb = dy => page.locator('#custom-scrollbar-thumb').evaluate((thumb, dy) => {
+    thumb.dispatchEvent(new MouseEvent('mousedown', { clientY: 100, bubbles: true }));
+    if (dy) document.dispatchEvent(new MouseEvent('mousemove', { clientY: 100 + dy }));
+    document.dispatchEvent(new MouseEvent('mouseup'));
+  }, dy);
+  await dragThumb(0);
+  await dragThumb(10);
+  assert(await distance() <= 2, '点按和触底下拖应保持贴底');
+
   // Round 1：贴底状态下终态快照带晚到 560px 图片 -> 未变历史节点原样保留，图片加载完仍保持贴底。
   const releaseImage = await holdImage(1);
   try {
@@ -106,6 +116,8 @@ async (page) => {
       offset: anchorWrapper ? Math.round(anchorWrapper.getBoundingClientRect().top - top) : null,
     };
   });
+  await dragThumb(-5);
+  assert(await distance() > 4, '向上拖动滑块应离开底部');
   const box = await root.boundingBox();
   await page.mouse.move(box.x + 40, box.y + box.height / 2);
   await page.mouse.wheel(0, -480);

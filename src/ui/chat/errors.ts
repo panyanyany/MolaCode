@@ -1,7 +1,9 @@
+import { sessionState } from '../../state';
 import { escapeHtml } from '../../utils';
 import { getMessagesDiv } from './dom';
 import { createMsgElement } from './message-element';
 import { isAutoScrollPinned, scrollToBottom } from './scrollbar';
+import { getActiveVirtualMessageList } from './virtual-list-registry';
 import type { AppendErrorOptions, ChatMessage } from './types';
 
 export function appendSystemMessage(message: string | ChatMessage): void {
@@ -12,7 +14,15 @@ export function appendSystemMessage(message: string | ChatMessage): void {
   const normalized = typeof message === 'string'
     ? { role: 'system', content: message }
     : { role: 'system', ...(message || {}) };
-  messagesDiv.appendChild(createMsgElement('system', normalized.content || '', [], normalized));
+  const element = createMsgElement('system', normalized.content || '', [], normalized);
+  const list = getActiveVirtualMessageList();
+  if (list) {
+    list.appendLiveMessage(sessionState.currentSessionId || null, normalized, element, {
+      followBottom: isAutoScrollPinned(),
+    });
+  } else {
+    messagesDiv.appendChild(element);
+  }
   scrollToBottom();
 }
 
@@ -34,14 +44,28 @@ export function appendError(message: string, options: AppendErrorOptions = {}): 
   if (dismissible) {
     const dismissBtn = div.querySelector('.error-dismiss-btn');
     if (dismissBtn) {
-      dismissBtn.addEventListener('click', () => div.remove());
+      dismissBtn.addEventListener('click', () => {
+        const activeList = getActiveVirtualMessageList();
+        if (activeList && activeList.releaseLiveMessage(div, true)) return;
+        div.remove();
+      });
     }
   }
 
-  messagesDiv.appendChild(div);
-  scrollToBottom();
-
-  if (isAutoScrollPinned()) {
-    div.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  const list = getActiveVirtualMessageList();
+  if (list?.isActive()) {
+    const errorMessage: ChatMessage = {
+      role: 'system',
+      content: message,
+      timestamp: new Date().toISOString(),
+    };
+    // 错误提示属于当前已挂载的消息舞台；会话状态暂缺时不能用 null 清空另一会话的视图。
+    const ownerSessionId = list.getSessionId() ?? sessionState.currentSessionId ?? null;
+    list.appendLiveMessage(ownerSessionId, errorMessage, div, {
+      followBottom: isAutoScrollPinned(),
+    });
+  } else {
+    messagesDiv.appendChild(div);
   }
+  scrollToBottom();
 }

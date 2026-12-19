@@ -29,6 +29,14 @@ let consumedHistoryUserIntentGeneration = 0;
 let latestHistoryUserIntentSource: string | null = null;
 let historyUserIntentExpiresAt = 0;
 let lastTouchY: number | null = null;
+let pendingBottom: { epoch: number; frame: number } | null = null;
+
+/** 取消旧帧时一并撤销它的写入权，防止延迟回调覆盖用户滚动。 */
+function cancelPendingBottom(): void {
+  if (!pendingBottom) return;
+  cancelAnimationFrame(pendingBottom.frame);
+  pendingBottom = null;
+}
 
 function recordHistoryUserIntent(source: string): void {
   historyUserIntentGeneration += 1;
@@ -44,9 +52,18 @@ export function isAutoScrollPinned(): boolean {
   return getProgressiveScrollFollow()?.following ?? autoScrollPinned;
 }
 
+/** 明确上滚或显式定位后的视口意图优先于一次性几何近底判定。 */
+export function hasUserScrollIntent(): boolean {
+  return getProgressiveScrollFollow()?.hasUserScrollIntent() ?? false;
+}
+
 /** 首批由重绘决策设定跟随；同一棵消息树的晚到图片也使用该意图。 */
-export function beginProgressiveScrollFollow(epoch: number, followBottom: boolean): ProgressiveScrollFollow {
-  progressiveFollow = new ProgressiveScrollFollow(epoch, followBottom);
+export function beginProgressiveScrollFollow(
+  epoch: number,
+  followBottom: boolean,
+  hasUserScrollIntent = false,
+): ProgressiveScrollFollow {
+  progressiveFollow = new ProgressiveScrollFollow(epoch, followBottom, hasUserScrollIntent && !followBottom);
   autoScrollPinned = followBottom;
   getActiveVirtualMessageList()?.setFollowBottom(followBottom);
   return progressiveFollow;
@@ -130,6 +147,7 @@ export function restoreScrollBookmark(
 }
 
 function recordProgressiveUserScroll(root: HTMLElement, direction: 'up' | 'down', source: string): void {
+  if (direction === 'up') cancelPendingBottom();
   const follow = getProgressiveScrollFollow();
   if (!follow) return;
   const previous = follow.following;
@@ -179,18 +197,42 @@ export function logScrollLandingDebug(
   }
 }
 
+/** 用户发送消息是明确的新内容定位，允许从历史阅读位置切回贴底。 */
+export function requestScrollToBottomFromUserAction(): void {
+  let follow = getProgressiveScrollFollow();
+  // 空白会话可能尚未创建首轮渲染控制器；首次发送时先建立本 epoch 状态，接下来用户上滚才能立即暂停跟随。
+  if (!follow) {
+    follow = new ProgressiveScrollFollow(getRenderEpoch(), true);
+    progressiveFollow = follow;
+  }
+  if (!follow.following) {
+    follow.setFollowing(true, 'user_send');
+    recordFollowChange(follow, false);
+  } else {
+    autoScrollPinned = true;
+    getActiveVirtualMessageList()?.setFollowBottom(true);
+  }
+  scrollToBottom();
+}
+
 export function scrollToBottom(force = false): void {
   const messagesDiv = getMessagesDiv();
   if (!messagesDiv) return;
-  if (!force && !isAutoScrollPinned()) {
+  // force 仅保留旧调用兼容；程序性调用不能覆盖明确上滚/定位意图。
+  if (!isAutoScrollPinned()) {
     updateScrollbar();
     return;
   }
   const scheduledEpoch = getRenderEpoch();
-  const wasFollowing = getProgressiveScrollFollow()?.following;
-  requestAnimationFrame(() => {
-    const follow = getProgressiveScrollFollow();
-    if (scheduledEpoch !== getRenderEpoch() || (wasFollowing && follow?.following === false)) return;
+  // 同帧同轮次的流式 flush / 工具更新只需一条命令；新渲染轮次要替换旧帧，避免旧 epoch 吞掉新请求。
+  if (pendingBottom?.epoch === scheduledEpoch) return;
+  cancelPendingBottom();
+  const request = { epoch: scheduledEpoch, frame: 0 };
+  pendingBottom = request;
+  request.frame = requestAnimationFrame(() => {
+    if (pendingBottom !== request) return;
+    pendingBottom = null;
+    if (scheduledEpoch !== getRenderEpoch() || !isAutoScrollPinned()) return;
     const before = messagesDiv.scrollTop;
     const virtualList = getActiveVirtualMessageList();
     if (virtualList?.isActive()) virtualList.scrollToBottom('auto');
@@ -202,10 +244,6 @@ export function scrollToBottom(force = false): void {
       scrollHeight: messagesDiv.scrollHeight,
       force,
     });
-    if (force && follow && !follow.following) {
-      follow.setFollowing(true, 'forced_bottom');
-      recordFollowChange(follow, false);
-    }
     autoScrollPinned = true;
     updateScrollbar();
     // 贴底写入两帧后复核：若临近行实测高度或晚到图片修正了总高度，这里能看到 scrollHeight 增量与残留距底。
@@ -243,6 +281,7 @@ function onDragStart(e: MouseEvent | TouchEvent): void {
   const scrollbarEl = getScrollbarEl();
   isDragging = true;
   recordHistoryUserIntent(e.type === 'touchstart' ? 'scrollbar_touch_drag' : 'scrollbar_mouse_drag');
+  // 点按或在底部继续下拖没有位移。等 onDragMove 确认上移后再取消滚底并暂停跟随。
   dragStartY = e.type === 'touchstart' ? (e as TouchEvent).touches[0].clientY : (e as MouseEvent).clientY;
   dragStartScrollTop = messagesDiv?.scrollTop ?? 0;
   thumbEl?.classList.add('dragging');

@@ -19,7 +19,6 @@ import { AUTO_SCROLL_THRESHOLD_PX } from './dom';
 import { estimateDeferredMessageHeight } from './deferred-message-policy';
 import { createSingleMessageFingerprint } from './render-performance-policy';
 import {
-  clearLiveTailNodesInContainer,
   createVirtualStageElement,
   findVisibleAnchorRow,
   getMountedElementsInLogicalOrder,
@@ -37,6 +36,7 @@ import {
   resolveLogicalMessageIdentity,
 } from './virtual-message-keys';
 import type { ChatMessage } from './types';
+import { VirtualLiveRows } from './virtual-live-rows';
 
 export { buildMessageKeys, resolveLogicalMessageIdentity };
 
@@ -97,6 +97,8 @@ export class VirtualMessageList {
   private active = false;
   private followOnAppend = true;
   private syncing = false;
+  private measureAgain = false;
+  private readonly live = new VirtualLiveRows();
 
   constructor(private readonly deps: VirtualMessageListDeps) {}
 
@@ -116,31 +118,66 @@ export class VirtualMessageList {
     return this.active && hasDetachedUserMessageRow(this.mountedRows, this.messages, userIdentities);
   }
 
-  /** 仅将当前会话尾部运行中（status === 'streaming'）的助手消息移出至尾部常规流 #streaming-msg，避免重复气泡。 */
-  detachTailAssistantToLiveFlow(expectedSessionId?: string | null): HTMLElement | null {
-    if (!this.isActive() || this.messages.length === 0) return null;
-    if (expectedSessionId !== undefined && this.sessionId !== (expectedSessionId || null)) return null;
-    const lastIndex = this.messages.length - 1;
-    const lastMessage = this.messages[lastIndex];
-    // 已终态（completed / failed / 无 status）的历史回复绝不能被抽离到新消息后面并接管为 #streaming-msg。
-    if (lastMessage?.role !== 'assistant' || lastMessage.status !== 'streaming') return null;
-    const lastKey = this.itemKeys[lastIndex];
-    const mounted = lastKey ? this.mountedRows.get(lastKey) : undefined;
-    const adoptedEl = mounted?.messageEl ?? this.deps.buildMessageElement(lastMessage);
-    if (mounted) {
-      mounted.wrapper.remove();
-      this.mountedRows.delete(lastKey);
-      // 先从 DOM 移除再通知虚拟器清理 elementsCache 与 ResizeObserver，防止残留观察引用。
-      this.virtualizer?.measureElement(null);
+  /** 新输入、追加、流式占位均进入已有舞台；首次发送也从空列表开始。 */
+  appendLiveMessage(
+    sessionId: string | null, message: ChatMessage, element: HTMLElement,
+    options: { beforeStreaming?: boolean; followBottom?: boolean } = {},
+  ): void {
+    const root = this.deps.getScrollElement();
+    if (!root) return;
+    if (!this.isActive() || (this.sessionId && this.sessionId !== sessionId)) {
+      this.setMessages(sessionId, [], { scrollToEnd: false, followOnAppend: options.followBottom ?? true });
     }
-    this.messages = this.messages.slice(0, lastIndex);
-    this.itemKeys = this.itemKeys.slice(0, lastIndex);
-    this.itemFingerprints = this.itemFingerprints.slice(0, lastIndex);
-    if (this.virtualizer) {
-      this.updateVirtualizerOptions();
-      this.syncDom();
+    this.sessionId = sessionId;
+    root.dataset.renderSessionId = sessionId || '';
+    this.followOnAppend = options.followBottom ?? this.followOnAppend;
+    const before = options.beforeStreaming
+      ? this.itemKeys.findIndex(key => this.live.get(key)?.id === 'streaming-msg') : -1;
+    const index = before < 0 ? this.messages.length : before;
+    const key = this.live.insert(element);
+    this.messages.splice(index, 0, { ...message });
+    this.itemKeys.splice(index, 0, key);
+    this.itemFingerprints.splice(index, 0, key);
+    this.commitLiveRows();
+  }
+
+  /** 已恢复的流式行仍由虚拟列表负责测量，只切换内容写入方。 */
+  adoptStreamingTail(sessionId: string | null): HTMLElement | null {
+    if (!this.isActive() || this.sessionId !== sessionId) return null;
+    const index = this.messages.length - 1;
+    const message = this.messages[index];
+    if (message?.role !== 'assistant' || message.status !== 'streaming') return null;
+    const key = this.itemKeys[index];
+    const element = this.getElementByIndex(index) ?? this.deps.buildMessageElement(message);
+    this.live.adopt(key, element);
+    this.commitLiveRows();
+    return element;
+  }
+
+  /** 封存时保留当前内容直到权威快照接管；空占位和可关闭的错误按实际节点删除。 */
+  releaseLiveMessage(element: HTMLElement, remove = false): boolean {
+    const index = this.itemKeys.findIndex(key => this.live.get(key) === element);
+    if (index < 0) return false;
+    if (remove) {
+      this.live.remove(this.itemKeys[index]);
+      this.messages.splice(index, 1);
+      this.itemKeys.splice(index, 1);
+      this.itemFingerprints.splice(index, 1);
+      this.commitLiveRows();
+    } else {
+      this.messages[index] = { ...this.messages[index], status: 'completed' };
     }
-    return adoptedEl;
+    return true;
+  }
+
+  private commitLiveRows(): void {
+    const root = this.deps.getScrollElement();
+    if (!root) return;
+    delete root.dataset.renderSnapshotKey;
+    root.dataset.renderMessageCount = String(this.messages.length);
+    root.dataset.renderLastIdentity = this.getLastMessageIdentity();
+    this.updateVirtualizerOptions();
+    this.syncDom();
   }
 
   /** 返回当前逻辑列表内全部带稳定身份的消息 ID（与原 listRenderedMessageIdentities 语义一致）。 */
@@ -267,13 +304,21 @@ export class VirtualMessageList {
   /** 采集当前视口顶部可见消息的 Item-Key 逻辑锚点，用于跨会话书签恢复而不依赖脆弱的 scrollHeight。 */
   getScrollAnchor(container: HTMLElement | null = this.deps.getScrollElement()): VirtualScrollAnchor | null {
     const anchor = container ? this.getVisibleAnchor(container) : null;
-    return anchor ? { key: anchor.key, offsetTop: anchor.offsetTop } : null;
+    // 重新打开会话时临时键不再存在，书签优先用统一业务键；无稳定身份的活行退回距底偏移。
+    if (!anchor) return null;
+    let key = anchor.key;
+    if (anchor.key.startsWith('live:')) {
+      const persistentKey = buildMessageKeys(this.messages)[anchor.index];
+      if (!persistentKey || persistentKey.startsWith('idx:')) return null;
+      key = persistentKey;
+    }
+    return { key, offsetTop: anchor.offsetTop };
   }
 
   /** 按 Item-Key 逻辑锚点恢复阅读位置；若目标消息存在返回 true，否则返回 false 交由调用方回退。 */
   restoreScrollAnchor(anchor: VirtualScrollAnchor | null | undefined, options: { followBottom?: boolean } = {}): boolean {
     if (!anchor?.key || !this.virtualizer || !this.active) return false;
-    const index = this.itemKeys.indexOf(anchor.key);
+    const index = this.itemKeys.indexOf(this.live.resolve(anchor.key));
     if (index < 0) return false;
     const offsetInfo = this.virtualizer.getOffsetForIndex(index, 'start');
     if (!offsetInfo) return false;
@@ -315,13 +360,11 @@ export class VirtualMessageList {
       if (banner) container.appendChild(banner);
       this.listEl = createVirtualStageElement();
       container.appendChild(this.listEl);
-    } else {
-      clearLiveTailNodesInContainer(container, this.listEl);
     }
 
     this.sessionId = sessionId;
+    this.itemKeys = this.live.reconcile(this.messages, this.itemKeys, nextMessages);
     this.messages = nextMessages.slice();
-    this.itemKeys = buildMessageKeys(this.messages);
     this.itemFingerprints = options.itemFingerprints && options.itemFingerprints.length === this.messages.length
       ? [...options.itemFingerprints]
       : this.messages.map((message) => createSingleMessageFingerprint(message));
@@ -387,7 +430,16 @@ export class VirtualMessageList {
 
     const preserveScroll = options.preserveScroll !== false;
     this.messages = [...toPrepend, ...this.messages];
-    this.itemKeys = buildMessageKeys(this.messages);
+    // 前插不能改变已挂载的本地行键，尤其是仍在接收增量的助手行。
+    const previousKeys = new Set(this.itemKeys);
+    const addedKeys = buildMessageKeys(toPrepend).map(key => {
+      let unique = key;
+      while (previousKeys.has(unique)) unique += '#older';
+      previousKeys.add(unique);
+      return unique;
+    });
+    this.itemKeys = [...addedKeys, ...this.itemKeys];
+    this.live.prepend(toPrepend.length);
     this.itemFingerprints = [
       ...toPrepend.map((message) => createSingleMessageFingerprint(message)),
       ...this.itemFingerprints,
@@ -411,6 +463,7 @@ export class VirtualMessageList {
   }
 
   private teardownStageOnly(): void {
+    this.live.reset();
     this.pendingScrollReady = null;
     this.unmountVirtualizer?.();
     this.unmountVirtualizer = null;
@@ -445,13 +498,14 @@ export class VirtualMessageList {
       anchorTo: 'end' as const,
       followOnAppend: this.followOnAppend,
       scrollEndThreshold: this.followOnAppend ? AUTO_SCROLL_THRESHOLD_PX : -1,
-      rangeExtractor: (range: Range) => mergePinnedAssistantIndexes(
+      rangeExtractor: (range: Range) => this.live.includeLive(mergePinnedAssistantIndexes(
         defaultRangeExtractor(range),
         this.messages,
         this.pinnedAssistantIds,
-      ),
+      ), this.itemKeys),
       onChange: () => {
-        if (!this.syncing) this.syncDom();
+        if (this.syncing) this.measureAgain = true;
+        else this.syncDom();
       },
     };
   }
@@ -471,17 +525,23 @@ export class VirtualMessageList {
   /** 将虚拟器当前可见窗口同步到 DOM：委托 virtual-message-dom 执行批量卸载、原位替换与新增挂载。 */
   syncDom(): void {
     if (!this.virtualizer || !this.listEl || !this.active) return;
+    if (this.syncing) return;
     this.syncing = true;
     try {
-      reconcileVirtualRows({
-        virtualizer: this.virtualizer,
-        listEl: this.listEl,
-        virtualItems: this.virtualizer.getVirtualItems(),
-        messages: this.messages,
-        itemFingerprints: this.itemFingerprints,
-        mountedRows: this.mountedRows,
-        buildMessageElement: this.deps.buildMessageElement,
-      });
+      // 首次挂载时测量会在本次协调中同步回调；同帧补齐舞台高度和后续行偏移。
+      do {
+        this.measureAgain = false;
+        reconcileVirtualRows({
+          virtualizer: this.virtualizer,
+          listEl: this.listEl,
+          virtualItems: this.virtualizer.getVirtualItems(),
+          messages: this.messages,
+          itemFingerprints: this.itemFingerprints,
+          mountedRows: this.mountedRows,
+          buildMessageElement: this.deps.buildMessageElement,
+          getLiveElement: key => this.live.get(key),
+        });
+      } while (this.measureAgain);
     } finally {
       this.syncing = false;
     }

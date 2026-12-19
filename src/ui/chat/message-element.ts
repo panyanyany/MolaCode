@@ -9,7 +9,8 @@ import { getMessagesDiv } from './dom';
 import { renderMarkdown } from './markdown';
 import { renderPlaintextFilePaths } from '../files/path-markup';
 import { stampMessageFileContext } from '../files/current-context';
-import { scrollToBottom } from './scrollbar';
+import { requestScrollToBottomFromUserAction } from './scrollbar';
+import { getActiveVirtualMessageList } from './virtual-list-registry';
 import type { ChatMessage, MessageRole } from './types';
 
 function normalizeOutlineText(text: string): string {
@@ -180,13 +181,28 @@ export function appendUserMessage(text: string, attachments: unknown[] = [], mes
   const welcome = messagesDiv.querySelector('.welcome-msg');
   if (welcome) welcome.remove();
   const element = createMsgElement('user', text, attachments, message);
+  const liveMessage: ChatMessage = {
+    ...(message || {}),
+    role: 'user',
+    content: text,
+    attachments,
+  };
   // steer 显式消费状态层的插入决定；未传 placement 的旧调用保持原有行为。
   // 错误示范：steer 在这里独立判断 DOM 会与缓存顺序分叉，随后重绘丢失回复前缀。
-  const streamingBubble = document.getElementById('streaming-msg');
-  if ((placement?.beforeStreaming ?? true) && streamingBubble && streamingBubble.parentElement === messagesDiv) {
-    messagesDiv.insertBefore(element, streamingBubble);
+  const list = getActiveVirtualMessageList();
+  if (list) {
+    list.appendLiveMessage(sessionState.currentSessionId || null, liveMessage, element, {
+      beforeStreaming: placement?.beforeStreaming ?? true,
+      followBottom: true,
+    });
   } else {
-    messagesDiv.appendChild(element);
+    const streamingBubble = document.getElementById('streaming-msg');
+    if ((placement?.beforeStreaming ?? true) && streamingBubble && streamingBubble.parentElement === messagesDiv) {
+      messagesDiv.insertBefore(element, streamingBubble);
+    } else {
+      messagesDiv.appendChild(element);
+    }
   }
-  scrollToBottom(true);
+  // 用户主动发送是明确的贴底意图；滚动接口会统一委托给虚拟列表。
+  requestScrollToBottomFromUserAction();
 }

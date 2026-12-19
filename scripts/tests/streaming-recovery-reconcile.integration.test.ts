@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import type { ChatMessage } from '../../src/ui/chat/types';
 
 /** 创建最小 DOM 环境，模拟真实 #streaming-msg 占位、内容切换与会话归属校验。 */
 function createDomHarness(initialSessionId: string) {
@@ -517,5 +518,52 @@ test('跨会话 #streaming-msg 归属校验与非当前会话终态/清空游标
     });
     handleServerMessage({ type: 'session_cleared', sessionId });
     assert.deepEqual(captureMessageHandlerCheckpoint().streamingCursors, []);
+  });
+});
+
+test('重连恢复补回助手消息与运行条目身份，使多子回合终态首段复用活气泡行键', async () => {
+  const sessionId = 'recovered-assistant-identity-session';
+  await withHandlerHarness(sessionId, async ({ dom, sessionState, handleServerMessage }) => {
+    const runtimeId = 'rt-recovered';
+    const messageId = 'msg-before-reconnect';
+    const assistantItemId = `${runtimeId}:assistant`;
+
+    // 假定 assistant_started 已在断线期间丢失，resume_generating 是恢复身份的唯一来源。
+    handleServerMessage({
+      type: 'resume_generating',
+      sessionId,
+      runtimeId,
+      streamSeq: 12,
+      messageId,
+      assistantItemId,
+      segments: [{ type: 'text', text: '第一子回合正文' }],
+    });
+
+    assert.equal(dom.streamingEl.dataset.assistantMessageId, messageId);
+    assert.equal(dom.streamingEl.dataset.assistantItemId, assistantItemId);
+    const cached = sessionState.sessionCache.get(sessionId)?.snapshot.messages.at(-1);
+    assert.equal(cached?.messageId, messageId);
+    assert.equal(cached?.assistantItemId, assistantItemId);
+
+    // 用恢复后的活气泡作为虚拟实时行，模拟服务端终态将同一运行条目拆成多个助手消息。
+    const { VirtualLiveRows } = await import('../../src/ui/chat/virtual-live-rows');
+    const rows = new VirtualLiveRows();
+    const earlierLiveEl = { dataset: { assistantItemId } } as unknown as HTMLElement;
+    const earlierLiveKey = rows.insert(earlierLiveEl);
+    const resumedLiveKey = rows.insert(dom.streamingEl as unknown as HTMLElement);
+    const previous = [
+      { role: 'user', clientMessageId: 'client-request', content: '请求', timestamp: '2026-12-18T10:00:00.000Z' },
+      { role: 'assistant', messageId: 'msg-earlier-turn', assistantItemId, content: '前一子回合正文', status: 'streaming' },
+      { role: 'assistant', messageId, assistantItemId, content: '第一子回合正文', status: 'streaming' },
+    ] as ChatMessage[];
+    const incoming = [
+      previous[0],
+      { role: 'assistant', messageId: 'terminal-part-1', assistantItemId: `${assistantItemId}:0`, content: '第一子回合正文', status: 'completed' },
+      { role: 'assistant', messageId: 'terminal-part-2', assistantItemId: `${assistantItemId}:1`, content: '第二子回合正文', status: 'completed' },
+    ] as ChatMessage[];
+
+    const keys = rows.reconcile(previous, ['request-row', earlierLiveKey, resumedLiveKey], incoming);
+    assert.equal(keys[1], earlierLiveKey, '终态前段必须复用原活气泡行键');
+    assert.equal(keys[2], resumedLiveKey, '终态末段必须复用重连恢复后的活气泡行键');
   });
 });

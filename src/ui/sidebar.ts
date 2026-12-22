@@ -1,6 +1,7 @@
 // === Sidebar UI ===
 // Session/project list rendering, sidebar open/close/swipe/resize, width helpers
 
+import { compareSearchMatches, findSearchMatch, renderSearchText, type SearchMatch } from './search-match';
 import { send } from '../ws/connection';
 import { requestSessionPreviewIntent } from '../ws/handlers';
 import { createSessionTitleEditor } from './session-title-editor';
@@ -123,11 +124,22 @@ export function setProjectSearchQuery(value: unknown): void {
   renderSessionList();
 }
 
-/** 按项目名子串过滤（大小写不敏感）；空查询返回原列表。 */
-export function filterProjectsByName<T extends { name?: unknown }>(projects: T[], query: string): T[] {
-  const normalized = String(query || '').trim().toLowerCase();
+/** 旧项目配置可能缺少名称，搜索和展示使用同一份文字。 */
+function projectDisplayName(project: { name?: unknown }): string {
+  return String(project.name ?? '');
+}
+
+/** 项目过滤时同时记录原文命中位置，不改动项目数据或用户保存的排序。 */
+export function filterProjectsByName<T extends { name?: unknown }>(
+  projects: T[], query: string, hits = new Map<T, SearchMatch>(),
+): T[] {
+  const normalized = query.trim();
   if (!normalized) return projects;
-  return projects.filter((project) => String((project as any)?.name || '').toLowerCase().includes(normalized));
+  return projects.filter(project => {
+    const hit = findSearchMatch(projectDisplayName(project), normalized);
+    if (hit) hits.set(project, hit);
+    return !!hit;
+  });
 }
 
 // --- Lazy DOM helpers ---
@@ -407,6 +419,7 @@ function buildSessionItem(session: any): HTMLElement {
 }
 
 function renderProjectGroup(project: any, groupSessions: any[], container: DocumentFragment | HTMLElement, timestampCache: Map<string, number>, sortMode: SidebarSortMode): void {
+  const name = projectDisplayName(project);
   const containsCurrentSession = groupSessions.some((session) => session.id === sessionState.currentSessionId);
   const isCollapsed = collapsedProjects.has(project.id);
   const isPinnedInUpdatedMode = sortMode === 'updated' && Boolean(project.pinned);
@@ -432,7 +445,7 @@ function renderProjectGroup(project: any, groupSessions: any[], container: Docum
   header.setAttribute('role', 'group');
   header.dataset.projectId = project.id;
   header.setAttribute('aria-expanded', String(!isCollapsed));
-  header.setAttribute('aria-label', `${project.name}，${groupSessions.length} 个会话${flaggedCount ? `，该项目有 ${flaggedCount} 个已标记会话` : ''}${isPinnedInUpdatedMode ? '，已置顶' : ''}`);
+  header.setAttribute('aria-label', `${name}，${groupSessions.length} 个会话${flaggedCount ? `，该项目有 ${flaggedCount} 个已标记会话` : ''}${isPinnedInUpdatedMode ? '，已置顶' : ''}`);
 
   const main = document.createElement('div');
   main.className = 'project-group-main';
@@ -441,7 +454,7 @@ function renderProjectGroup(project: any, groupSessions: any[], container: Docum
   chevron.className = 'project-group-chevron';
   chevron.type = 'button';
   chevron.setAttribute('aria-expanded', String(!isCollapsed));
-  chevron.setAttribute('aria-label', `${isCollapsed ? '展开' : '收起'}项目：${project.name}`);
+  chevron.setAttribute('aria-label', `${isCollapsed ? '展开' : '收起'}项目：${name}`);
   chevron.textContent = '▸';
 
   const copy = document.createElement('div');
@@ -449,8 +462,8 @@ function renderProjectGroup(project: any, groupSessions: any[], container: Docum
 
   const nameSpan = document.createElement('span');
   nameSpan.className = 'project-group-name';
-  nameSpan.textContent = project.name;
-  nameSpan.title = project.name;
+  renderSearchText(nameSpan, name, projectSearchQuery);
+  nameSpan.title = name;
 
   const pathLine = document.createElement('div');
   pathLine.className = 'project-group-path';
@@ -679,7 +692,8 @@ export function updateSessionUnreadPresentation(sessionId: string, hasUnread: bo
 function renderSessionListContent(sessionList: HTMLElement): void {
   // 项目名搜索：命中项目的会话随项目保留，未命中项目及无项目会话隐藏。
   const allProjects = _getProjects?.() || [];
-  const projects = filterProjectsByName(allProjects, projectSearchQuery);
+  const hits = new Map<object, SearchMatch>();
+  const projects = filterProjectsByName(allProjects, projectSearchQuery, hits);
   const searching = projectSearchQuery.length > 0;
   const savedScrollTop = sessionList.scrollTop;
   sessionList.innerHTML = '';
@@ -742,7 +756,8 @@ function renderSessionListContent(sessionList: HTMLElement): void {
   }));
 
   const mode = getSidebarSortMode();
-  groupEntries.sort((a, b) => compareProjectGroups(a, b, mode));
+  groupEntries.sort((a, b) => compareSearchMatches(hits.get(a.project), hits.get(b.project))
+    || compareProjectGroups(a, b, mode));
 
   for (const entry of groupEntries) {
     renderProjectGroup(entry.project, entry.groupSessions, listFragment, sessionTimestampCache, mode);

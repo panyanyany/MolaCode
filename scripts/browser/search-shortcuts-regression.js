@@ -3,8 +3,10 @@ async (page) => {
   page.setDefaultTimeout(6500);
   const errors = [], sent = [];
   page.on('pageerror', error => errors.push(error.message));
-  const text = '正文'.repeat(35) + 'Build 测试';
-  const projects = ['Alpha Demo', 'Beta Demo', 'Omega'].map(name => ({ id: name, name, path: '/tmp/' + name }));
+  const text = '正文'.repeat(35) + '🚀提交所有修改并推送 Build 测试 原文…目标' + ' 尾部原文'.repeat(12);
+  const projects = ['Alpha Demo', 'Beta Demo', 'Omega', '提交工具', 'TJ 工作台', '提取结果', 'İTJ 工作台', 'ababa']
+    .map(name => ({ id: name, name, path: '/tmp/' + name }));
+  projects.push({ id: 'missing-name', path: '/tmp/missing-name' });
   let pushQuickConfig;
   await page.routeWebSocket('**/*', socket => {
     const server = socket.connectToServer();
@@ -16,6 +18,8 @@ async (page) => {
         pushQuickConfig = config => reply({ type: 'quick_messages_config', groups: config.groups, items: config.items });
         reply({ type: 'quick_messages_config', groups: [{ id: 'tools', name: '工具' }], items: [
           { id: 'normal', text: '日常用语' }, { id: 'long', text, groupId: 'tools' },
+          { id: 'literal', text: '提交 TJ 服务再提交', groupId: 'tools' },
+          { id: 'overlap', text: 'ababa', groupId: 'tools' },
           { id: 'send', text: '直接发出', immediateSend: true, groupId: 'tools' },
         ] });
       }
@@ -77,6 +81,20 @@ async (page) => {
   await press('Control+k');
   await project.waitFor();
   check(await focused(project), '项目搜索未聚焦');
+  // 原文匹配优先，拼音高亮必须落在连续汉字上。
+  await project.fill('TJ');
+  const projectMarks = page.getByRole('group', { name: /^(提交工具|TJ 工作台|提取结果)，/ }).getByRole('mark');
+  check((await projectMarks.allTextContents()).join('|') === 'TJ|提交', '项目原文优先或高亮范围错误');
+  check(!await button(/项目：提取结果/).count(), '项目拼音错误跳字');
+  await project.fill('tijiao');
+  check((await projectMarks.allTextContents()).join('|') === '提交', '项目全拼未高亮');
+  await project.fill('tj');
+  const dottedIProject = page.getByRole('group', { name: /^İTJ 工作台，/ }).getByRole('mark');
+  check((await dottedIProject.allTextContents()).join('|') === 'TJ', 'İ 前缀后的项目命中偏移或高亮文本错误');
+  await project.fill('aba');
+  const overlappingProject = page.getByRole('group', { name: /^ababa，/ }).getByRole('mark');
+  check((await overlappingProject.allTextContents()).join('|') === 'ababa'
+    && await overlappingProject.count() === 1, '项目 ababa 的重叠命中没有合并为单个高亮');
   await project.fill('demo');
   const names = await page.getByRole('group', { name: /Demo，/ }).evaluateAll(rows => rows.map(el => el.getAttribute('aria-label').split('，')[0]));
   check(names.length === 2 && !await button(/项目：Omega/).count(), '项目过滤范围有误');
@@ -177,6 +195,26 @@ async (page) => {
   await quick.waitFor();
   check(await focused(quick), '快捷消息搜索未聚焦');
   check(await quickId() === 'normal', '主动打开快捷搜索后未默认选中首项');
+  await quick.fill('aba');
+  const overlappingQuick = button(/工具.*ababa/).getByRole('mark');
+  check((await overlappingQuick.allTextContents()).join('|') === 'ababa'
+    && await overlappingQuick.count() === 1, '快捷消息 ababa 的重叠命中没有合并为单个高亮');
+  await quick.fill('tj');
+  check(await quickId() === 'literal', '快捷消息原文命中未排在拼音前面');
+  const mixedMarks = button(/提交 TJ 服务再提交/).getByRole('mark');
+  check((await mixedMarks.allTextContents()).join('|') === '提交|TJ|提交', '同一条消息中的重复或混合命中没有全部高亮');
+  const longChip = button(/工具.*提交所有修改/);
+  check(await longChip.getByRole('mark').textContent() === '提交', '长消息预览未高亮拼音对应的原文');
+  await quick.fill('TIJIAO');
+  check(await quickId() === 'long' && await longChip.getByRole('mark').textContent() === '提交', '全拼未选中长消息');
+  await quick.fill('…');
+  const clipped = button(/工具.*原文.*目标/);
+  check((await clipped.getByRole('mark').allTextContents()).join('|') === '…'
+    && await clipped.evaluate(el => el.querySelector('mark').previousSibling.textContent.endsWith('原文')
+      && el.lastChild.textContent.endsWith('…')),
+  '只应高亮原文省略号，预览末尾的省略号应保留为普通文本');
+  await quick.fill('提交');
+  check(await longChip.getByRole('mark').textContent() === '提交', '原文匹配未高亮');
   await quick.fill('找不到的文本');
   await press('Enter');
   check(await focused(quick) && await input.inputValue() === '保留草稿', '无结果时误操作');
@@ -187,7 +225,7 @@ async (page) => {
   check(await page.locator('#quick-message-panel').isHidden() && await focused(input)
     && await input.inputValue() === '保留草稿', '快捷搜索 Tab 后 Esc 未关闭面板、恢复输入焦点或保留草稿');
   await press('Control+p');
-  await quick.fill('build');
+  await quick.fill('tjsy');
   await page.keyboard.down('Enter');
   await page.keyboard.down('Enter');
   await page.keyboard.up('Enter');
@@ -197,8 +235,9 @@ async (page) => {
   await page.getByRole('button', { name: '工具', exact: true }).click();
   const immediate = button(/直接发出/);
   check(await immediate.innerText() === '直接发出', '分组列表多出发送提示');
-  await quick.fill('直接发出');
+  await quick.fill('zjfc');
   await button(/工具.*直接发出/).waitFor();
+  check(await immediate.getByRole('mark').textContent() === '直接发出', '红底消息未高亮');
   const style = await immediate.evaluate(el => ({
     body: el.innerText, title: el.title, description: el.getAttribute('aria-description'),
     background: getComputedStyle(el).backgroundColor,

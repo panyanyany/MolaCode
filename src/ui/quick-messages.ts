@@ -1,4 +1,12 @@
 import {
+  compareSearchMatches,
+  findSearchMatch,
+  renderSearchText,
+  searchHighlightRanges,
+  type SearchHighlightRange,
+  type SearchMatch,
+} from './search-match';
+import {
   DEFAULT_QUICK_MESSAGE_GROUP_ID,
   DEFAULT_QUICK_MESSAGE_GROUP_NAME,
   QuickMessageConfig,
@@ -97,18 +105,29 @@ export function getQuickMessageSearchResult(
   item: { text: string; groupId: string | null },
   group: string | null,
   normalizedQuery: string,
-): { preview: string } | null {
+): { preview: string; match?: SearchMatch; ranges?: SearchHighlightRange[] } | null {
   if (!normalizedQuery) {
     if ((item.groupId || null) !== group) return null;
     return { preview: item.text.slice(0, 50) + (item.text.length > 50 ? '…' : '') };
   }
 
-  const matchIndex = item.text.toLowerCase().indexOf(normalizedQuery);
-  if (matchIndex < 0) return null;
-  const start = Math.max(0, matchIndex - 12);
-  const end = start + 50;
+  const hit = findSearchMatch(item.text, normalizedQuery);
+  if (!hit) return null;
+  // 省略号也占一个字符。把原文位置移到预览中，并避免在代理对中间裁切。
+  let start = Math.max(0, hit.start - 12);
+  if (/[\uDC00-\uDFFF]/.test(item.text.charAt(start))) start--;
+  let end = Math.max(start + 50, hit.end);
+  if (/[\uDC00-\uDFFF]/.test(item.text.charAt(end))) end++;
+  end = Math.min(item.text.length, end);
+  const prefix = start ? '…' : '';
+  const shift = prefix.length - start;
+  const preview = prefix + item.text.slice(start, end) + (end < item.text.length ? '…' : '');
+  const ranges = searchHighlightRanges(item.text, normalizedQuery, { start, end })
+    .map((range) => ({ start: range.start + shift, end: range.end + shift }));
   return {
-    preview: (start ? '…' : '') + item.text.slice(start, end) + (end < item.text.length ? '…' : ''),
+    preview,
+    match: { ...hit, start: hit.start + shift, end: hit.end + shift },
+    ranges,
   };
 }
 
@@ -335,8 +354,8 @@ export function createQuickMessagesController(options: QuickMessagesControllerOp
     const query = options.search?.value.trim().toLowerCase() || '';
     const visibleItems = config.items.flatMap((item) => {
       const result = getQuickMessageSearchResult(item, currentGroupId, query);
-      return result ? [{ item, preview: result.preview }] : [];
-    });
+      return result ? [{ item, ...result }] : [];
+    }).sort((a, b) => compareSearchMatches(a.match, b.match));
     if (visibleItems.length === 0) {
       const empty = document.createElement('div');
       empty.className = 'quick-message-empty';
@@ -347,7 +366,7 @@ export function createQuickMessagesController(options: QuickMessagesControllerOp
       return;
     }
 
-    visibleItems.forEach(({ item, preview }) => {
+    visibleItems.forEach(({ item, preview, ranges }) => {
       const row = document.createElement('div');
       row.className = 'quick-message-item';
 
@@ -355,7 +374,7 @@ export function createQuickMessagesController(options: QuickMessagesControllerOp
       chip.type = 'button';
       chip.className = `quick-message-chip${item.immediateSend ? ' immediate-send' : ''}`;
       chip.setAttribute('data-quick-id', item.id);
-      chip.textContent = preview;
+      renderSearchText(chip, preview, query, ranges);
       // 搜索时只补充分组名。立即发送由红底区分，读屏说明独立于正文。
       if (query) {
         const label = document.createElement('span');

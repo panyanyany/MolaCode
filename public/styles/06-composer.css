@@ -334,6 +334,17 @@
   font-size: 12px;
   color: var(--text-muted);
 }
+/* 命中词独立着色，保留条目的红底与键盘选择轮廓。 */
+.quick-message-chip:has(mark.search-match), .project-group-name:has(mark.search-match) {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+mark.search-match {
+  background: #ffe197;
+  color: #392800;
+  border-radius: 3px;
+  box-decoration-break: clone;
+}
 .quick-message-chip.search-result-active, .project-group-header.search-result-active {
   outline: 2px solid var(--accent);
   outline-offset: -2px;

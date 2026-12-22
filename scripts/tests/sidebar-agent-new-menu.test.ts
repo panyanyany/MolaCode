@@ -81,3 +81,12 @@ test('Antigravity 的会话和项目菜单使用同一个本地图标', async ()
   const icon = await readFile(new URL('../../public/assets/icons/agy.svg', import.meta.url), 'utf8');
   assert.match(icon, /^<svg\b[^>]*\bviewBox="0 0 180 180"/);
 });
+
+test('项目过滤保留原文和连续拼音结果，清空时项目顺序及内容不变', async () => {
+  const { filterProjectsByName } = await import('../../src/ui/sidebar');
+  const projects = ['添加', '提取结果', '提交所有修改', 'TJ 服务'].map(name => ({ name }));
+  assert.deepEqual(filterProjectsByName(projects, ' TJ ').map(p => p.name), ['添加', '提交所有修改', 'TJ 服务']);
+  assert.deepEqual(filterProjectsByName(projects, 'tijiao'), [projects[2]]);
+  assert.equal(filterProjectsByName(projects, ''), projects);
+  assert.equal(projects[0].name, '添加');
+});

@@ -294,6 +294,8 @@ export function focusProjectGroup(projectId: string, options: any = {}): boolean
     target = findProjectGroupElement(projectId);
   }
   if (!target) return false;
+  // 键盘定位后可继续用 Tab 选择会话，不让焦点停在已收起的搜索框。
+  if (options.focusHeader) target.querySelector<HTMLButtonElement>('.project-group-chevron')?.focus({ preventScroll: true });
 
   requestAnimationFrame(() => {
     target.scrollIntoView({ block: 'nearest', behavior: options.instant ? 'auto' : 'smooth' });

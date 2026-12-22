@@ -362,5 +362,9 @@ export function bindComposerUi(options: ComposerBindingsOptions) {
 
   options.quickMessagesController.render();
   options.voiceInputController.updateButton();
-  return { sessionControls, openSkills };
+  /** 快捷键和鼠标入口共用工具栏面板互斥规则。 */
+  function prepareSearchPanels(quick: boolean) {
+    panelCoordinator.closeOthers(quick ? 'quickMessages' : 'projectSearch');
+  }
+  return { sessionControls, openSkills, prepareSearchPanels };
 }

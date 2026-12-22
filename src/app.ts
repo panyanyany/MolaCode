@@ -11,6 +11,7 @@ import { sendRuntimeSteeringMessage } from './ui/codex-steering';
 import { recordTraffic } from './diagnostics/session-recorder';
 import { createSessionDiagnosticsRuntime } from './diagnostics/session-diagnostics-runtime';
 import { captureTrafficRuntimeState } from './diagnostics/recording-runtime-state';
+import { setupSearchShortcuts } from './ui/search-shortcuts';
 import { setupSidebarToolbar } from './ui/sidebar-toolbar';
 import { setupChatFileWorkspace } from './ui/files/integration';
 import { setProjects as setSharedProjects } from './state';
@@ -362,6 +363,7 @@ let loginAttemptToken = 0;
 let loginTimeoutId = null;
 let composerUi: {
   openSkills: (query?: string) => void;
+  prepareSearchPanels: (quick: boolean) => void;
   sessionControls: {
     update: () => void;
     applyServerReasoningEffort: (sessionId: string | null, effort: string | null) => boolean;
@@ -557,6 +559,7 @@ const quickMessagesController = createQuickMessagesController({
   showToast: (message) => showToast(message),
   panel: quickMessagePanel,
   list: quickMessageList,
+  search: $('#quick-message-search'),
   toggle: quickMessageToggle,
   saveButton: saveQuickMessageBtn,
   groupTabs: quickMessageGroupTabs,
@@ -1735,10 +1738,18 @@ setupSidebarHandlers({
   getVisibleSessions: () => getVisibleSessions(),
   openGitPanel: () => openGitPanel('status'),
 });
-setupSidebarToolbar({
+const setProjectSearch = setupSidebarToolbar({
   onSearchChange: setProjectSearchQuery,
   onSortChange: renderSessionList,
   showMenu: showSidebarContextMenu,
+});
+setupSearchShortcuts({
+  setProjectSearch,
+  focusProject: id => focusProjectGroup(id, { focusHeader: true }),
+  preparePanels: composerUi.prepareSearchPanels,
+  setQuickSearch: quickMessagesController.setPanelOpen,
+  showSidebar: openSidebar,
+  hideSidebar: closeSidebar,
 });
 setupSettingsHandlers({
   getLoginOverlay: () => loginOverlay,

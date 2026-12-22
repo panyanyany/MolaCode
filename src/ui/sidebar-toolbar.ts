@@ -1,3 +1,4 @@
+import { describeSearchShortcut } from './search-shortcuts';
 import { getSidebarSortMode, SIDEBAR_SORT_STORAGE_KEY, type SidebarSortMode } from './sidebar-ordering';
 
 type MenuItem = { label: string; action: () => void };
@@ -7,12 +8,13 @@ export function setupSidebarToolbar(options: {
   onSearchChange: (query: string) => void;
   onSortChange: () => void;
   showMenu: (anchor: HTMLElement, items: MenuItem[]) => void;
-}): void {
+}) {
   const toolbar = document.getElementById('sidebar-toolbar')!;
   const toggle = document.getElementById('sidebar-search-toggle')!;
   const input = document.getElementById('project-search-input') as HTMLInputElement;
   const settings = document.getElementById('sidebar-settings-btn')!;
   const actions = document.getElementById('sidebar-toolbar-actions')!;
+  const title = describeSearchShortcut(toggle, '搜索项目', 'K');
   /** 点击图标和 Escape 共用同一收起路径与焦点恢复规则。 */
   const setSearching = (expanded: boolean) => {
     input.hidden = !expanded;
@@ -20,7 +22,7 @@ export function setupSidebarToolbar(options: {
     toolbar.classList.toggle('is-searching', expanded);
     toggle.setAttribute('aria-expanded', String(expanded));
     toggle.setAttribute('aria-label', expanded ? '收起项目搜索' : '搜索项目');
-    toggle.title = expanded ? '收起项目搜索' : '搜索项目';
+    toggle.title = expanded ? '收起项目搜索' : title;
     if (expanded) input.focus();
     else {
       input.value = '';
@@ -30,6 +32,7 @@ export function setupSidebarToolbar(options: {
   };
   toggle.addEventListener('click', () => setSearching(input.hidden));
   input.addEventListener('input', () => options.onSearchChange(input.value));
+  // 作为无 search-shortcuts 装配环境的兼容兜底；正常页面由共享入口在捕获阶段先处理。
   toolbar.addEventListener('keydown', (event) => {
     if (event.key !== 'Escape') return;
     event.preventDefault();
@@ -52,4 +55,5 @@ export function setupSidebarToolbar(options: {
   window.addEventListener('storage', (event) => {
     if (event.key === SIDEBAR_SORT_STORAGE_KEY || event.key === null) options.onSortChange();
   });
+  return setSearching;
 }

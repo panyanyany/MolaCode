@@ -13,6 +13,7 @@ const suites = {
   'quota-recovery-regression.js': ['session-traffic-fixture.ts', 8127],
   'session-tool-details-export-regression.js': ['session-traffic-fixture.ts', 8127],
   'skill-composer-regression.js': ['session-traffic-fixture.ts', 8127],
+  'search-shortcuts-regression.js': ['session-traffic-fixture.ts', 8127],
   'files-media-regression.js': ['files-maintenance-fixture.ts', 8135],
   'files-maintenance-regression.js': ['files-maintenance-fixture.ts', 8135],
   'files-review-regression.js': ['files-maintenance-fixture.ts', 8135],

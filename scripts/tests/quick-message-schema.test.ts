@@ -307,7 +307,11 @@ test('首页拒绝快捷消息立即发送时保留草稿，普通填入和合�
   ] });
   controller.setPanelOpen(true);
 
-  list.children[0].children[0].click();
+  const immediate = list.children[0].children[0];
+  assert.equal(immediate.textContent, '立即消息');
+  assert.equal(immediate.title, '立即消息');
+  assert.match(immediate.className, /immediate-send/);
+  immediate.click();
   assert.equal(input.value, '原草稿');
   assert.equal(sendMessage.mock.callCount(), 0);
 

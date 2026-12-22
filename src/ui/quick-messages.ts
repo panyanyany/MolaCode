@@ -25,6 +25,7 @@ type QuickMessagesControllerOptions = {
   showToast: (message: string) => void;
   panel: HTMLElement | null;
   list: HTMLElement | null;
+  search?: HTMLInputElement;
   toggle: HTMLElement | null;
   saveButton: HTMLButtonElement | null;
   groupTabs: HTMLElement | null;
@@ -89,6 +90,26 @@ function hasExplicitQuickMessageConfigPayload(payload: any): boolean {
   return Array.isArray(payload)
     || Array.isArray(payload?.items)
     || Array.isArray(payload?.groups);
+}
+
+/** 单次全文匹配同时决定可见性和预览位置；空查询仍只显示当前分组。 */
+export function getQuickMessageSearchResult(
+  item: { text: string; groupId: string | null },
+  group: string | null,
+  normalizedQuery: string,
+): { preview: string } | null {
+  if (!normalizedQuery) {
+    if ((item.groupId || null) !== group) return null;
+    return { preview: item.text.slice(0, 50) + (item.text.length > 50 ? '…' : '') };
+  }
+
+  const matchIndex = item.text.toLowerCase().indexOf(normalizedQuery);
+  if (matchIndex < 0) return null;
+  const start = Math.max(0, matchIndex - 12);
+  const end = start + 50;
+  return {
+    preview: (start ? '…' : '') + item.text.slice(start, end) + (end < item.text.length ? '…' : ''),
+  };
 }
 
 export function createQuickMessagesController(options: QuickMessagesControllerOptions) {
@@ -285,6 +306,7 @@ export function createQuickMessagesController(options: QuickMessagesControllerOp
       tab.title = group.name;
       tab.addEventListener('click', (event) => {
         event.stopPropagation();
+        if (options.search) options.search.value = '';
         setActiveGroup(group.id);
       });
       options.groupTabs.appendChild(tab);
@@ -310,26 +332,39 @@ export function createQuickMessagesController(options: QuickMessagesControllerOp
     if (!options.list) return;
     options.list.innerHTML = '';
     const currentGroupId = getActiveGroupIdForItem();
-    const visibleItems = config.items.filter((item) => (item.groupId || null) === currentGroupId);
+    const query = options.search?.value.trim().toLowerCase() || '';
+    const visibleItems = config.items.flatMap((item) => {
+      const result = getQuickMessageSearchResult(item, currentGroupId, query);
+      return result ? [{ item, preview: result.preview }] : [];
+    });
     if (visibleItems.length === 0) {
       const empty = document.createElement('div');
       empty.className = 'quick-message-empty';
       empty.textContent = config.items.length === 0
         ? '还没有快捷消息。你可以保存当前输入，或在历史消息里点“加入快捷消息”。'
-        : '当前分组还没有快捷消息。';
+        : query ? '没有匹配的快捷消息。' : '当前分组还没有快捷消息。';
       options.list.appendChild(empty);
       return;
     }
 
-    visibleItems.forEach((item) => {
+    visibleItems.forEach(({ item, preview }) => {
       const row = document.createElement('div');
       row.className = 'quick-message-item';
 
       const chip = document.createElement('button');
       chip.type = 'button';
       chip.className = `quick-message-chip${item.immediateSend ? ' immediate-send' : ''}`;
-      chip.textContent = item.text.length > 50 ? `${item.text.slice(0, 50)}…` : item.text;
-      chip.title = item.immediateSend ? `立即发送：${item.text}` : item.text;
+      chip.setAttribute('data-quick-id', item.id);
+      chip.textContent = preview;
+      // 搜索时只补充分组名。立即发送由红底区分，读屏说明独立于正文。
+      if (query) {
+        const label = document.createElement('span');
+        label.className = 'quick-message-result-label';
+        label.textContent = getGroupName(item.groupId);
+        chip.prepend(label);
+      }
+      chip.title = item.text;
+      if (item.immediateSend) chip.setAttribute('aria-description', '立即发送');
       chip.addEventListener('click', () => {
         // 首页或加载中的发送会被拒绝，先检查再覆盖用户草稿和附件对应的输入状态。
         if (item.immediateSend && options.canSendImmediately && !options.canSendImmediately()) return;
@@ -381,11 +416,19 @@ export function createQuickMessagesController(options: QuickMessagesControllerOp
     options.panel.hidden = !panelOpen;
     options.toggle.setAttribute('aria-expanded', panelOpen ? 'true' : 'false');
     updateSaveButton();
-    if (!panelOpen) return;
+    if (!panelOpen) {
+      if (options.search) options.search.value = '';
+      openItemMenuId = null;
+      return;
+    }
     renderTabs();
     renderList();
   }
 
+  options.search?.addEventListener('input', () => {
+    openItemMenuId = null;
+    renderList();
+  });
   options.addGroupButton?.addEventListener('click', () => createGroup());
   options.exportButton?.addEventListener('click', () => exportConfig());
   options.importButton?.addEventListener('click', () => options.importInput?.click());

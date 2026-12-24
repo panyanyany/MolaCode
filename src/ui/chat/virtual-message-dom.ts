@@ -122,6 +122,7 @@ export function reconcileVirtualRows(input: ReconcileVirtualRowsInput): void {
       existing.wrapper.dataset.index = String(vItem.index);
       existing.wrapper.style.transform = `translateY(${Math.round(vItem.start)}px)`;
       if (!live && (existing.live || existing.fingerprint !== fingerprint)) {
+        // 包装行已由虚拟器持续观察。缓存图片可能在同一帧恢复原高，不能把替换中的临时高度写入缓存。
         const replacement = buildMessageElement(message);
         const current = existing.messageEl;
         if (existing.live && message.role === 'assistant' && typeof current.replaceChildren === 'function') {
@@ -137,13 +138,6 @@ export function reconcileVirtualRows(input: ReconcileVirtualRowsInput): void {
         }
         existing.live = false;
         existing.fingerprint = fingerprint;
-        // 原位替换后默认 measureElement 会命中旧缓存；若已有实测高度则直接调用 resizeItem 立即刷新布局。
-        const measuredHeight = Math.round(existing.wrapper.offsetHeight || 0);
-        if (measuredHeight > 0) {
-          virtualizer.resizeItem(vItem.index, measuredHeight);
-        } else if (canMeasureDom) {
-          virtualizer.measureElement(existing.wrapper);
-        }
       }
       // 按当前位置逐行校正物理顺序；复用节点只在确实错位时移动。
       placeVirtualRowAtPosition(listEl, existing.wrapper, position);

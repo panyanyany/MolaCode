@@ -7,6 +7,10 @@ import { registerVirtualMessageList } from '../../src/ui/chat/virtual-list-regis
 import { createMessageFingerprints, createSingleMessageFingerprint } from '../../src/ui/chat/render-performance-policy';
 import type { ChatMessage } from '../../src/ui/chat/types';
 
+function datasetKeyFromAttribute(name: string): string {
+  return name.slice(5).replace(/-([a-z])/g, (_match, letter: string) => letter.toUpperCase());
+}
+
 /** 极简内存 DOM 节点，用于在 Node 环境纯单测 VirtualMessageList 的 Keyed 协调与虚拟窗口。 */
 class FakeElement {
   id = '';
@@ -24,6 +28,15 @@ class FakeElement {
   private readonly listeners = new Map<string, () => void>();
 
   constructor(public readonly tagName = 'DIV') {}
+
+  get attributes(): Array<{ name: string; value: string }> {
+    const attrs: Array<{ name: string; value: string }> = [];
+    if (this.id) attrs.push({ name: 'id', value: this.id });
+    for (const [key, value] of Object.entries(this.dataset)) {
+      attrs.push({ name: `data-${key.replace(/[A-Z]/g, letter => `-${letter.toLowerCase()}`)}`, value });
+    }
+    return attrs;
+  }
 
   get classList() {
     return {
@@ -111,6 +124,15 @@ class FakeElement {
     }
   }
 
+  getAttributeNames(): string[] { return this.attributes.map(attr => attr.name); }
+  hasAttribute(name: string): boolean { return this.getAttribute(name) !== null; }
+  replaceChildren(...nodes: FakeElement[]): void {
+    for (const child of this.children) child.parentElement = null;
+    this.children = [];
+    for (const child of nodes) this.appendChild(child);
+  }
+  get childNodes(): FakeElement[] { return this.children; }
+
   querySelector(selector: string): FakeElement | null {
     const match = (el: FakeElement): boolean => {
       if (selector === '.history-banner') return el.classList.contains('history-banner');
@@ -152,17 +174,18 @@ class FakeElement {
 
   removeAttribute(name: string): void {
     if (name === 'id') this.id = '';
+    else if (name.startsWith('data-')) delete this.dataset[datasetKeyFromAttribute(name)];
   }
 
   getAttribute(name: string): string | null {
-    if (name === 'data-index') return this.dataset.index ?? null;
-    if (name === 'data-message-identity') return this.dataset.messageIdentity ?? null;
-    if (name === 'data-assistant-message-id') return this.dataset.assistantMessageId ?? null;
-    return null;
+    if (name === 'id') return this.id || null;
+    if (!name.startsWith('data-')) return null;
+    return this.dataset[datasetKeyFromAttribute(name)] ?? null;
   }
 
   setAttribute(name: string, value: string): void {
-    if (name === 'data-index') this.dataset.index = value;
+    if (name === 'id') this.id = value;
+    else if (name.startsWith('data-')) this.dataset[datasetKeyFromAttribute(name)] = value;
   }
 
   getBoundingClientRect() {
@@ -962,6 +985,69 @@ test('reconcileVirtualRows 在同会话增量更新时原位自愈脱离 DOM 的
     assert.equal(healedEl.isConnected, true, '脱离 DOM 的行必须被原地自愈重新挂载');
     assert.equal(list.hasDetachedMountedUserMessage(new Set(['user-10'])), false);
   } finally {
+    if (prevDocument) Object.defineProperty(globalThis, 'document', prevDocument);
+    else Reflect.deleteProperty(globalThis, 'document');
+  }
+});
+
+test('reconcileVirtualRows 内容替换和 live 助手终态接管保留行测量观察，不读取临时高度覆盖缓存', () => {
+  const prevResizeObserver = Object.getOwnPropertyDescriptor(globalThis, 'ResizeObserver');
+  const prevDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  try {
+    Object.defineProperty(globalThis, 'ResizeObserver', { configurable: true, value: class {} });
+    Object.defineProperty(globalThis, 'document', {
+      configurable: true,
+      value: { createElement: (tag: string) => new FakeElement(tag.toUpperCase()) },
+    });
+
+    const listEl = new FakeElement('ROOT');
+    const mountedRows = new Map<string, MountedVirtualRow>();
+    const measureCalls: Array<HTMLElement | null> = [];
+    const virtualizer = {
+      getTotalSize: () => 300,
+      measureElement: (element: HTMLElement | null) => { measureCalls.push(element); },
+      resizeItem: () => assert.fail('自动测量中的行不能手动覆盖高度'),
+    } as unknown as Virtualizer<HTMLElement, HTMLElement>;
+    // 复用同一消息身份，只更新指纹和气泡正文。
+    const render = (content: string) => reconcileVirtualRows({
+      virtualizer, listEl: listEl as unknown as HTMLElement,
+      virtualItems: [{ key: 'reply', index: 0, start: 0, size: 300, end: 300, lane: 0 }],
+      messages: [{ role: 'assistant', messageId: 'a-1', content, status: 'completed' }],
+      itemFingerprints: [content], mountedRows,
+      buildMessageElement: () => {
+        const element = new FakeElement('DIV');
+        element.dataset.assistantMessageId = 'a-1';
+        const body = element.appendChild(new FakeElement('DIV'));
+        body.textContent = content;
+        return element as unknown as HTMLElement;
+      },
+    });
+    render('初稿');
+    const row = mountedRows.get('reply');
+    assert.ok(row);
+    const { wrapper, messageEl: original } = row;
+    Object.defineProperty(wrapper, 'offsetHeight', {
+      get: () => assert.fail('替换正文时不能读取图片恢复前的临时高度'),
+    });
+
+    render('更新');
+    assert.notEqual(row.messageEl, original);
+    assert.equal(mountedRows.get('reply')?.wrapper, wrapper);
+    const liveRoot = row.messageEl;
+    liveRoot.id = 'streaming-msg';
+    delete liveRoot.dataset.assistantMessageId;
+    assert.equal(liveRoot.getAttribute('data-assistant-message-id'), null, '接管前原节点没有权威数据属性');
+    row.live = true;
+    render('完成');
+    assert.equal(mountedRows.get('reply')?.wrapper, wrapper);
+    assert.equal(row.messageEl, liveRoot);
+    assert.equal(liveRoot.id, '', '接管时应清除临时 ID');
+    assert.equal(liveRoot.getAttribute('data-assistant-message-id'), 'a-1', '接管时应同步新数据属性');
+    assert.equal(liveRoot.childNodes[0].textContent, '完成');
+    assert.deepEqual(measureCalls, [wrapper], '仅在初次挂载时注册测量');
+  } finally {
+    if (prevResizeObserver) Object.defineProperty(globalThis, 'ResizeObserver', prevResizeObserver);
+    else Reflect.deleteProperty(globalThis, 'ResizeObserver');
     if (prevDocument) Object.defineProperty(globalThis, 'document', prevDocument);
     else Reflect.deleteProperty(globalThis, 'document');
   }

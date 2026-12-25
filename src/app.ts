@@ -7,7 +7,17 @@
 // 排查顺序见 .devguide/streaming-bubble-debug.md。
 // Functions already extracted: see src/utils.ts, src/ws/events.ts, src/ui/git.ts
 
-import { sendRuntimeSteeringMessage } from './ui/codex-steering';
+import {
+  clearAllPendingSteers,
+  getPendingSteerRecord,
+  markPendingSteersFailedOnDisconnect,
+  removeFailedSteeringMessage,
+  sendRuntimeSteeringMessage,
+} from './ui/codex-steering';
+import {
+  clearAllQueueStates,
+  setupFollowUpQueueBar,
+} from './ui/followup-queue-bar';
 import { recordTraffic } from './diagnostics/session-recorder';
 import { createSessionDiagnosticsRuntime } from './diagnostics/session-diagnostics-runtime';
 import { captureTrafficRuntimeState } from './diagnostics/recording-runtime-state';
@@ -16,7 +26,8 @@ import { setupSidebarToolbar } from './ui/sidebar-toolbar';
 import { setupChatFileWorkspace } from './ui/files/integration';
 import { setProjects as setSharedProjects } from './state';
 import { generateUUID, deepClone, formatFileSize, escapeHtml, normalizeSafeHref, timeAgo } from './utils';
-import { AGENT_LABELS, canSteerAgent, CUSTOM_MODEL_OPTION_VALUE, DEFAULT_AGENT } from './constants';
+import { AGENT_LABELS, CUSTOM_MODEL_OPTION_VALUE, DEFAULT_AGENT } from './constants';
+import { canQueueWhileRunning, canSteerAgent } from './shared/followup-queue';
 import { settingCommand } from './shared/session-settings';
 import { resolveSessionPermissionMode } from './session/session-permission-mode';
 import { createSessionReadPresentationLifecycle, resetUnreadState } from './session/unread-state';
@@ -87,7 +98,7 @@ import {
   ensureStreamingPlaceholderVisible,
   renderMessages, prependHistoryMessages,
   appendToolCall, updateToolCall,
-  appendSystemMessage, appendError, appendUserMessage,
+  appendSystemMessage, appendError, appendUserMessage, configureUserDeliveryActions,
   scrollToBottom, updateScrollbar, pauseFollowBottom,
   countRenderedMessages, getLastRenderedMessageIdentity,
   incrementRenderEpoch, clearPreviewCode,
@@ -343,7 +354,6 @@ const modelPickerLabel = $('#model-picker-label');
 const imageUploadInput = $('#image-upload-input');
 const attachBtn = $('#attach-btn');
 const msgInput = $('#msg-input');
-const inputWrapper = msgInput.closest('.input-wrapper');
 const sendBtn = $('#send-btn');
 const abortBtn = $('#abort-btn');
 const cmdMenu = $('#cmd-menu');
@@ -1137,6 +1147,51 @@ function canSubmitComposerMessage() {
   return false;
 }
 
+/** 运行中统一按实时追加或排队模式提交输入，供普通发送与失败重试复用。 */
+function submitRunningFollowUp(
+  sessionId: string,
+  text: string,
+  attachments: any[],
+  skillBindings?: SkillBinding[],
+  clearComposer = true,
+) {
+  const mode = canSteerAgent(sessionState.currentAgent) && attachments.length === 0 ? 'auto' : 'queue';
+  sendRuntimeSteeringMessage(sessionId, text, {
+    nextLocalId,
+    appendUserMessage,
+    skillBindings,
+    attachments,
+    mode,
+    send: skills.sendSteer,
+  });
+  if (clearComposer) {
+    msgInput.value = '';
+    composeState.pendingAttachments = [];
+    renderPendingAttachments();
+    skills.resetDraft();
+    autoResize();
+    quickMessagesController.updateSaveButton();
+  }
+}
+
+/** 统一回填拒绝/撤回/失败重试的草稿、附件与技能来源，避免覆盖现有内容。 */
+function restoreComposerDraft(text: string, attachments: any[] = [], skillBindings?: SkillBinding[]): boolean {
+  const hasDraft = !!msgInput.value.trim();
+  const hasAttachmentConflict = attachments.length > 0
+    && (composeState.pendingAttachments.length > 0 || composeState.uploadingAttachments.length > 0);
+  if (hasDraft || hasAttachmentConflict) return false;
+  msgInput.value = text;
+  if (attachments.length > 0) {
+    composeState.pendingAttachments = attachments.map((item) => ({ ...item }));
+    renderPendingAttachments();
+  }
+  if (skillBindings?.length) skills.resetDraft(skillBindings);
+  autoResize();
+  quickMessagesController.updateSaveButton();
+  msgInput.focus?.();
+  return true;
+}
+
 /** 仅确认过的技能来源随请求进入原有发送路径。 */
 function submitPreparedMessage(skillBindings?: SkillBinding[]) {
   const text = msgInput.value.trim();
@@ -1144,18 +1199,9 @@ function submitPreparedMessage(skillBindings?: SkillBinding[]) {
   const hasRenderedMessages = !!document.querySelector('#messages .msg');
   if ((!text && composeState.pendingAttachments.length === 0) || !canSubmitComposerMessage()) return;
   if ((composeState.isGenerating || sessionState.currentSessionRunning) && !isPlanModeActive) {
-    if (canSteerAgent(sessionState.currentAgent) && sessionState.currentSessionId) {
-      if (composeState.pendingAttachments.length > 0) {
-        appendError('运行中追加消息暂不支持图片附件，请等待当前任务完成后再发送。');
-        return;
-      }
-      sendRuntimeSteeringMessage(sessionState.currentSessionId, text, {
-        nextLocalId, appendUserMessage, skillBindings, send: skills.sendSteer,
-      });
-      msgInput.value = '';
-      skills.resetDraft();
-      autoResize();
-      quickMessagesController.updateSaveButton();
+    if (canQueueWhileRunning(sessionState.currentAgent) && sessionState.currentSessionId) {
+      const attachments = composeState.pendingAttachments.map((attachment) => ({ ...attachment }));
+      submitRunningFollowUp(sessionState.currentSessionId, text, attachments, skillBindings, true);
     }
     return;
   }
@@ -1504,7 +1550,6 @@ composerUi = bindComposerUi({
   saveQuickMessageBtn,
   attachBtn,
   imageUploadInput,
-  inputWrapper,
   modeSelect,
   msgInput,
   cmdMenu,
@@ -1790,6 +1835,10 @@ setupConnectionHandlers({
   getPendingAuthPassword: () => pendingAuthPassword,
   onDisconnected: () => {
     resetProjectsGitStatusScheduler();
+    const unconfirmedQueueCount = markPendingSteersFailedOnDisconnect(sessionState.currentSessionId);
+    if (unconfirmedQueueCount > 0) {
+      showToast('连接断开，部分排队消息尚未确认，重连后请核对待发送队列。', sessionState.currentSessionId);
+    }
     sessionDiagnostics.disconnected();
   },
 });
@@ -1851,6 +1900,7 @@ setupMessageHandlers({
   markStreamingProcessTextSegments: () => markStreamingProcessTextSegments(),
   renderPendingAttachments: () => renderPendingAttachments(),
   autoResize: () => autoResize(),
+  restoreComposerDraft,
   showForceChangePassword,
   restoreRememberedPasswordInput,
   saveRememberedPassword,
@@ -1881,6 +1931,51 @@ setupMessageHandlers({
 });
 
 // 消息协议与页面组件分别装配，非页面消费者无需 DOM。
+setupFollowUpQueueBar({
+  getContainer: () => document.getElementById('followup-queue-bar'),
+  getCurrentSessionId: () => sessionState.currentSessionId || null,
+  onCancel: (sessionId, clientMessageId, restoreToInput) => {
+    send({ type: 'cancel_queued_message', sessionId, clientMessageId, restoreToInput });
+  },
+  onResume: (sessionId) => {
+    send({ type: 'resume_queued_messages', sessionId });
+  },
+  onClear: (sessionId) => {
+    send({ type: 'clear_queued_messages', sessionId });
+  },
+});
+configureUserDeliveryActions({
+  onRemove: (clientMessageId) => {
+    if (clientMessageId) removeFailedSteeringMessage(clientMessageId);
+  },
+  onRetry: (clientMessageId) => {
+    if (!clientMessageId) return;
+    // 先校验目标状态与草稿冲突，确认可重发或回填后再移除失败气泡，防止静默丢消息。
+    const failed = getPendingSteerRecord(clientMessageId);
+    if (!failed || !failed.sessionId) {
+      removeFailedSteeringMessage(clientMessageId);
+      return;
+    }
+    if (sessionState.currentSessionId !== failed.sessionId) {
+      showToast('请先切回原会话再重试该消息。');
+      return;
+    }
+    if (composeState.isGenerating || sessionState.currentSessionRunning) {
+      removeFailedSteeringMessage(clientMessageId);
+      submitRunningFollowUp(failed.sessionId, failed.text, failed.attachments, failed.skillBindings, false);
+      return;
+    }
+    if (!restoreComposerDraft(failed.text, failed.attachments, failed.skillBindings)) {
+      showToast('输入框已有草稿或上传中的附件，请先处理后再重试。', failed.sessionId);
+      return;
+    }
+    removeFailedSteeringMessage(clientMessageId);
+  },
+});
+subscribeAuthToken(() => {
+  clearAllPendingSteers();
+  clearAllQueueStates();
+});
 setupRelaySessionUi();
 setupSessionUserInput();
 setupSessionAgyPermissions();

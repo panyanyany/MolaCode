@@ -33,7 +33,6 @@ export const imageUploadInput = $('#image-upload-input') as HTMLInputElement;
 export const attachBtn = $('#attach-btn') as HTMLElement;
 export const messagesDiv = $('#messages') as HTMLElement;
 export const msgInput = $('#msg-input') as HTMLTextAreaElement;
-export const inputWrapper = msgInput?.closest('.input-wrapper') as HTMLElement;
 export const sendBtn = $('#send-btn') as HTMLElement;
 export const abortBtn = $('#abort-btn') as HTMLElement;
 export const cmdMenu = $('#cmd-menu') as HTMLElement;

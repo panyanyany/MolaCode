@@ -47,11 +47,6 @@ export const MODE_CONTROL_OPTIONS = [
 ] as const;
 
 export const DEFAULT_AGENT = 'claude';
-
-/** 输入区显示和发送入口使用同一份运行中追加能力。 */
-export function canSteerAgent(agent: string): boolean {
-  return ['codex', 'opencode', 'agy'].includes(agent);
-}
 export const SESSION_CACHE_LIMIT = 64;
 export const PRELOAD_PREVIEW_MESSAGE_COUNT = 3;
 export const SESSION_CACHE_MAX_ENTRY_WEIGHT = 5_000_000;

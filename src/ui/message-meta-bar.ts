@@ -20,6 +20,7 @@ type MessageLike = {
   status?: unknown;
   timestamp?: unknown;
   clientMessageId?: unknown;
+  deliveryStatus?: 'sending' | 'failed';
   firstResponseAt?: unknown;
   lastAppendedAt?: unknown;
   /** 本轮用户消息发出的时间：用来算「等了多久」，firstResponseAt 只覆盖输出阶段。 */
@@ -276,7 +277,18 @@ export function createUserMetaBar(options: UserMetaOptions): HTMLDivElement {
   bar.dataset.metaRole = 'user';
 
   const normalized = normalizeText(options.content);
+  const deliveryStatus = options.message?.deliveryStatus;
   const alreadySaved = !!normalized && options.hasQuickMessage(normalized);
+  if (deliveryStatus === 'sending') {
+    left.textContent = '发送中…';
+    bar.dataset.deliveryStatus = 'sending';
+    return bar;
+  }
+  if (deliveryStatus === 'failed') {
+    left.textContent = '未确认送达';
+    bar.dataset.deliveryStatus = 'failed';
+    return bar;
+  }
   left.textContent = alreadySaved ? '已加入快捷消息' : (normalized ? '未加入快捷消息' : '');
 
   if (normalized) {

@@ -174,6 +174,39 @@ export class VirtualMessageList {
     return true;
   }
 
+  /** 按本地消息身份移除尚未确认的临时用户气泡（用于降级排队或拒绝回滚）。 */
+  removeLiveMessageByClientId(clientMessageId: string): boolean {
+    if (!this.isActive() || !clientMessageId) return false;
+    const index = this.messages.findIndex((message) => message?.role === 'user' && message.clientMessageId === clientMessageId);
+    if (index < 0) return false;
+    this.live.remove(this.itemKeys[index]);
+    this.messages = this.messages.filter((_message, current) => current !== index);
+    this.itemKeys = this.itemKeys.filter((_key, current) => current !== index);
+    this.itemFingerprints = this.itemFingerprints.filter((_fingerprint, current) => current !== index);
+    this.commitLiveRows();
+    return true;
+  }
+
+  /** 按本地消息身份原地更新临时用户气泡内容与投递状态，保持虚拟行键稳定。 */
+  updateLiveMessageByClientId(
+    clientMessageId: string,
+    updater: (message: ChatMessage) => ChatMessage,
+    rebuildElement: (message: ChatMessage) => HTMLElement,
+  ): boolean {
+    if (!this.isActive() || !clientMessageId) return false;
+    const index = this.messages.findIndex((message) => message?.role === 'user' && message.clientMessageId === clientMessageId);
+    if (index < 0) return false;
+    const nextMessage = updater(this.messages[index]);
+    const nextElement = rebuildElement(nextMessage);
+    this.live.adopt(this.itemKeys[index], nextElement);
+    this.messages = this.messages.map((message, current) => current === index ? nextMessage : message);
+    this.itemFingerprints = this.itemFingerprints.map((fp, current) => (
+      current === index ? createSingleMessageFingerprint(nextMessage) : fp
+    ));
+    this.commitLiveRows();
+    return true;
+  }
+
   private commitLiveRows(): void {
     const root = this.deps.getScrollElement();
     if (!root) return;

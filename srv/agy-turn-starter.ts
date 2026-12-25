@@ -5,9 +5,12 @@ import { acpRecord } from './agy-runtime';
 import { applySavedAgyOptions, makeAgyPrompt, projectAgyOptions, type AgyAttachment } from './agy-session-options';
 import type { AgySessionOptions } from '../src/shared/agy-session-options';
 import type { createAgyPermissions } from './agy-permissions';
-import type { PlogFn, RuntimeEntryLike, SessionLike, ViewerLike } from './process-runner-types';
+import type { LiveSteerOutcome, PlogFn, RuntimeEntryLike, SessionLike, ViewerLike } from './process-runner-types';
 
-type AcpClient = Pick<AgyAcpClient, 'initialize' | 'request' | 'notify' | 'close'>;
+type AcpClient = Pick<AgyAcpClient, 'initialize' | 'request' | 'notify' | 'close'> & {
+  isHealthy?: () => boolean;
+  trySendRequest?: AgyAcpClient['trySendRequest'];
+};
 type AgySpec = { cwd: string; mode?: string; command?: string; resume?: boolean };
 type SessionResponse = { sessionId?: string; configOptions?: unknown[] };
 type PromptResult = { stopReason?: string };
@@ -69,10 +72,34 @@ export function createAgyTurnStarter(deps: StarterDeps) {
     let client: AcpClient | undefined;
     let cancelling = false;
     let prompting = false;
-    let primaryPromptPending = false;
+    let closing = false;
     let resuming = false;
     let done: Promise<void>;
     let stopTask: Promise<void> | undefined;
+    const inFlightPrompts = new Set<Promise<unknown>>();
+
+    /** 追踪所有在途 prompt（首条及连续追加），并兜底异常避免未捕获拒绝。 */
+    function trackPrompt<T>(promise: Promise<T>, steerClientMessageId?: string): Promise<T> {
+      const tracked = promise.then(
+        (value) => value,
+        (error) => {
+          // 单条追加的非进程级失败只记警告，不拉垮原本正常完成的主回合或错误暂停待发队列。
+          if (steerClientMessageId && !cancelling) {
+            deps.plog?.('WARN', 'agy_steer_prompt_failed', {
+              sessionId: session.id,
+              clientMessageId: steerClientMessageId,
+              message: failureMessage(error, false),
+            });
+          }
+          throw error;
+        },
+      );
+      inFlightPrompts.add(tracked);
+      void tracked.finally(() => {
+        inFlightPrompts.delete(tracked);
+      }).catch(() => {});
+      return tracked;
+    }
 
     // 先保存运行事件，再更新实时投影。启动恢复使用同一份事件。
     function recordEvent(event: Record<string, unknown>): void {
@@ -85,7 +112,7 @@ export function createAgyTurnStarter(deps: StarterDeps) {
     const startupCancelled = new Promise<void>(resolve => {
       cancelStartup.signal.addEventListener('abort', () => resolve(), { once: true });
     });
-    const steers = new Map<string, { text: string; delivery: Promise<{ fallback: false }> }>();
+    const steers = new Map<string, { text: string; outcome: LiveSteerOutcome }>();
     const permissionTurn = deps.permissions?.start(session.id);
     const yolo = session.permissionMode === 'yolo';
 
@@ -117,25 +144,47 @@ export function createAgyTurnStarter(deps: StarterDeps) {
     }
 
     entry.stopAgy = stop;
-    // ACP 仍在处理首个 prompt 时，发同一原生会话的第二个 prompt 即为追加。
-    entry.steerAgy = async (nextText, clientMessageId, alreadyPersisted) => {
+    // ACP 仍有在途 prompt 时，发往同一原生会话的新 prompt 即为实时追加；否则交由上层自动排队。
+    const tryLiveSteer = async (nextText: string, clientMessageId: string): Promise<LiveSteerOutcome> => {
       const previous = steers.get(clientMessageId);
       if (previous) {
         if (previous.text !== nextText) throw new Error('此追加消息身份已用于其他内容。');
-        return previous.delivery;
+        return previous.outcome;
       }
-      if (alreadyPersisted) throw new Error('此消息已保存，无法作为新追加重复发送。');
-      if (!client || !nativeId || !primaryPromptPending || cancelling) {
-        throw new Error('Antigravity 回合尚未开始、正在停止或已经结束，无法追加。');
+      if (!client || !nativeId || !prompting || closing || cancelling || entry.finalized || inFlightPrompts.size === 0) {
+        return { outcome: 'unavailable', reason: 'agy_turn_not_steerable' };
       }
-      const delivery = client.request<PromptResult>('session/prompt', {
-        sessionId: nativeId, prompt: [{ type: 'text', text: nextText }],
-      }, PROMPT_TIMEOUT_MS).then(result => {
+      if (typeof client.isHealthy === 'function' && !client.isHealthy()) {
+        return { outcome: 'unavailable', reason: 'agy_client_unhealthy' };
+      }
+      const params = { sessionId: nativeId, prompt: [{ type: 'text', text: nextText }] };
+      let rawPromise: Promise<PromptResult>;
+      if (typeof client.trySendRequest === 'function') {
+        const dispatched = client.trySendRequest<PromptResult>('session/prompt', params, PROMPT_TIMEOUT_MS);
+        if (!dispatched.sent || !('promise' in dispatched)) {
+          deps.plog?.('WARN', 'agy_steer_write_failed', {
+            sessionId: session.id,
+            clientMessageId,
+            message: failureMessage('error' in dispatched ? dispatched.error : new Error('write failed'), false),
+          });
+          return { outcome: 'unavailable', reason: 'agy_write_failed' };
+        }
+        rawPromise = dispatched.promise;
+      } else {
+        rawPromise = client.request<PromptResult>('session/prompt', params, PROMPT_TIMEOUT_MS);
+      }
+      const promptPromise = rawPromise.then(result => {
         if (cancelling || promptStopReason(result) === 'cancelled') throw new Error('Antigravity 追加已取消。');
-        return { fallback: false as const };
+        return result;
       });
-      steers.set(clientMessageId, { text: nextText, delivery });
-      return delivery;
+      // 仅在 stdin 写入成功后才返回 steered；不等待整个 prompt 结束（ACP 会持续到该轮完成）。
+      trackPrompt(promptPromise, clientMessageId);
+      const outcome: LiveSteerOutcome = { outcome: 'steered', fallback: false };
+      steers.set(clientMessageId, { text: nextText, outcome });
+      return outcome;
+    };
+    entry.steerAdapter = {
+      tryLiveSteer: ({ text: nextText, clientMessageId }) => tryLiveSteer(nextText, clientMessageId),
     };
     deps.collectLiveSessionViewers(session.id, entry);
     tasks.set(session.id, { stop });
@@ -216,8 +265,7 @@ export function createAgyTurnStarter(deps: StarterDeps) {
         }
         deps.publishOptions?.(session.id, options);
         prompting = true;
-        primaryPromptPending = true;
-        const prompt = client.request<PromptResult>('session/prompt', { sessionId: nativeId, prompt: content }, PROMPT_TIMEOUT_MS);
+        const prompt = trackPrompt(client.request<PromptResult>('session/prompt', { sessionId: nativeId, prompt: content }, PROMPT_TIMEOUT_MS));
         onStarted();
         const resultReason = promptStopReason(await prompt);
         entry.agyStopReason = resultReason;
@@ -225,9 +273,11 @@ export function createAgyTurnStarter(deps: StarterDeps) {
       } catch (error) {
         if (!cancelling) message = failureMessage(error, resuming);
       } finally {
-        // 首个结果到达后停止接收追加，已发出的请求仍沿用本轮输出和审批。
-        primaryPromptPending = false;
-        await Promise.allSettled([...steers.values()].map(steer => steer.delivery));
+        // 循环排空所有在途 prompt（含首个结束后仍运行中的连续追加），归零后再原子关闭窗口。
+        while (inFlightPrompts.size > 0) {
+          await Promise.allSettled([...inFlightPrompts]);
+        }
+        closing = true;
         prompting = false;
         permissionTurn?.cancel();
         if (client && nativeId && !cancelling) {

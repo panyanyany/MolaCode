@@ -40,12 +40,24 @@ function installButtons() {
   return { sendBtn, abortBtn };
 }
 
-test('运行中：claude 隐藏发送、显示停止', async () => {
+test('运行中：claude 保留发送（可排入待发队列）并显示停止', async () => {
   const { renderComposerRunState } = await import('../../src/ui/chat/composer-run-state');
   const { sessionState } = await import('../../src/state');
   const { sendBtn, abortBtn } = installButtons();
 
   sessionState.currentAgent = 'claude';
+  renderComposerRunState(true);
+
+  assert.equal(sendBtn.hidden, false);
+  assert.equal(abortBtn.hidden, false);
+});
+
+test('运行中：relay 隐藏发送、显示停止', async () => {
+  const { renderComposerRunState } = await import('../../src/ui/chat/composer-run-state');
+  const { sessionState } = await import('../../src/state');
+  const { sendBtn, abortBtn } = installButtons();
+
+  sessionState.currentAgent = 'relay';
   renderComposerRunState(true);
 
   assert.equal(sendBtn.hidden, true);

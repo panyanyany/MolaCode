@@ -31,6 +31,8 @@ import { deepClone } from '../utils';
 import { emitWsEvent, onWsEvent } from './events';
 import { getAuthStartedAt, getWsConnectionId, send } from './connection';
 import { getSessionInfoFrameBytes } from './frame-size';
+import { settleSteeringResult } from '../ui/codex-steering';
+import { setSessionQueueState } from '../ui/followup-queue-bar';
 import { reconcileStreamingQuestions } from '../session/streaming-question-history';
 import { StreamingTurnReconciler, type StreamingCursor } from '../session/streaming-reconciler';
 import { SessionReplayDeduplicator } from '../session/session-replay-dedupe';
@@ -142,6 +144,7 @@ export interface MessageHandlerDeps {
   markStreamingProcessTextSegments: () => void;
   renderPendingAttachments: () => void;
   autoResize: () => void;
+  restoreComposerDraft?: (text: string, attachments?: any[]) => boolean;
 
   // Auth / password
   showForceChangePassword: () => void;
@@ -1704,20 +1707,77 @@ function handleSteerResultMessage(msg: any): void {
     sessionId: msg.sessionId || null,
     clientMessageId: msg.clientMessageId || null,
     accepted: !!msg.accepted,
+    disposition: msg.disposition || null,
     currentSessionId: _d!.sessionState.currentSessionId || null,
     currentSessionRunning: !!_d!.sessionState.currentSessionRunning,
     isGenerating: !!_d!.composeState.isGenerating,
     message: msg.message || null,
   });
   const current = isActiveSessionScopedMessage(msg);
-  if (current && !msg.accepted && msg.message) _d!.appendError(msg.message);
-  const restored = !!(current && !msg.accepted && msg.clientMessageId && msg.text && !_d!.msgInput.value.trim());
-  if (restored) {
-    _d!.msgInput.value = msg.text;
-    _d!.autoResize();
-  }
+  const { disposition, restored } = settleSteeringResult(msg, {
+    isCurrentSession: current,
+    canRestoreToInput: (attachments) => !_d!.msgInput.value.trim()
+      && (attachments.length === 0
+        || (_d!.composeState.pendingAttachments.length === 0 && (_d!.composeState.uploadingAttachments?.length ?? 0) === 0)),
+    restoreDraft: (text, attachments) => {
+      if (_d!.restoreComposerDraft) {
+        return _d!.restoreComposerDraft(text, attachments);
+      }
+      _d!.msgInput.value = text;
+      if (attachments.length > 0) {
+        _d!.composeState.pendingAttachments = attachments.map((item) => ({ ...item }));
+        _d!.renderPendingAttachments();
+      }
+      _d!.autoResize();
+      return true;
+    },
+    appendError: (message) => _d!.appendError(message),
+    showToast: (text) => showToast(text, msg.sessionId),
+  });
   // 后台会话也要释放在途绑定，只有实际回填原文时才能恢复来源。
-  emitWsEvent('steer_result', { sessionId: msg.sessionId, clientMessageId: msg.clientMessageId, accepted: msg.accepted, restored });
+  emitWsEvent('steer_result', {
+    sessionId: msg.sessionId,
+    clientMessageId: msg.clientMessageId,
+    accepted: !!msg.accepted,
+    disposition,
+    restored,
+  });
+}
+
+function handleSessionQueueUpdatedMessage(msg: any): void {
+  if (typeof msg?.sessionId !== 'string' || !msg.sessionId) return;
+  setSessionQueueState(msg.sessionId, {
+    items: Array.isArray(msg.items) ? msg.items : [],
+    pausedReason: msg.pausedReason ?? null,
+  });
+  emitWsEvent('session_queue_updated', msg);
+}
+
+function handleQueuedMessageCancelledMessage(msg: any): void {
+  const current = isActiveSessionScopedMessage(msg);
+  let restored = false;
+  if (current && msg?.restoreToInput && msg?.item) {
+    const attachments = Array.isArray(msg.item.attachments) ? msg.item.attachments : [];
+    if (_d!.restoreComposerDraft) {
+      restored = _d!.restoreComposerDraft(String(msg.item.text || ''), attachments);
+    } else {
+      const canRestore = !_d!.msgInput.value.trim() && (attachments.length === 0 || _d!.composeState.pendingAttachments.length === 0);
+      if (canRestore) {
+        _d!.msgInput.value = String(msg.item.text || '');
+        if (attachments.length > 0) {
+          _d!.composeState.pendingAttachments = attachments.map((item: any) => ({ ...item }));
+          _d!.renderPendingAttachments();
+        }
+        _d!.autoResize();
+        _d!.msgInput.focus?.();
+        restored = true;
+      }
+    }
+    if (!restored) {
+      showToast('已取消排队；输入框已有草稿或上传中的附件，未覆盖当前内容。', msg.sessionId);
+    }
+  }
+  emitWsEvent('queued_message_cancelled', { ...msg, restored });
 }
 
 function handleModelChangedMessage(msg: any): void {
@@ -2203,6 +2263,8 @@ const SERVER_MESSAGE_HANDLERS: Record<string, (msg: any) => void | SnapshotAppli
   resume_generating: handleResumeGeneratingMessage,
   error: handleErrorMessage,
   steer_result: handleSteerResultMessage,
+  session_queue_updated: handleSessionQueueUpdatedMessage,
+  queued_message_cancelled: handleQueuedMessageCancelledMessage,
   notify_config: (msg) => { emitWsEvent('notify_config', msg.config); },
   quick_messages_config: (msg) => { emitWsEvent('quick_messages_config', { groups: msg.groups || [], items: msg.items || [] }); },
   quick_messages_save_error: (msg) => { showToast(msg.message); },

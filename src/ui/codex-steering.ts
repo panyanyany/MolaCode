@@ -1,9 +1,12 @@
+import { canSteerAgent, type QueuedFollowUpSummary, type SteerDisposition } from '../shared/followup-queue';
+import type { WsSessionInfoMessage } from '../types';
 import type { SkillBinding } from '../shared/skill-menu';
 import { sessionState, composeState } from '../state';
 import { updateCachedSession } from '../session/cache';
 import { logCodexSteeringDebug } from './session-debug';
+import { upsertQueuedItemOptimistic } from './followup-queue-bar';
 import type { ChatMessage } from './chat/types';
-import type { appendUserMessage } from './chat/message-element';
+import { removeUserMessageByClientId, updateUserMessageByClientId, type appendUserMessage } from './chat/message-element';
 import { countRenderedMessages, getLastRenderedMessageIdentity } from './chat/dom';
 import { recordTraffic } from '../diagnostics/session-recorder';
 
@@ -14,15 +17,83 @@ interface SteeringSnapshot {
   complete?: boolean;
 }
 
-interface SteeringOptions {
+export interface PendingSteerRecord {
+  sessionId: string;
+  clientMessageId: string;
+  text: string;
+  attachments: any[];
   skillBindings?: SkillBinding[];
-  nextLocalId: (prefix: string) => string;
-  appendUserMessage: typeof appendUserMessage;
-  send: (message: { type: 'steer'; text: string; sessionId: string; clientMessageId: string; skillBindings?: SkillBinding[] }) => void;
+  optimisticInChat: boolean;
+  status: 'sending' | 'failed';
+  error?: string | null;
 }
 
-/** 统一追加消息身份、时间与插入位置；普通发送不经过此入口。 */
-export function sendRuntimeSteeringMessage(sessionId: string, text: string, options: SteeringOptions): void {
+interface SteeringOptions {
+  skillBindings?: SkillBinding[];
+  attachments?: any[];
+  mode?: 'auto' | 'queue';
+  nextLocalId: (prefix: string) => string;
+  appendUserMessage: typeof appendUserMessage;
+  send: (message: {
+    type: 'steer';
+    text: string;
+    sessionId: string;
+    clientMessageId: string;
+    attachments?: any[];
+    mode?: 'auto' | 'queue';
+    skillBindings?: SkillBinding[];
+  }) => void;
+}
+
+export interface SettleSteeringCallbacks {
+  isCurrentSession: boolean;
+  canRestoreToInput: (attachments: any[]) => boolean;
+  restoreDraft: (text: string, attachments: any[]) => boolean | void;
+  appendError: (message: string) => void;
+  showToast?: (message: string) => void;
+  removeUserBubble?: (clientMessageId: string) => boolean;
+  updateUserBubble?: (clientMessageId: string, updater: (msg: ChatMessage) => ChatMessage) => boolean;
+}
+
+// 记录尚未被服务端确认（steered/queued/rejected）的在途追加或本地失败重试气泡。
+const pendingSteers = new Map<string, PendingSteerRecord>();
+
+function removeMessageFromCache(sessionId: string, clientMessageId: string): void {
+  updateCachedSession(sessionId, (snapshot: SteeringSnapshot) => {
+    if (!Array.isArray(snapshot.messages)) return;
+    const next = snapshot.messages.filter((message) => !(message?.role === 'user' && message.clientMessageId === clientMessageId));
+    if (next.length !== snapshot.messages.length) snapshot.messages = next;
+  });
+}
+
+function updateMessageInCache(
+  sessionId: string,
+  clientMessageId: string,
+  updater: (message: ChatMessage) => ChatMessage,
+): void {
+  updateCachedSession(sessionId, (snapshot: SteeringSnapshot) => {
+    if (!Array.isArray(snapshot.messages)) return;
+    snapshot.messages = snapshot.messages.map((message) => (
+      message?.role === 'user' && message.clientMessageId === clientMessageId
+        ? updater(message)
+        : message
+    ));
+  });
+}
+
+export function getPendingSteerRecord(clientMessageId: string): PendingSteerRecord | undefined {
+  return pendingSteers.get(clientMessageId);
+}
+
+export function clearAllPendingSteers(): void {
+  pendingSteers.clear();
+}
+
+/** 统一追加/排队消息身份、时间与两阶段本地状态；普通发送不经过此入口。 */
+export function sendRuntimeSteeringMessage(sessionId: string, text: string, options: SteeringOptions): string {
+  const attachments = Array.isArray(options.attachments) ? options.attachments : [];
+  const requestedMode: 'auto' | 'queue' = options.mode === 'queue' || attachments.length > 0 ? 'queue' : 'auto';
+  const useOptimisticBubble = requestedMode !== 'queue' && canSteerAgent(sessionState.currentAgent);
   // 捕获先于本地身份与缓存变更，确保回放初态不包含尚未执行的追加。
   recordTraffic('action', { name: 'steer', sessionId, text }, { sessionId });
   const clientMessageId = options.nextLocalId('steer');
@@ -33,79 +104,274 @@ export function sendRuntimeSteeringMessage(sessionId: string, text: string, opti
     sessionId,
     clientMessageId,
     textLength: text.length,
+    attachmentCount: attachments.length,
+    mode: requestedMode,
     agent: sessionState.currentAgent,
     isGenerating: composeState.isGenerating,
   });
-  updateCachedSession(sessionId, (snapshot: SteeringSnapshot) => {
-    const messages = Array.isArray(snapshot.messages) ? snapshot.messages : [];
-    alreadyCached = messages.some((message) => message?.clientMessageId === clientMessageId);
-    logCodexSteeringDebug('ui:steer-cache-check', {
-      sessionId,
-      clientMessageId,
-      alreadyCached,
-      cachedMessageCount: messages.length,
-      cachedUserMessageCount: messages.filter((message) => message?.role === 'user').length,
+
+  if (useOptimisticBubble) {
+    updateCachedSession(sessionId, (snapshot: SteeringSnapshot) => {
+      const messages = Array.isArray(snapshot.messages) ? snapshot.messages : [];
+      alreadyCached = messages.some((message) => message?.clientMessageId === clientMessageId);
+      logCodexSteeringDebug('ui:steer-cache-check', {
+        sessionId,
+        clientMessageId,
+        alreadyCached,
+        cachedMessageCount: messages.length,
+        cachedUserMessageCount: messages.filter((message) => message?.role === 'user').length,
+      });
+      if (alreadyCached) return;
+      const userMessage: ChatMessage = {
+        role: 'user',
+        content: text,
+        attachments,
+        timestamp,
+        clientMessageId,
+        deliveryStatus: 'sending',
+      };
+      // 缓存决定插入位置，DOM 消费同一决定，禁止各自判断活动回复。
+      // 错误示范：直接 push 会让后续 delta 新建空 assistant；分段重绘便只剩追加后的正文。
+      const lastMessage = messages[messages.length - 1];
+      beforeStreaming = lastMessage?.role === 'assistant' && lastMessage.status === 'streaming';
+      if (beforeStreaming) {
+        messages.splice(messages.length - 1, 0, userMessage);
+      } else {
+        messages.push(userMessage);
+      }
+      snapshot.messages = messages;
+      snapshot.updated = timestamp;
+      snapshot.isRunning = true;
+      snapshot.complete = false;
+      logCodexSteeringDebug('ui:steer-cache-upsert', {
+        sessionId,
+        clientMessageId,
+        cachedMessageCount: messages.length,
+        cachedUserMessageCount: messages.filter((message) => message?.role === 'user').length,
+      });
     });
-    if (alreadyCached) return;
-    const userMessage = {
-      role: 'user',
-      content: text,
-      attachments: [],
-      timestamp,
-      clientMessageId,
-    };
-    // 缓存决定插入位置，DOM 消费同一决定，禁止各自判断活动回复。
-    // 错误示范：直接 push 会让后续 delta 新建空 assistant；分段重绘便只剩追加后的正文。
-    const lastMessage = messages[messages.length - 1];
-    beforeStreaming = lastMessage?.role === 'assistant' && lastMessage.status === 'streaming';
-    if (beforeStreaming) {
-      messages.splice(messages.length - 1, 0, userMessage);
-    } else {
-      messages.push(userMessage);
+    // 重复本地身份不重复投影 DOM；服务端仍按原协议接收命令。
+    if (!alreadyCached) {
+      options.appendUserMessage(
+        text,
+        attachments,
+        { role: 'user', clientMessageId, timestamp, deliveryStatus: 'sending' },
+        { beforeStreaming },
+      );
     }
-    snapshot.messages = messages;
-    snapshot.updated = timestamp;
-    snapshot.isRunning = true;
-    snapshot.complete = false;
-    logCodexSteeringDebug('ui:steer-cache-upsert', {
+    logCodexSteeringDebug('ui:user-message-appended', {
       sessionId,
       clientMessageId,
-      cachedMessageCount: messages.length,
-      cachedUserMessageCount: messages.filter((message) => message?.role === 'user').length,
+      currentSessionRunning: !!sessionState.currentSessionRunning,
+      isGenerating: !!composeState.isGenerating,
+      domMessageCount: countRenderedMessages(),
+      domAssistantCount: document.querySelectorAll('#messages .msg.assistant').length,
+      lastDomIdentity: getLastRenderedMessageIdentity(),
     });
-  });
-  // 重复本地身份不重复投影 DOM；服务端仍按原协议接收命令。
-  if (!alreadyCached) options.appendUserMessage(text, [], { role: 'user', clientMessageId, timestamp }, { beforeStreaming });
-  logCodexSteeringDebug('ui:user-message-appended', {
+    const cachedAfterSteer = sessionState.sessionCache.get(sessionId) as { snapshot?: SteeringSnapshot; version?: string } | undefined;
+    const cachedAfterSteerMessages = Array.isArray(cachedAfterSteer?.snapshot?.messages)
+      ? cachedAfterSteer.snapshot.messages
+      : [];
+    logCodexSteeringDebug('ui:steer-cache-after-upsert', {
+      sessionId,
+      clientMessageId,
+      cacheEntryPresent: !!cachedAfterSteer,
+      cachedMessageCount: cachedAfterSteerMessages.length,
+      cachedUserMessageCount: cachedAfterSteerMessages.filter((message) => message?.role === 'user').length,
+      cachedContainsClientMessage: cachedAfterSteerMessages.some((message) => message?.clientMessageId === clientMessageId),
+      cachedUpdated: cachedAfterSteer?.snapshot?.updated || cachedAfterSteer?.version || null,
+    });
+  }
+
+  pendingSteers.set(clientMessageId, {
     sessionId,
     clientMessageId,
-    currentSessionRunning: !!sessionState.currentSessionRunning,
-    isGenerating: !!composeState.isGenerating,
-    domMessageCount: countRenderedMessages(),
-    domAssistantCount: document.querySelectorAll('#messages .msg.assistant').length,
-    lastDomIdentity: getLastRenderedMessageIdentity(),
+    text,
+    attachments,
+    ...(options.skillBindings?.length ? { skillBindings: options.skillBindings } : {}),
+    optimisticInChat: useOptimisticBubble,
+    status: 'sending',
   });
-  const cachedAfterSteer = sessionState.sessionCache.get(sessionId) as { snapshot?: SteeringSnapshot; version?: string } | undefined;
-  const cachedAfterSteerMessages = Array.isArray(cachedAfterSteer?.snapshot?.messages)
-    ? cachedAfterSteer.snapshot.messages
-    : [];
-  logCodexSteeringDebug('ui:steer-cache-after-upsert', {
-    sessionId,
-    clientMessageId,
-    cacheEntryPresent: !!cachedAfterSteer,
-    cachedMessageCount: cachedAfterSteerMessages.length,
-    cachedUserMessageCount: cachedAfterSteerMessages.filter((message) => message?.role === 'user').length,
-    cachedContainsClientMessage: cachedAfterSteerMessages.some((message) => message?.clientMessageId === clientMessageId),
-    cachedUpdated: cachedAfterSteer?.snapshot?.updated || cachedAfterSteer?.version || null,
-  });
+
   options.send({
     type: 'steer',
     ...(options.skillBindings?.length ? { skillBindings: options.skillBindings } : {}),
+    ...(attachments.length > 0 ? { attachments } : {}),
+    ...(requestedMode === 'queue' ? { mode: 'queue' } : {}),
     text,
     sessionId,
     clientMessageId,
   });
+  return clientMessageId;
 }
 
-// 兼容已有 Codex 调用方；两种 Agent 共用消息身份、缓存和 DOM 顺序。
+/** 消费服务端 steer_result，精确完成 sending -> steered / queued / rejected|failed 状态迁移。 */
+export function settleSteeringResult(
+  msg: {
+    sessionId?: string;
+    clientMessageId?: string;
+    accepted?: boolean;
+    disposition?: SteerDisposition;
+    queuedItem?: QueuedFollowUpSummary;
+    text?: string;
+    message?: string;
+  },
+  callbacks: SettleSteeringCallbacks,
+): { disposition: SteerDisposition; restored: boolean } {
+  const clientMessageId = String(msg?.clientMessageId || '').trim();
+  const pending = clientMessageId ? pendingSteers.get(clientMessageId) : undefined;
+  const sessionId = String(msg?.sessionId || pending?.sessionId || '').trim();
+  const disposition: SteerDisposition = msg?.disposition
+    ?? (msg?.accepted ? 'steered' : 'rejected');
+  const removeBubble = callbacks.removeUserBubble ?? removeUserMessageByClientId;
+  const updateBubble = callbacks.updateUserBubble ?? updateUserMessageByClientId;
+
+  if (disposition === 'steered') {
+    if (clientMessageId) pendingSteers.delete(clientMessageId);
+    if (sessionId && clientMessageId) {
+      const clearStatus = (message: ChatMessage): ChatMessage => {
+        const next = { ...message };
+        delete next.deliveryStatus;
+        delete next.deliveryError;
+        return next;
+      };
+      updateMessageInCache(sessionId, clientMessageId, clearStatus);
+      if (callbacks.isCurrentSession) updateBubble(clientMessageId, clearStatus);
+    }
+    return { disposition: 'steered', restored: false };
+  }
+
+  if (disposition === 'queued') {
+    const wasOptimistic = !!pending?.optimisticInChat;
+    if (clientMessageId) pendingSteers.delete(clientMessageId);
+    if (wasOptimistic && sessionId && clientMessageId) {
+      removeMessageFromCache(sessionId, clientMessageId);
+      if (callbacks.isCurrentSession) removeBubble(clientMessageId);
+    }
+    if (sessionId && msg?.queuedItem) {
+      upsertQueuedItemOptimistic(sessionId, msg.queuedItem);
+    }
+    if (wasOptimistic && callbacks.isCurrentSession) {
+      callbacks.showToast?.('当前回合暂不可实时追加，已自动排入待发送队列');
+    }
+    return { disposition: 'queued', restored: false };
+  }
+
+  // rejected：绝不让未送达消息留在历史中。草稿为空时回填编辑；草稿已有新内容时转为本地可重试失败气泡或明确提示。
+  const errorText = msg?.message || '运行中追加消息失败';
+  const draftText = typeof msg?.text === 'string' && msg.text ? msg.text : (pending?.text || '');
+  const draftAttachments = pending?.attachments || [];
+  let restored = false;
+  if (callbacks.isCurrentSession && (draftText || draftAttachments.length > 0) && callbacks.canRestoreToInput(draftAttachments)) {
+    const restoreResult = callbacks.restoreDraft(draftText, draftAttachments);
+    restored = restoreResult !== false;
+  }
+  if (callbacks.isCurrentSession && errorText) {
+    if (!restored && !pending?.optimisticInChat && (draftText || draftAttachments.length > 0)) {
+      const summary = draftText
+        ? draftText.replace(/\s+/g, ' ').slice(0, 60)
+        : `（${draftAttachments.length} 个附件）`;
+      callbacks.appendError(`${errorText}（消息未入队，请手动重发：${summary}）`);
+    } else {
+      callbacks.appendError(errorText);
+    }
+  }
+  if (restored || !pending?.optimisticInChat) {
+    if (clientMessageId) pendingSteers.delete(clientMessageId);
+    if (sessionId && clientMessageId) {
+      removeMessageFromCache(sessionId, clientMessageId);
+      if (callbacks.isCurrentSession) removeBubble(clientMessageId);
+    }
+  } else if (clientMessageId) {
+    pending.status = 'failed';
+    pending.error = errorText;
+    const markFailed = (message: ChatMessage): ChatMessage => ({
+      ...message,
+      deliveryStatus: 'failed',
+      deliveryError: errorText,
+    });
+    updateMessageInCache(sessionId, clientMessageId, markFailed);
+    if (callbacks.isCurrentSession) updateBubble(clientMessageId, markFailed);
+  }
+  return { disposition: 'rejected', restored };
+}
+
+/** 连接断开时把仍处于 sending 的本地气泡显式标为未确认送达，并保留非乐观排队记录待重连对账。 */
+export function markPendingSteersFailedOnDisconnect(
+  currentSessionId: string | null | undefined,
+  updateBubble: (clientMessageId: string, updater: (msg: ChatMessage) => ChatMessage) => boolean = updateUserMessageByClientId,
+): number {
+  const errorText = '连接断开，未确认送达';
+  let unconfirmedQueueCount = 0;
+  for (const [id, record] of pendingSteers.entries()) {
+    if (record.status !== 'sending') continue;
+    record.status = 'failed';
+    record.error = errorText;
+    if (!record.optimisticInChat) {
+      unconfirmedQueueCount += 1;
+      continue;
+    }
+    const markFailed = (message: ChatMessage): ChatMessage => ({
+      ...message,
+      deliveryStatus: 'failed',
+      deliveryError: errorText,
+    });
+    updateMessageInCache(record.sessionId, id, markFailed);
+    if (record.sessionId === currentSessionId) updateBubble(id, markFailed);
+  }
+  return unconfirmedQueueCount;
+}
+
+/** 权威快照到达后对账未确认消息：忽略本地临时气泡，命中队列时同步撤除乐观气泡。 */
+export function reconcilePendingSteersWithSnapshot(
+  sessionId: string | null | undefined,
+  snapshot: Partial<WsSessionInfoMessage>,
+  callbacks?: { removeUserBubble?: (clientMessageId: string) => boolean },
+): void {
+  if (!sessionId) return;
+  const authoritativeMessageIds = new Set<string>();
+  for (const message of Array.isArray(snapshot.messages) ? snapshot.messages : []) {
+    // 缓存或未确认状态带有 deliveryStatus，不能误当成服务端已落盘消息。
+    if (message?.role === 'user' && message.clientMessageId && !message.deliveryStatus) {
+      authoritativeMessageIds.add(message.clientMessageId);
+    }
+  }
+  const queuedIds = new Set<string>();
+  for (const item of Array.isArray(snapshot.queuedMessages) ? snapshot.queuedMessages : []) {
+    if (item?.clientMessageId) queuedIds.add(item.clientMessageId);
+  }
+  const removeBubble = callbacks?.removeUserBubble ?? removeUserMessageByClientId;
+  for (const [id, record] of pendingSteers.entries()) {
+    if (record.sessionId !== sessionId) continue;
+    if (authoritativeMessageIds.has(id)) {
+      pendingSteers.delete(id);
+      continue;
+    }
+    if (queuedIds.has(id)) {
+      pendingSteers.delete(id);
+      if (record.optimisticInChat) {
+        removeMessageFromCache(sessionId, id);
+        if (sessionState.currentSessionId === sessionId) removeBubble(id);
+      }
+    }
+  }
+}
+
+/** 删除本地失败气泡（不涉及服务端历史）。 */
+export function removeFailedSteeringMessage(
+  clientMessageId: string,
+  removeBubble: (clientMessageId: string) => boolean = removeUserMessageByClientId,
+): PendingSteerRecord | null {
+  const record = pendingSteers.get(clientMessageId) ?? null;
+  pendingSteers.delete(clientMessageId);
+  if (record) {
+    removeMessageFromCache(record.sessionId, clientMessageId);
+    if (record.sessionId === sessionState.currentSessionId) removeBubble(clientMessageId);
+  } else {
+    removeBubble(clientMessageId);
+  }
+  return record;
+}
+
+// 兼容已有 Codex 调用方；各 Agent 共用消息身份、两阶段状态机和 DOM 顺序。
 export const sendCodexSteeringMessage = sendRuntimeSteeringMessage;

@@ -41,12 +41,33 @@ test('清理中拒绝带技能的普通发送和追加，回执携带原消息�
   assert.equal(ordinary.clientMessageId, 'm');
   assert.equal(steer.type, 'steer_result');
   assert.equal(steer.accepted, false);
+  assert.equal(steer.disposition, 'rejected');
   assert.equal(steer.clientMessageId, 's');
   assert.equal(steer.text, '$review');
   for (const reply of replies) {
     assert.equal(reply.sessionId, 'busy');
     assert.match(reply.message, /清理/);
   }
+});
+
+test('清理中普通无技能 steer 与缺省 sessionId 变更同样返回带 disposition 的拒绝回执', () => {
+  const replies: any[] = [];
+  const ws: any = {};
+  const wsSessionMap = new Map([[ws, 'busy']]);
+  const dispatch = setupWsDispatch({
+    wsSessionMap,
+    isSessionClearing: (id: string) => id === 'busy',
+    wsSend: (_ws: unknown, reply: unknown) => replies.push(reply),
+    handleSteer: () => assert.fail('清理中不能进入 handleSteer'),
+  });
+  dispatch(ws, { type: 'steer', text: '普通追加', clientMessageId: 'plain-1' });
+  assert.equal(replies.length, 1);
+  assert.equal(replies[0].type, 'steer_result');
+  assert.equal(replies[0].accepted, false);
+  assert.equal(replies[0].disposition, 'rejected');
+  assert.equal(replies[0].sessionId, 'busy');
+  assert.equal(replies[0].clientMessageId, 'plain-1');
+  assert.equal(isSessionWsFrame('receive', { type: 'queued_message_cancelled', sessionId: 'busy' }), true);
 });
 
 test('preload_session 调用预加载处理器，不退化为完整加载', async () => {

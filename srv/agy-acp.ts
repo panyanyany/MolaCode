@@ -88,28 +88,50 @@ export class AgyAcpClient {
 
   /** 以请求 ID 关联乱序响应，单个请求超时后忽略迟到响应。 */
   request<T = unknown>(method: string, params?: unknown, timeoutMs = this.options.timeoutMs ?? REQUEST_TIMEOUT_MS): Promise<T> {
-    if (this.failure) return Promise.reject(this.failure);
+    const dispatched = this.trySendRequest<T>(method, params, timeoutMs);
+    if (dispatched.sent && 'promise' in dispatched) return dispatched.promise;
+    return Promise.reject('error' in dispatched ? dispatched.error : new AgyAcpError('Antigravity ACP 请求发送失败', 'IO_ERROR'));
+  }
+
+  /** 发送请求并显式区分同步写入失败与长耗时异步响应，供实时追加确认是否真正写入 stdin。 */
+  trySendRequest<T = unknown>(
+    method: string,
+    params?: unknown,
+    timeoutMs = this.options.timeoutMs ?? REQUEST_TIMEOUT_MS,
+  ): { sent: true; promise: Promise<T> } | { sent: false; error: Error } {
+    if (this.failure) return { sent: false, error: this.failure };
+    if (this.closing) return { sent: false, error: new AgyAcpError('Antigravity ACP 客户端正在关闭', 'CLIENT_CLOSED') };
     const id = ++this.nextId;
-    return new Promise<T>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.pending.delete(id);
-        reject(new AgyAcpError(`Antigravity ACP 请求超时：${method}`, 'REQUEST_TIMEOUT'));
-      }, timeoutMs);
-      this.pending.set(id, { timer, resolve: value => resolve(value as T), reject });
-      try {
-        this.write({ id, method, params });
-      } catch (error) {
-        this.pending.delete(id);
-        clearTimeout(timer);
-        reject(error);
-      }
+    let resolveFn!: (value: unknown) => void;
+    let rejectFn!: (error: AgyAcpError) => void;
+    const promise = new Promise<T>((resolve, reject) => {
+      resolveFn = (value) => resolve(value as T);
+      rejectFn = reject;
     });
+    const timer = setTimeout(() => {
+      this.pending.delete(id);
+      rejectFn(new AgyAcpError(`Antigravity ACP 请求超时：${method}`, 'REQUEST_TIMEOUT'));
+    }, timeoutMs);
+    this.pending.set(id, { timer, resolve: resolveFn, reject: rejectFn });
+    try {
+      this.write({ id, method, params });
+      return { sent: true, promise };
+    } catch (error) {
+      this.pending.delete(id);
+      clearTimeout(timer);
+      return { sent: false, error: error instanceof Error ? error : new Error(String(error)) };
+    }
   }
 
   /** 发送无需等待回复的 ACP 通知。 */
   notify(method: string, params?: unknown): void {
     if (this.failure) throw this.failure;
     this.write({ method, params });
+  }
+
+  /** 判断原生连接是否仍可接收新的 JSON-RPC 请求（未退出且未开始关闭）。 */
+  isHealthy(): boolean {
+    return !this.failure && !this.closing;
   }
 
   /** 关闭时先拒绝在途请求，再有界等待进程退出。 */

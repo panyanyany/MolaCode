@@ -627,3 +627,52 @@
   border-color: var(--message-user-inline-code-border);
   color: var(--message-user-inline-code-text);
 }
+/* 两阶段投递状态：发送中轻微降透；未送达标红虚线框并提供重试/删除动作。 */
+.msg.user.msg-delivery-sending .msg-bubble {
+  opacity: 0.76;
+}
+.msg.user .msg-meta-bar[data-delivery-status="sending"] .msg-meta-left {
+  color: var(--text-muted);
+  font-style: italic;
+}
+.msg.user.msg-delivery-failed .msg-bubble {
+  border: 1px dashed var(--danger, #dc2626);
+}
+.msg-delivery-error-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--danger, #dc2626) 10%, transparent);
+  color: var(--danger, #dc2626);
+  font-size: 12px;
+}
+.msg-delivery-error-text {
+  min-width: 0;
+  word-break: break-word;
+}
+.msg-delivery-actions {
+  display: flex;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.msg-delivery-btn {
+  appearance: none;
+  border: 1px solid color-mix(in srgb, var(--danger, #dc2626) 35%, transparent);
+  background: var(--surface);
+  color: var(--text-primary);
+  border-radius: 4px;
+  font-size: 11px;
+  line-height: 1.2;
+  padding: 3px 8px;
+  cursor: pointer;
+}
+.msg-delivery-btn.is-retry {
+  background: var(--danger, #dc2626);
+  border-color: var(--danger, #dc2626);
+  color: #fff;
+}

@@ -215,21 +215,98 @@ test('Antigravity 追加与原提示并行，同一消息只发一次，原结�
   try {
     const run = starter.start({ sessionEventAcks: new Map() }, session, { cwd }, '最初的问题', started);
     await ready;
-    const steer = activeProcesses.get(session.id).steerAgy;
-    const first = steer('新要求', 'follow-up');
-    const duplicate = steer('新要求', 'follow-up', true);
+    const adapter = activeProcesses.get(session.id).steerAdapter;
+    const first = await adapter.tryLiveSteer({ text: '新要求', clientMessageId: 'follow-up' });
+    const duplicate = await adapter.tryLiveSteer({ text: '新要求', clientMessageId: 'follow-up' });
+    assert.equal(first.outcome, 'steered');
+    assert.equal(duplicate.outcome, 'steered');
     assert.deepEqual(prompts[1].params, { sessionId: 'native', prompt: [{ type: 'text', text: '新要求' }] });
     assert.equal(prompts.length, 2);
+    // 首个 prompt 结束后，只要追加 prompt 仍在途，连续追加仍可注入本轮且不提前关闭会话。
     prompts[0].finish();
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(completed, 0);
-    await assert.rejects(steer('迟到的要求', 'late'), /已经结束/);
+    const second = await adapter.tryLiveSteer({ text: '继续补充', clientMessageId: 'follow-up-2' });
+    assert.equal(second.outcome, 'steered');
+    assert.equal(prompts.length, 3);
+    assert.deepEqual(prompts[2].params, { sessionId: 'native', prompt: [{ type: 'text', text: '继续补充' }] });
     update('session/update', { sessionId: 'native', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '追加的结果' } } });
     prompts[1].finish();
-    await Promise.all([first, duplicate, run]);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(completed, 0);
+    prompts[2].finish();
+    await run;
+    // 全部在途 prompt 结束且进入关闭后，再追加应平滑返回 unavailable 交由上层排队。
+    const late = await adapter.tryLiveSteer({ text: '迟到的要求', clientMessageId: 'late' });
+    assert.equal(late.outcome, 'unavailable');
     assert.equal(emitted[0].text, '追加的结果');
     assert.equal(completed, 1);
-    assert.equal(prompts.length, 2);
+    assert.equal(prompts.length, 3);
+  } finally {
+    fs.rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+test('Antigravity trySendRequest 同步写入失败返回 unavailable，且单条追加异常不污染主回合终态', async () => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-steer-write-'));
+  const session = { id: 'agy-write-s', agent: 'agy', runtimeContexts: { agy: { default: { runtimeId: 'native' } } } };
+  const activeProcesses = new Map<string, any>();
+  const finalized: Array<{ code: number | null; error: string }> = [];
+  const prompts: Array<{ finish: () => void; fail: (err: Error) => void }> = [];
+  let failNextWrite = false;
+  let ready!: () => void;
+  const started = new Promise<void>(resolve => { ready = resolve; });
+  const starter = createAgyTurnStarter({
+    runDir: id => path.join(cwd, id),
+    outputPath: id => path.join(cwd, id, 'output.jsonl'),
+    activeProcesses,
+    buildStreamingEntry: (_viewer, s) => ({ sessionId: s.id, agent: 'agy' }),
+    collectLiveSessionViewers() {},
+    broadcastRunningSessionStart() {},
+    loadSession: () => session,
+    saveSession() {},
+    getRuntimeSessionId: () => 'native',
+    setRuntimeSessionId() {},
+    processRuntimeEvent() {},
+    finalizeProcess: (_entry, code, _signal, error) => finalized.push({ code, error }),
+    createClient: () => ({
+      initialize: async () => ({ protocolVersion: 1 }),
+      notify() {},
+      isHealthy: () => true,
+      trySendRequest<T>(method: string): { sent: true; promise: Promise<T> } | { sent: false; error: Error } {
+        if (method === 'session/prompt' && failNextWrite) {
+          return { sent: false, error: new Error('EPIPE') };
+        }
+        return { sent: true, promise: this.request<T>(method) };
+      },
+      async request<T>(method: string): Promise<T> {
+        if (method === 'session/resume') return { sessionId: 'native' } as T;
+        if (method === 'session/prompt') {
+          return new Promise((resolve, reject) => prompts.push({
+            finish: () => resolve({ stopReason: 'end_turn' } as T),
+            fail: reject,
+          }));
+        }
+        return {} as T;
+      },
+      async close() {},
+    }),
+  });
+  try {
+    const run = starter.start({ sessionEventAcks: new Map() }, session, { cwd }, '主任务', ready);
+    await started;
+    const adapter = activeProcesses.get(session.id).steerAdapter;
+    failNextWrite = true;
+    const failedWrite = await adapter.tryLiveSteer({ text: '写不进去', clientMessageId: 'w1' });
+    assert.equal(failedWrite.outcome, 'unavailable');
+    failNextWrite = false;
+    const okWrite = await adapter.tryLiveSteer({ text: '单条报错', clientMessageId: 'w2' });
+    assert.equal(okWrite.outcome, 'steered');
+    prompts[1].fail(new Error('single steer rejected'));
+    prompts[0].finish();
+    await run;
+    assert.equal(finalized[0].code, 0);
+    assert.equal(finalized[0].error, '');
   } finally {
     fs.rmSync(cwd, { recursive: true, force: true });
   }

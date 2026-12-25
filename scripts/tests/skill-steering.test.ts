@@ -71,7 +71,7 @@ test('手打同名技能时要求选择来源，回执包含原草稿身份，�
   f.native.skills.push({ ...project, scope: 'user', path: '/private/skills/review/SKILL.md' });
   await f.send();
   assert.deepEqual(f.replies[0], {
-    type: 'steer_result', ...message, accepted: false, message: '存在同名技能，请在技能菜单中选择来源。',
+    type: 'steer_result', ...message, accepted: false, disposition: 'rejected', message: '存在同名技能，请在技能菜单中选择来源。',
   });
   assert.deepEqual(f.deliveries, []);
   assert.deepEqual(f.messages(), []);
@@ -88,12 +88,14 @@ test('拒绝不计，选定来源重试成功才计次，同一消息重复接�
   f.native.steer = () => new Promise((_resolve, reject) => { fail = () => reject(new Error('原生追加拒绝')); });
   const first = f.send(selection);
   await new Promise(resolve => setImmediate(resolve));
-  assert.equal(f.messages().length, 1);
+  // 严格先受理再落盘：原生通道未确认前不得污染历史。
+  assert.equal(f.messages().length, 0);
   assert.equal(f.replies.length, 0);
   assert.equal((await f.menu())[0].score ?? 0, 0);
   fail();
   await first;
   assert.equal(f.replies[0].accepted, false);
+  assert.equal(f.messages().length, 0);
   assert.equal((await f.menu())[0].score ?? 0, 0);
   f.native.steer = steer;
   await f.send(selection);
@@ -171,17 +173,26 @@ test('追加核验完成后，旧会话不再订阅已切换或已断开的页�
   assert.equal(f.deliveries.length, 3);
 });
 
-test('异步核验后读写异常均返回安全拒绝，保留草稿身份且未投递或计次', async t => {
+test('异步核验后读写异常均返回安全拒绝，保留草稿身份且未计次', async t => {
   const f = fixture(t);
-  for (const operation of ['load', 'save']) {
-    f.fault.operation = operation;
-    await f.send();
-    const reply = f.replies.at(-1);
-    assert.deepEqual(reply, { type: 'steer_result', ...message, accepted: false, message: '追加消息失败，请重试。' });
-  }
+  f.fault.operation = 'load';
+  await f.send();
+  assert.deepEqual(f.replies.at(-1), { type: 'steer_result', ...message, accepted: false, disposition: 'rejected', message: '追加消息失败，请重试。' });
   assert.deepEqual(f.deliveries, []);
   assert.deepEqual(f.messages(), []);
   assert.equal((await f.menu())[0].score ?? 0, 0);
+
+  f.fault.operation = 'save';
+  await f.send();
+  const saveNotice = f.replies.find(reply => reply.type === 'system_message');
+  const saveReply = f.replies.at(-1);
+  assert.equal(saveReply.type, 'steer_result');
+  assert.equal(saveReply.accepted, true);
+  assert.equal(saveReply.disposition, 'steered');
+  assert.match(saveNotice?.message || '', /请勿重复发送/);
+  assert.doesNotMatch(saveNotice?.message || '', /private/);
+  assert.deepEqual(f.messages(), []);
+  assert.equal((await f.menu())[0].score, 1);
 });
 
 test('技能拒绝时浏览器回执和全部调试事件均不含原生路径或服务端堆栈', async t => {

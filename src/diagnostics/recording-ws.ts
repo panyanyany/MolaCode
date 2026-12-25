@@ -5,13 +5,14 @@ import { recordTraffic } from './session-recorder';
 const outgoing = new Set(['ping', 'list_sessions', 'new_session', 'load_session', 'focus_session', 'session_read', 'preload_session',
   'request_session_history', 'replay_session_events', 'session_event_ack', 'delete_session', 'rename_session', 'set_session_flagged',
   'truncate_session_for_edit', 'set_mode', 'set_session_model', 'set_session_reasoning_effort', 'set_session_provider',
-  'message', 'steer', 'retry_failed_session', 'abort', 'detach_view', 'get_user_input', 'stop_user_input']);
+  'message', 'steer', 'cancel_queued_message', 'resume_queued_messages', 'clear_queued_messages',
+  'retry_failed_session', 'abort', 'detach_view', 'get_user_input', 'stop_user_input']);
 const incoming = new Set(['pong', 'session_list', 'session_info', 'session_focused', 'session_read_state', 'session_cleared', 'session_event',
   'session_event_correction', 'session_truncated_for_edit', 'session_history_chunk', 'session_renamed', 'session_flagged', 'text_delta',
   'assistant_completed', 'assistant_failed',
   'codex_turn_boundary', 'tool_start', 'tool_end', 'runtime_activity', 'cost', 'usage', 'done', 'system_message',
   'mode_changed', 'mode_change_rejected', 'model_changed', 'reasoning_effort_changed', 'codex_provider_changed', 'claude_provider_changed',
-  'resume_generating', 'steer_result', 'background_done', 'user_input_state', 'user_input_result']);
+  'resume_generating', 'steer_result', 'session_queue_updated', 'queued_message_cancelled', 'background_done', 'user_input_state', 'user_input_result']);
 
 /** 保留稳定会话身份；有序事件的身份位于 event 内，不能只看顶层。 */
 function sessionIdOf(frame: { sessionId?: unknown; event?: { sessionId?: unknown } }): string | undefined {

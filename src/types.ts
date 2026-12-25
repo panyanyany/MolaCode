@@ -2,6 +2,7 @@ import type { QuestionHistorySegment } from './shared/question-history';
 import type { AgySessionOptions } from './shared/agy-session-options';
 import type { TurnModel } from './shared/turn-model';
 import type { SessionCacheEntry, CachedSessionSnapshot } from './session/session-cache-types';
+import type { QueuePausedReason, QueuedFollowUpSummary, SteerDisposition } from './shared/followup-queue';
 
 // === WebSocket Message Types ===
 
@@ -39,6 +40,8 @@ export interface WsDebugSettingsMessage {
 export interface WsSteerResultMessage {
   type: 'steer_result';
   accepted: boolean;
+  disposition?: SteerDisposition;
+  queuedItem?: QueuedFollowUpSummary;
   sessionId?: string;
   clientMessageId?: string;
   text?: string;
@@ -46,6 +49,13 @@ export interface WsSteerResultMessage {
   fallback?: boolean;
   turnId?: string | null;
   errorKind?: string | null;
+}
+
+export interface WsSessionQueueUpdatedMessage {
+  type: 'session_queue_updated';
+  sessionId: string;
+  items: QueuedFollowUpSummary[];
+  pausedReason: QueuePausedReason;
 }
 
 export interface WsSessionInfoMessage {
@@ -81,6 +91,8 @@ export interface WsSessionInfoMessage {
   activeRuntime?: RuntimeInfo;
   runtimeCount?: number;
   eventSequence?: number;
+  queuedMessages?: QueuedFollowUpSummary[];
+  queuePausedReason?: QueuePausedReason;
 }
 
 /** 服务端权威的可重放会话事实；客户端后续只按连续序号应用。 */
@@ -222,6 +234,9 @@ export interface ChatMessage {
   id?: string;
   createdAt?: number;
   clientMessageId?: string;
+  /** 仅前端内存态使用的两阶段投递状态；未确认送达前不进入服务端历史。 */
+  deliveryStatus?: 'sending' | 'failed';
+  deliveryError?: string | null;
   timestamp?: string;
   attachments?: unknown[];
 }

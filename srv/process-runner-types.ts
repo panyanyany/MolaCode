@@ -24,6 +24,19 @@ export type SessionLike = {
   [key: string]: any;
 };
 
+export type LiveSteerOutcome =
+  | { outcome: 'steered'; turnId?: string | null; fallback?: boolean }
+  | { outcome: 'unavailable'; reason: string };
+
+export interface SessionSteerAdapter {
+  /** 尝试将消息实时注入当前活动回合；返回 unavailable 时由上层平滑转入待发队列。 */
+  tryLiveSteer(input: {
+    text: string;
+    clientMessageId: string;
+    skills?: import('./skill-menu-handler').PreparedSkills['skills'];
+  }): Promise<LiveSteerOutcome>;
+}
+
 export type RuntimeEntryLike = Partial<TurnModel> & {
   sessionId: string;
   runtimeId?: string | null;
@@ -37,12 +50,14 @@ export type RuntimeEntryLike = Partial<TurnModel> & {
   errorPath?: string;
   codexCheckpointId?: string | null;
   codexAppServer?: boolean;
+  /** 统一运行中追加适配器，屏蔽 Codex / OpenCode / Antigravity 生命周期差异。 */
+  steerAdapter?: SessionSteerAdapter;
   /** 原生服务控制能力：停止必须等待真实退出，追加返回对应消息的投递确认。 */
   agyStopReason?: string;
   agyNativeClose?: 'closed' | 'failed';
   stopAgy?: () => Promise<void>;
-  steerAgy?: (text: string, clientMessageId: string, alreadyPersisted: boolean) => Promise<{ fallback: false }>;
   stopOpenCode?: () => Promise<void>;
+  /** 兼容 OpenCode 服务直测入口，运行控制面统一走 steerAdapter。 */
   steerOpenCode?: (text: string, clientMessageId: string) => Promise<import('./opencode-service').OpenCodeDelivery>;
   finalized?: boolean;
   /** 与当前运行条目绑定的用户停止意图，失败回滚通过 token 防止覆盖后续请求。 */

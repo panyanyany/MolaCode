@@ -78,6 +78,7 @@ export function setupSessions(deps) {
     refreshAttachments: refreshMessageAttachmentStates,
     resolveDisplayModel,
     getAgySessionOptions: deps.getAgySessionOptions,
+    getSessionFollowUpQueue: deps.getSessionFollowUpQueue,
   });
 
   function sanitizeId(id) {
@@ -855,6 +856,7 @@ finally:
     }
     if (meta?.agent === 'codex') deleteImportedCodexArtifacts(meta);
     fs.rmSync(path.join(sessionsDir, '_generated-images', safeId), { recursive: true, force: true });
+    deps.onSessionDeleted?.(safeId);
     sessionStore.deleteSession(safeId);
   }
 

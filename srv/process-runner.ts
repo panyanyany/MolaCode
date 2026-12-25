@@ -49,6 +49,7 @@ import { createSessionClearer } from './session-clear';
 import { createAgentHistoryDeleter } from './agent-history';
 import { createNativeHistoryGc } from './native-history-gc';
 import { createProcessMessageHandler } from './process-message-handler';
+import { createSessionTurnCoordinator } from './session-turn-coordinator';
 import { describeUnavailableEffort } from './session-effort-fallback';
 import { createCodexTurnStarter } from './codex-turn-starter';
 import { createRuntimeControls } from './process-runtime-controls';
@@ -134,6 +135,7 @@ export function setupProcessRunner(deps) {
     sendSessionSnapshot,
   } = createSessionBroadcast({
     getAgySessionOptions: getCachedAgyOptions,
+    getSessionFollowUpQueue: (sessionId: string) => turnCoordinator?.getSnapshot(sessionId) ?? { items: [], pausedReason: null },
     activeProcesses,
     initialHistoryCount,
     addViewer,
@@ -312,8 +314,9 @@ export function setupProcessRunner(deps) {
       await codexAppServer.closeAndWait(session.id);
     },
     onCommitted: (session) => {
-      // 已提交的重置使旧上下文中尚未完成的技能校验和压缩重试失效。
+      // 已提交的重置使旧上下文中尚未完成的技能校验、待发队列和压缩重试失效。
       cancelPendingSkillChecks(session.id);
+      turnCoordinator.clear(session.id);
       pendingCompactRetries.delete(session.id);
       userInput.reset(session.id);
     },
@@ -432,12 +435,33 @@ export function setupProcessRunner(deps) {
     resolveClaudeModelInput,
   });
 
+  // 统一复用技能校验分发闭环，避免在最终收尾与队列出队处各写一份三元判断。
+  const dispatchSessionMessage = (viewer, msg, options) => (msg.skillBindings
+    ? handleCheckedMessage(viewer, msg, options ?? {})
+    : handleMessage(viewer, msg, options));
+
+  // 会话级 Follow-up 待发队列（仅驻留内存，通过快照与广播跨端同步）。
+  const turnCoordinator = createSessionTurnCoordinator({
+    activeProcesses,
+    wsSessionMap,
+    getAuthenticatedClients,
+    wsSend,
+    isSessionClearing: contextReset.isResetting,
+    loadSession,
+    saveSession,
+    broadcastSessionSnapshot,
+    broadcastSessionListForSession,
+    submitQueuedMessage: dispatchSessionMessage,
+    plog,
+  });
+
   // Finalizer 依赖：进程退出后统一处理持久化、失败消息、广播、通知和重放决策。
   const { finalizeProcess } = createProcessFinalizer({
     activeProcesses,
     pendingSlashCommands,
     pendingCompactRetries,
     maxAutoCompactRetries: MAX_AUTO_COMPACT_RETRIES,
+    turnCoordinator,
     loadSession,
     saveSession,
     wsSend,
@@ -464,8 +488,7 @@ export function setupProcessRunner(deps) {
     getPrimaryViewer,
     hasLiveViewers,
     // 只有携带来源的重放需要重新查目录。自动 /compact 和其他内部消息仍走同步入口。
-    handleMessage: (ws, msg, options) => msg.skillBindings
-      ? handleCheckedMessage(ws, msg, options ?? {}) : handleMessage(ws, msg, options),
+    handleMessage: dispatchSessionMessage,
     isCodexCompactFailure,
     isCodexCompactionLostPrompt,
     isContextLimitError,
@@ -475,15 +498,20 @@ export function setupProcessRunner(deps) {
     stopOutputPolling,
   });
 
-  // Runtime controls：abort、retry 和运行中 steer。
+  // Runtime controls：abort、retry、运行中 steer 及待发队列管理。
   const {
     handleAbort,
     handleRetryFailedSession,
     handleSteer,
+    handleCancelQueuedMessage,
+    handleResumeQueuedMessages,
+    handleClearQueuedMessages,
   } = createRuntimeControls({
     skillMenu: deps.skillMenu,
     cancelPendingSkillChecks,
     contextReset,
+    turnCoordinator,
+    maxMessageAttachments,
     activeProcesses,
     codexAppServer,
     wsSessionMap,
@@ -1055,6 +1083,11 @@ export function setupProcessRunner(deps) {
     handleMessage: handleCheckedMessage,
     submitMessage,
     handleSteer,
+    handleCancelQueuedMessage,
+    handleResumeQueuedMessages,
+    handleClearQueuedMessages,
+    getSessionFollowUpQueue: (sessionId: string) => turnCoordinator.getSnapshot(sessionId),
+    clearSessionFollowUpQueue: (sessionId: string) => turnCoordinator.clear(sessionId),
     handleRetryFailedSession,
     recoverProcesses,
     removeViewer,

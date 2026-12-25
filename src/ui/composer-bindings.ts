@@ -27,7 +27,6 @@ type ComposerBindingsOptions = {
   modelPickerBtn: HTMLElement | null;
   attachBtn: HTMLElement | null;
   imageUploadInput: HTMLInputElement | null;
-  inputWrapper: HTMLElement | null;
   modeSelect: HTMLSelectElement;
   msgInput: HTMLTextAreaElement;
   cmdMenu: HTMLElement;
@@ -180,22 +179,6 @@ export function bindComposerUi(options: ComposerBindingsOptions) {
     });
   }
 
-  if (options.inputWrapper) {
-    options.inputWrapper.addEventListener('dragover', (e) => {
-      if (!e.dataTransfer?.types?.includes('Files')) return;
-      e.preventDefault();
-      options.inputWrapper?.classList.add('drag-active');
-    });
-    options.inputWrapper.addEventListener('dragleave', (e) => {
-      if (e.target === options.inputWrapper) options.inputWrapper?.classList.remove('drag-active');
-    });
-    options.inputWrapper.addEventListener('drop', (e) => {
-      e.preventDefault();
-      options.inputWrapper?.classList.remove('drag-active');
-      options.handleSelectedImageFiles(e.dataTransfer?.files);
-    });
-  }
-
   options.modeSelect.value = options.sessionState.currentMode;
   sessionControls.update();
   document.querySelectorAll('.mode-tab').forEach((tab) => {
@@ -261,6 +244,7 @@ export function bindComposerUi(options: ComposerBindingsOptions) {
   });
 
   // 支持向输入区直接拖拽任意文件上传，同时拦截页面级默认文件导航避免误拖偏离开会话。
+  // 仅在外层 .input-area 绑定单一监听，避免内层 .input-wrapper 冒泡导致单次拖放重复上传。
   const dropZone = options.msgInput.closest('.input-area') || options.msgInput;
   let dragDepth = 0;
   const hasDraggedFiles = (dragEvent: DragEvent) => Array.from(dragEvent.dataTransfer?.types || []).includes('Files');
@@ -290,6 +274,7 @@ export function bindComposerUi(options: ComposerBindingsOptions) {
     const files = Array.from(dragEvent.dataTransfer?.files || []);
     if (files.length > 0) {
       dragEvent.preventDefault();
+      dragEvent.stopPropagation();
       options.handleSelectedImageFiles(files);
     }
   });

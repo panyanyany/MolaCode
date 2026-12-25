@@ -748,7 +748,7 @@ export function createCodexAppServerManager(options = {}) {
   // 运行中追加消息按入队顺序发送；旧 turn 已结束时只自动续接一次新 turn。
   async function steer(sessionId, text, clientMessageId, skills?: CodexTurnRequest['skills']) {
     const state = sessions.get(sessionId);
-    if (!state) throw new Error('Codex app-server session is not running');
+    if (!state) throw Object.assign(new Error('Codex app-server session is not running'), { code: 'CODEX_SESSION_NOT_RUNNING' });
     return state.steerRequestQueue.enqueue(async () => {
       await state.ready;
       clearTimeout(state.idleTimer);

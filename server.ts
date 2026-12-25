@@ -437,6 +437,8 @@ const sessionApi = setupSessions({
   contextReset: { run: (...args) => processRunnerApi.contextReset.run(...args) },
   broadcastResetSnapshot: (session) => processRunnerApi.broadcastResetSnapshot(session),
   getAgySessionOptions: (session: any) => processRunnerApi.getCachedAgyOptions(session),
+  getSessionFollowUpQueue: (sessionId: string) => processRunnerApi.getSessionFollowUpQueue(sessionId),
+  onSessionDeleted: (sessionId: string) => processRunnerApi.clearSessionFollowUpQueue(sessionId),
   getAuthenticatedClients: () => Array.from(wss.clients).filter((client: any) => client?.readyState === 1 && client?.isAuthenticated === true),
   plog,
   writeJsonAtomic,
@@ -610,7 +612,18 @@ const processRunnerApi = setupProcessRunner({
   sessionEventStore,
 });
 
-const { addViewer, handleAbort, handleMessage, handleRetryFailedSession, handleSteer, recoverProcesses, startProcessMonitor } = processRunnerApi;
+const {
+  addViewer,
+  handleAbort,
+  handleMessage,
+  handleRetryFailedSession,
+  handleSteer,
+  handleCancelQueuedMessage,
+  handleResumeQueuedMessages,
+  handleClearQueuedMessages,
+  recoverProcesses,
+  startProcessMonitor,
+} = processRunnerApi;
 
 const httpApi = setupHttpHandlers({
   port: PORT,
@@ -952,6 +965,9 @@ const dispatchWsMessage = setupWsDispatch({
   handlePreloadSession,
   handleMessage,
   handleSteer,
+  handleCancelQueuedMessage,
+  handleResumeQueuedMessages,
+  handleClearQueuedMessages,
   handleMoveProjectToFront,
   handleSetProjectPinned,
   handleGetAgyPermissions: processRunnerApi.handleGetAgyPermissions,

@@ -2,7 +2,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { randomBytes } from 'node:crypto';
 import { createParser } from 'eventsource-parser';
-import type { RuntimeEntryLike, SessionLike } from './process-runner-types';
+import type { LiveSteerOutcome, RuntimeEntryLike, SessionLike } from './process-runner-types';
 
 /** HTTP 运行配置是唯一输入来源，不再同时维护已废弃的 run 参数。 */
 export type OpenCodeRunSpec = {
@@ -45,6 +45,9 @@ export class OpenCodeService {
     this.states.set(session.id, run);
     entry.stopOpenCode = () => run.stop();
     entry.steerOpenCode = (text: string, id: string) => run.steer(text, id);
+    entry.steerAdapter = {
+      tryLiveSteer: ({ text, clientMessageId }) => run.tryLiveSteer(text, clientMessageId),
+    };
     void run.start(onStarted).catch(error => run.fail(error));
   }
 
@@ -158,6 +161,23 @@ class OpenCodeRun {
     void this.readEvents(response.body).catch(error => { if (!this.closed) this.fail(error); });
   }
 
+  /** 统一追加入口：关闭或收尾竞态返回 unavailable 供上层排队，协议错误照常拒绝。 */
+  async tryLiveSteer(text: string, id: string): Promise<LiveSteerOutcome> {
+    if (this.closed || this.stopping || this.finishing || this.entry.finalized) {
+      return { outcome: 'unavailable', reason: 'opencode_turn_closing' };
+    }
+    try {
+      await this.steer(text, id);
+      return { outcome: 'steered', fallback: false };
+    } catch (error) {
+      // 仅发起 HTTP 请求前明确的 OPENCODE_TURN_CLOSED 才降级排队，避免误重排已提交消息或吞掉协议错误。
+      if ((error as { code?: unknown })?.code === 'OPENCODE_TURN_CLOSED') {
+        return { outcome: 'unavailable', reason: 'opencode_turn_closing' };
+      }
+      throw error;
+    }
+  }
+
   /** 只串行投递阶段，不等待整个任务结束；重复 clientMessageId 共用同一次投递。 */
   steer(text: string, id: string): Promise<OpenCodeDelivery> {
     if (!id) return Promise.reject(new Error('追加消息缺少身份标识'));
@@ -175,7 +195,9 @@ class OpenCodeRun {
 
   /** 确认原生用户消息已落库后才返回 accepted，HTTP 拒绝不阻塞后续输入。 */
   private async submit(text: string, attachments: NonNullable<OpenCodeRunSpec['opencodeInput']['attachments']>, clientId: string): Promise<OpenCodeDelivery> {
-    if (this.closed || this.stopping || this.entry.finalized) throw new Error('OpenCode 当前任务已结束，请重新发送。');
+    if (this.closed || this.stopping || this.entry.finalized) {
+      throw Object.assign(new Error('OpenCode 当前任务已结束，请重新发送。'), { code: 'OPENCODE_TURN_CLOSED' });
+    }
     const wasIdle = this.idle;
     const statusRevision = this.statusRevision;
     let admitted = false;

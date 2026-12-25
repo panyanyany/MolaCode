@@ -24,6 +24,7 @@ import { buildThreadCarryoverNotice, buildThreadCarryoverPayload, CarryoverAttac
 import { collectStoppedQuestionContext, prependStoppedQuestionContext } from './session-question-context';
 import { userInputErrorDetails } from './user-input-errors';
 import { appendAttachmentPromptContext, partitionAttachmentsByKind } from './attachment-prompt';
+import { projectPublicAttachments } from './attachment-projection';
 import { getSessionReadState } from './session-read-state';
 import type { PlogFn, RuntimeEntryLike, SessionLike, ViewerLike } from './process-runner-types';
 
@@ -347,16 +348,7 @@ export function createProcessMessageHandler(deps: MessageHandlerDeps) {
 
     const now = new Date().toISOString();
     let persistedInputMessageId: string | null = null;
-    const savedAttachments = resolvedAttachments.map((attachment) => ({
-      id: attachment.id,
-      kind: attachment.kind === 'file' ? 'file' : 'image',
-      filename: attachment.filename,
-      mime: attachment.mime,
-      size: attachment.size,
-      createdAt: attachment.createdAt,
-      expiresAt: attachment.expiresAt,
-      storageState: attachment.storageState,
-    }));
+    const savedAttachments = projectPublicAttachments(resolvedAttachments);
     if (!hideInHistory) {
       persistedInputMessageId = createMessageId();
       session.messages.push({

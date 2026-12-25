@@ -9,12 +9,14 @@ import { collectClosingQuestionHistory, settleBlockingQuestionHistory } from './
 import type { PlogFn, RuntimeEntryLike, SessionLike, ViewerLike, WsSendFn } from './process-runner-types';
 import { advanceSessionNotification, getSessionReadState } from './session-read-state';
 import type { MessageSubmissionResult } from './message-submission';
+import type { SessionTurnCoordinator } from './session-turn-coordinator';
 
 export type ProcessFinalizerDeps = {
   activeProcesses: Map<string, RuntimeEntryLike>;
   pendingSlashCommands: Map<string, Record<string, any>>;
   pendingCompactRetries: Map<string, Record<string, any>>;
   maxAutoCompactRetries: number;
+  turnCoordinator?: Pick<SessionTurnCoordinator, 'hasPendingAutoDrain' | 'pause' | 'drainNext'>;
   loadSession: (sessionId: string) => SessionLike | null;
   saveSession: (session: SessionLike) => void;
   wsSend: WsSendFn;
@@ -407,8 +409,15 @@ export function createProcessFinalizer(deps: ProcessFinalizerDeps) {
     const wantsReplay = shouldReplayWithCarryover || shouldReplayPrevious;
     const retrySource = wantsReplay && primaryViewer && pendingRetry ? findRetrySource(session, pendingRetry) : null;
     const willResume = !!primaryViewer && (!!retrySource || shouldAutoCompact);
-    if (!entry.userAbortRequested && !willResume) advanceSessionNotification(session);
+    const willDrainQueue = !entry.userAbortRequested && !runtimeFailed && !willResume
+      && !!deps.turnCoordinator?.hasPendingAutoDrain(sessionId);
+    if (!entry.userAbortRequested && !willResume && !willDrainQueue) advanceSessionNotification(session);
     saveSession(session);
+    if (entry.userAbortRequested) {
+      deps.turnCoordinator?.pause(sessionId, 'user_abort');
+    } else if (runtimeFailed && !willResume) {
+      deps.turnCoordinator?.pause(sessionId, 'turn_failed');
+    }
     if (typeof plog === 'function') {
       const lastMessage = Array.isArray(session.messages) && session.messages.length > 0
         ? session.messages[session.messages.length - 1] : null;
@@ -503,7 +512,7 @@ export function createProcessFinalizer(deps: ProcessFinalizerDeps) {
       // 沿用日志字段名，计数取自本次去重广播结果。
       refreshedClientCount: uniqueClientCount,
     });
-    if (shouldSendTaskCompletionNotification?.({ hasLiveViewers: hasLiveViewers(entry), sessionId, session, entry })) {
+    if (shouldSendTaskCompletionNotification?.({ hasLiveViewers: hasLiveViewers(entry), sessionId, session, entry }) && !willDrainQueue) {
       const title = session?.title || 'Untitled';
       const project = (getProjects?.() || []).find((item: any) => String(item?.id || '') === String(session?.projectId || ''));
       const projectName = project?.name || '未分组';
@@ -570,6 +579,9 @@ export function createProcessFinalizer(deps: ProcessFinalizerDeps) {
       submitAutomaticRetry(entry, primaryViewer, { text: '/compact', command: true, sessionId, mode: session.permissionMode || 'yolo' }, { hideInHistory: true }, compactRetry, compactSlash);
     } else if (pendingRetry && pendingCompactRetries.get(sessionId) === pendingRetry) {
       pendingCompactRetries.delete(sessionId);
+    }
+    if (willDrainQueue && deps.turnCoordinator) {
+      deps.turnCoordinator.drainNext(sessionId, { preferredViewer: primaryViewer });
     }
   }
 

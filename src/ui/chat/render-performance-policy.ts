@@ -169,6 +169,8 @@ export interface FingerprintableMessage {
   messageId?: unknown;
   content?: unknown;
   clientMessageId?: unknown;
+  deliveryStatus?: unknown;
+  deliveryError?: unknown;
   timestamp?: unknown;
   segments?: unknown;
   attachments?: unknown;
@@ -243,6 +245,8 @@ export function createSingleMessageFingerprint(message: FingerprintableMessage):
   hash = appendStructuredFnv(hash, message.format);
   hash = appendStructuredFnv(hash, message.messageId);
   hash = appendStructuredFnv(hash, message.clientMessageId || message.timestamp);
+  hash = appendStructuredFnv(hash, message.deliveryStatus);
+  hash = appendStructuredFnv(hash, message.deliveryError);
   hash = appendStructuredFnv(hash, message.content);
   hash = appendStructuredFnv(hash, message.segments || []);
   hash = appendStructuredFnv(hash, message.attachments || []);

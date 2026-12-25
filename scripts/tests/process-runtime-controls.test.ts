@@ -67,7 +67,7 @@ test('steer rejects empty input and records diagnostics', () => {
   assert.equal(viewer.sent.at(-1).type, 'steer_result');
 });
 
-test('steer persists a new user message before adapter dispatch', async () => {
+test('steer persists a new user message only after adapter accepts', async () => {
   const { controls, session, viewer } = createHarness();
   viewer.sent = [];
   await controls.handleSteer(viewer, {
@@ -80,6 +80,7 @@ test('steer persists a new user message before adapter dispatch', async () => {
   assert.equal(session.messages.at(-1).content, '继续执行');
   assert.equal(viewer.sent.at(-1).type, 'steer_result');
   assert.equal(viewer.sent.at(-1).accepted, true);
+  assert.equal(viewer.sent.at(-1).disposition, 'steered');
 });
 
 // 有效重试也必须等退出，退出失败不能消耗一次性按钮或追加历史。
@@ -216,27 +217,55 @@ test('中转停止失败只撤销原运行标记且要求精确原生会话身�
 });
 test('没有网页CLI连接时仍可显式停止沙箱，停止失败如实上报',async()=>{const h=createHarness({active:false});h.viewer.sent=[];h.session.agent='relay';let called=0;h.deps.stopRelaySession=async()=>{called++;throw new Error('backend stop failed')};await createRuntimeControls(h.deps as any).handleAbort(h.viewer,{sessionId:'session-1'});assert.equal(called,1);assert.equal(h.viewer.sent.at(-1).type,'error');assert.match(h.viewer.sent.at(-1).message,/backend stop failed/)});
 
-// OpenCode 与 Codex 复用同一个 steer 协议、持久化及失败回执。
-test('OpenCode steer 写入历史后交给原生服务，失败保留消息并返回会话归属', async () => {
+// OpenCode 与 Codex 复用同一个 steer 协议：严格先受理再落盘，拒绝绝不写入权威历史。
+test('OpenCode steer 受理后才写入历史，拒绝不落盘并返回 rejected', async () => {
   const h = createHarness();
   h.viewer.sent = [];
   h.deps.getSessionAgent = () => 'opencode';
   h.entry.codexAppServer = false;
   let observed: string[] = [];
-  h.entry.steerOpenCode = async (text: string, clientId: string) => {
-    assert.equal(h.session.messages.at(-1).content, text);
-    observed.push(clientId);
-    if (text === 'bad') throw new Error('native rejected');
-    return { fallback: false };
+  h.entry.steerAdapter = {
+    async tryLiveSteer({ text, clientMessageId }) {
+      assert.equal(h.session.messages.some((m: any) => m.content === text), false);
+      observed.push(clientMessageId);
+      if (text === 'bad') throw new Error('native rejected');
+      return { outcome: 'steered', fallback: false };
+    },
   };
   const controls = createRuntimeControls(h.deps as any);
   await controls.handleSteer(h.viewer, { sessionId: h.session.id, text: 'good', clientMessageId: 'a' });
   assert.equal(h.viewer.sent.at(-1).accepted, true);
+  assert.equal(h.viewer.sent.at(-1).disposition, 'steered');
+  assert.equal(h.session.messages.at(-1).content, 'good');
   await controls.handleSteer(h.viewer, { sessionId: h.session.id, text: 'bad', clientMessageId: 'b' });
   assert.equal(h.viewer.sent.at(-1).accepted, false);
+  assert.equal(h.viewer.sent.at(-1).disposition, 'rejected');
+  assert.equal(h.viewer.sent.at(-1).errorKind, undefined);
   assert.equal(h.viewer.sent.at(-1).sessionId, h.session.id);
-  assert.equal(h.session.messages.at(-1).content, 'bad');
+  assert.equal(h.session.messages.length, 1);
+  assert.equal(h.session.messages.at(-1).content, 'good');
   assert.deepEqual(observed, ['a', 'b']);
+});
+
+test('排队路径同样前置检查已落盘幂等性，且重复队列身份不再次入队或触发追加', async () => {
+  const h = createHarness({ active: false });
+  h.viewer.sent = [];
+  h.session.messages = [{ role: 'user', content: '已完成', clientMessageId: 'dup-done' }];
+  let enqueueCount = 0;
+  let drainCount = 0;
+  h.deps.turnCoordinator = {
+    hasItem: (_id: string, clientId: string) => clientId === 'in-queue',
+    enqueue(_sessionId: string, item: any) {
+      enqueueCount++;
+      return { ok: true, item: { clientMessageId: item.clientMessageId, text: item.text, attachmentCount: 0, createdAt: item.createdAt }, deduplicated: false };
+    },
+    drainNext() { drainCount++; return true; },
+  };
+  const controls = createRuntimeControls(h.deps as any);
+  await controls.handleSteer(h.viewer, { sessionId: h.session.id, text: '已完成', clientMessageId: 'dup-done' });
+  assert.equal(h.viewer.sent.at(-1).disposition, 'steered');
+  assert.equal(enqueueCount, 0);
+  assert.equal(drainCount, 0);
 });
 
 test('OpenCode 初始化期间也可以停止，无 pid 时不能提前报告完成', async () => {
@@ -250,25 +279,46 @@ test('OpenCode 初始化期间也可以停止，无 pid 时不能提前报告完
   assert.deepEqual(h.viewer.sent, []);
 });
 
-test('Antigravity 追加经统一入口保存并发送回执，重试用原消息身份', async () => {
+test('Antigravity 追加先受理再保存并幂等去重，不可用窗口自动排队', async () => {
   const h = createHarness();
   h.viewer.sent = [];
   h.deps.getSessionAgent = () => 'agy';
   h.entry.codexAppServer = false;
   const observed: unknown[][] = [];
-  h.entry.steerAgy = async (text: string, id: string, alreadyPersisted: boolean) => {
-    assert.equal(h.session.messages.at(-1).content, text);
-    observed.push([id, alreadyPersisted]);
-    return { fallback: false };
+  let mode: 'steered' | 'unavailable' = 'steered';
+  h.entry.steerAdapter = {
+    async tryLiveSteer({ text, clientMessageId }) {
+      if (mode === 'unavailable') return { outcome: 'unavailable', reason: 'closing' };
+      assert.equal(h.session.messages.some((m: any) => m.clientMessageId === clientMessageId), false);
+      observed.push([text, clientMessageId]);
+      return { outcome: 'steered', fallback: false };
+    },
+  };
+  const queued: any[] = [];
+  h.deps.turnCoordinator = {
+    enqueue(_sessionId: string, item: any) {
+      queued.push(item);
+      return { ok: true, item: { clientMessageId: item.clientMessageId, text: item.text, attachmentCount: 0, createdAt: item.createdAt }, deduplicated: false };
+    },
+    drainNext() { return false; },
   };
   const controls = createRuntimeControls(h.deps as any);
   const input = { sessionId: h.session.id, text: '继续这一轮', clientMessageId: 'msg-agy' };
   await controls.handleSteer(h.viewer, input);
   await controls.handleSteer(h.viewer, input);
   assert.equal(h.session.messages.length, 1);
-  assert.deepEqual(observed, [['msg-agy', false], ['msg-agy', true]]);
+  assert.deepEqual(observed, [['继续这一轮', 'msg-agy']]);
   assert.equal(h.viewer.sent.at(-1).type, 'steer_result');
   assert.equal(h.viewer.sent.at(-1).accepted, true);
+  assert.equal(h.viewer.sent.at(-1).disposition, 'steered');
+
+  mode = 'unavailable';
+  await controls.handleSteer(h.viewer, { sessionId: h.session.id, text: '排队下一轮', clientMessageId: 'msg-agy-2' });
+  assert.equal(h.viewer.sent.at(-1).accepted, true);
+  assert.equal(h.viewer.sent.at(-1).disposition, 'queued');
+  assert.equal(h.session.messages.length, 1);
+  assert.equal(queued.length, 1);
+  assert.equal(queued[0].text, '排队下一轮');
 });
 
 test('失败重试等待期间切走时继续目标任务，但不迁移发起页订阅', async () => {

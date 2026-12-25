@@ -121,7 +121,12 @@ export function reconcileVirtualRows(input: ReconcileVirtualRowsInput): void {
       existing.index = vItem.index;
       existing.wrapper.dataset.index = String(vItem.index);
       existing.wrapper.style.transform = `translateY(${Math.round(vItem.start)}px)`;
-      if (!live && (existing.live || existing.fingerprint !== fingerprint)) {
+      if (live && existing.messageEl !== live) {
+        // 原地更新 live 气泡（例如 sending -> steered / failed）必须替换已挂载 DOM 节点，否则画面仍停留在旧状态。
+        existing.messageEl.replaceWith(live);
+        existing.messageEl = live;
+        existing.fingerprint = fingerprint;
+      } else if (!live && (existing.live || existing.fingerprint !== fingerprint)) {
         // 包装行已由虚拟器持续观察。缓存图片可能在同一帧恢复原高，不能把替换中的临时高度写入缓存。
         const replacement = buildMessageElement(message);
         const current = existing.messageEl;

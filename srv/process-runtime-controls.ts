@@ -1,4 +1,4 @@
-// Runtime controls：处理停止任务、失败重试和运行中 steer 的控制面操作。
+// Runtime controls：处理停止任务与失败重试，并将追加/待发队列控制委派给 srv/process-steer-controls.ts。
 
 import { stopRelayDevelopment } from './relay-session-actions';
 import { markPendingThreadCarryover } from './session-thread-carryover';
@@ -8,20 +8,22 @@ import {
   messageTextForCarryover, resolveCarryoverAttachments, stripToolDataForRetry,
 } from './codex-carryover';
 import { userInputErrorDetails } from './user-input-errors';
-import { classifyCodexTurnError } from './codex-turn-error';
-import { createMessageId } from './message-identity';
 import { collectStoppedQuestionContext } from './session-question-context';
 import { requestProcessStop } from './process-stop';
 import { markUserAbort } from './process-user-abort';
-import { createSkillCheckQueue, type PreparedSkills, type SkillMenuService } from './skill-menu-handler';
+import { createSkillCheckQueue, type SkillMenuService } from './skill-menu-handler';
 import type { MessageSubmissionResult } from './message-submission';
+import type { SessionTurnCoordinator } from './session-turn-coordinator';
+import { createProcessSteerControls } from './process-steer-controls';
 import type { PlogFn, RuntimeEntryLike, SessionLike, ViewerLike, WsSendFn } from './process-runner-types';
 
 type RuntimeControlsDeps = {
   skillMenu?: SkillMenuService;
   cancelPendingSkillChecks?: (sessionId: string) => void;
-  stopRelaySession?: (session: SessionLike, id?:string) => Promise<unknown>;
+  stopRelaySession?: (session: SessionLike, id?: string) => Promise<unknown>;
   contextReset: SessionContextReset;
+  turnCoordinator?: SessionTurnCoordinator;
+  maxMessageAttachments?: number;
   activeProcesses: Map<string, RuntimeEntryLike>;
   codexAppServer: Record<string, any>;
   wsSessionMap: Map<ViewerLike, string>;
@@ -50,7 +52,6 @@ export function createRuntimeControls(deps: RuntimeControlsDeps) {
     plog,
     loadSession,
     resolveMessageAttachments,
-    saveSession,
     getSessionAgent,
     isProcessRunning,
     addViewer,
@@ -60,9 +61,29 @@ export function createRuntimeControls(deps: RuntimeControlsDeps) {
     broadcastSessionSnapshot,
     broadcastSessionListForSession,
     handleMessage,
+    saveSession,
   } = deps;
 
   const checks = createSkillCheckQueue<RuntimeEntryLike | string>(deps.skillMenu);
+  const steerControls = createProcessSteerControls({
+    checks,
+    turnCoordinator: deps.turnCoordinator,
+    maxMessageAttachments: deps.maxMessageAttachments,
+    activeProcesses,
+    codexAppServer,
+    wsSessionMap,
+    wsSend,
+    plog,
+    loadSession,
+    resolveMessageAttachments,
+    saveSession,
+    getSessionAgent,
+    addViewer,
+    logCodexSteeringDebug,
+    logCodexSteeringDebugForSocket,
+    broadcastSessionSnapshot,
+    broadcastSessionListForSession,
+  });
 
   function handleAbort(ws: ViewerLike, msg: Record<string, any>) {
     const sessionId = String(msg?.sessionId || wsSessionMap.get(ws) || '').trim();
@@ -79,16 +100,16 @@ export function createRuntimeControls(deps: RuntimeControlsDeps) {
       wsAttached: !!entry?.ws,
       agent: entry?.agent || null,
     });
-    const session=loadSession(sessionId);
+    const session = loadSession(sessionId);
     if (entry?.agent === 'relay' || session?.agent === 'relay') {
-      if(!session)return wsSend(ws,{type:'error',sessionId,message:'Session not found'});
+      if (!session) return wsSend(ws, { type: 'error', sessionId, message: 'Session not found' });
       if (entry && (!entry.relaySessionId || entry.agent !== 'relay')) {
         return wsSend(ws, { type: 'error', sessionId, message: '无法确认当前中转沙箱运行身份，请刷新后重试。' });
       }
       const rollbackAbort = entry ? markUserAbort(entry, () => activeProcesses.get(sessionId) === entry) : () => {};
-      return (deps.stopRelaySession??stopRelayDevelopment)(session,entry?.relaySessionId).then(
-        ()=>wsSend(ws,{type:'done',sessionId}),
-        (error:unknown)=>{ rollbackAbort(); wsSend(ws,{type:'error',sessionId,message:error instanceof Error?error.message:String(error)}); },
+      return (deps.stopRelaySession ?? stopRelayDevelopment)(session, entry?.relaySessionId).then(
+        () => wsSend(ws, { type: 'done', sessionId }),
+        (error: unknown) => { rollbackAbort(); wsSend(ws, { type: 'error', sessionId, message: error instanceof Error ? error.message : String(error) }); },
       );
     }
     // 等待进程退出或初始化期间也必须允许取消，不能报告 done 后继续执行。
@@ -224,7 +245,9 @@ export function createRuntimeControls(deps: RuntimeControlsDeps) {
       resume(current, plan) {
         // 等待退出时页面可能已离开，内部重试仍可运行，输出交给目标会话的 viewer。
         const viewer = wsSessionMap.get(ws) === sessionId ? ws : { sessionEventAcks: new Map() };
-        const result = handleMessage(viewer, { type: 'message', sessionId,
+        const result = handleMessage(viewer, {
+          type: 'message',
+          sessionId,
           text: plan.text,
           attachments: plan.rawAttachments,
           mode: current.permissionMode || 'yolo',
@@ -244,7 +267,7 @@ export function createRuntimeControls(deps: RuntimeControlsDeps) {
           wsSend(ws, { type: 'error', sessionId, message: result.reason });
         }
       },
-    }).then(result => {
+    }).then((result) => {
       if (!result.synchronized) wsSend(ws, { type: 'error', sessionId, message: '重试已提交，但实时同步失败，请重新载入会话。' });
     }).catch((error: unknown) => {
       // 附件解析的内部原因只记入服务端日志，保留重试入口。
@@ -258,166 +281,9 @@ export function createRuntimeControls(deps: RuntimeControlsDeps) {
     });
   }
 
-  // 校验会话能力后，把运行中消息交给当前 Agent 的原生回合。
-  function handleSteer(ws: ViewerLike, msg: Record<string, any>) {
-    const sessionId = String(msg?.sessionId || wsSessionMap.get(ws) || '').trim();
-    const text = typeof msg?.text === 'string' ? msg.text.trim() : '';
-    const clientMessageId = typeof msg?.clientMessageId === 'string' ? msg.clientMessageId.trim() : '';
-    if (!sessionId || !text) {
-      logCodexSteeringDebugForSocket(ws, sessionId || null, 'rejected-invalid-input', {
-        clientMessageId: clientMessageId || null,
-        hasText: !!text,
-      });
-      return wsSend(ws, { type: 'steer_result', sessionId, accepted: false, message: '运行中追加消息不能为空。', clientMessageId, text });
-    }
-    // 先核验发送文本和来源，失败时把原消息身份交还草稿，不广播未通过的输入。
-    const input = { sessionId, text, clientMessageId };
-    const reject = (message: string) => wsSend(ws, { type: 'steer_result', ...input, accepted: false, message });
-    const entry = activeProcesses.get(sessionId);
-    // 投递前的读写可能同步抛错。异步目录回调须自行收口，避免未处理的拒绝。
-    const dispatch = (prepared?: PreparedSkills) => {
-      try {
-        return dispatchSteer(ws, input, prepared);
-      } catch (error) {
-        plog?.('ERROR', 'steer_dispatch_failed', { sessionId, clientMessageId,
-          message: error instanceof Error ? error.message : String(error),
-          stack: error instanceof Error ? error.stack : null });
-        return reject('追加消息失败，请重试。');
-      }
-    };
-    const { activeTurnId, generation } = entry?.codexTurnState?.snapshot ?? {};
-    return checks.run(entry ?? sessionId, { ...input, skillBindings: msg.skillBindings }, prepared => {
-      const current = entry?.codexTurnState?.snapshot;
-      if (entry !== activeProcesses.get(sessionId) || current?.activeTurnId !== activeTurnId || current?.generation !== generation) {
-        return reject('原回合已切换，请确认后重试。');
-      }
-      return dispatch(prepared);
-    }, reject) ?? dispatch();
-  }
-
-  /** 保留原有追加通道的持久化、投递和回执顺序。 */
-  function dispatchSteer(ws: ViewerLike, input: { sessionId: string; text: string; clientMessageId: string }, prepared?: PreparedSkills) {
-    const { sessionId, text, clientMessageId } = input;
-    const session = loadSession(sessionId);
-    const entry = activeProcesses.get(sessionId);
-    const agent = session && getSessionAgent(session);
-    const steerAgy = agent === 'agy' ? entry?.steerAgy : undefined;
-    const steerOpenCode = agent === 'opencode' ? entry?.steerOpenCode : undefined;
-    if (!session || !entry || entry.finalized || (!steerAgy && !steerOpenCode && (agent !== 'codex' || !entry.codexAppServer))) {
-      logCodexSteeringDebugForSocket(ws, sessionId, 'rejected-not-running', {
-        clientMessageId: clientMessageId || null,
-        sessionFound: !!session,
-        agent: session ? getSessionAgent(session) : null,
-        activeProcessPresent: !!entry,
-        codexAppServerPresent: !!entry?.codexAppServer,
-        activeTurnId: entry?.codexTurnState?.snapshot?.activeTurnId || null,
-      });
-      return wsSend(ws, { type: 'steer_result', sessionId, accepted: false, message: '当前会话不支持运行中追加消息。', clientMessageId, text });
-    }
-    if (prepared?.skills.length && agent !== prepared.agent) {
-      return wsSend(ws, { type: 'steer_result', ...input, accepted: false, message: '当前 Agent 不支持追加指定来源的技能。' });
-    }
-    if (steerAgy && !clientMessageId) {
-      return wsSend(ws, { type: 'steer_result', sessionId, accepted: false, message: 'Antigravity 追加缺少消息身份。', clientMessageId, text });
-    }
-    logCodexSteeringDebug(entry, 'accepted-for-dispatch', {
-      clientMessageId: clientMessageId || null,
-      activeProcessPresent: true,
-      activeTurnId: entry.codexTurnState?.snapshot?.activeTurnId || null,
-    });
-    plog?.('INFO', `debug-${agent}-turn:steer-received`, {
-      sessionId,
-      clientMessageId: clientMessageId || null,
-      textLength: text.length,
-      entryTurnCount: entry.codexTurnCount || 0,
-    });
-    logCodexSteeringDebug(entry, 'received', {
-      clientMessageId: clientMessageId || null,
-      textLength: text.length,
-      activeTurnId: entry.codexTurnState?.snapshot?.activeTurnId || null,
-      threadId: entry.codexTurnState?.snapshot?.threadId || null,
-    });
-    // 目录返回时页面可能已断开或切至另一会话，不能把旧订阅重新加回。
-    if (ws.readyState === 1 && wsSessionMap.get(ws) === sessionId) addViewer(entry, ws);
-    const pendingSession = loadSession(sessionId) || session;
-    pendingSession.messages = Array.isArray(pendingSession.messages) ? pendingSession.messages : [];
-    const alreadyPersisted = pendingSession.messages.some((message: any) => message?.clientMessageId === clientMessageId);
-    if (!alreadyPersisted) {
-      const now = new Date().toISOString();
-      pendingSession.messages.push({
-        role: 'user',
-        ...(steerAgy ? { messageId: createMessageId() } : {}),
-        content: text,
-        attachments: [],
-        timestamp: now,
-        clientMessageId: clientMessageId || undefined,
-      });
-      pendingSession.updated = now;
-      saveSession(pendingSession);
-      broadcastSessionSnapshot(pendingSession, entry);
-      broadcastSessionListForSession(sessionId, entry);
-    }
-    const delivery = steerAgy ? steerAgy(text, clientMessageId, alreadyPersisted)
-      : steerOpenCode ? steerOpenCode(text, clientMessageId)
-      : prepared?.skills.length ? codexAppServer.steer(sessionId, text, clientMessageId, prepared.skills)
-      : codexAppServer.steer(sessionId, text, clientMessageId);
-    return delivery.then((result: any) => {
-      // 历史写入早于投递，唯有原生通道确认后才能记录使用。
-      prepared?.recordAccepted();
-      plog?.('INFO', `debug-${agent}-turn:steer-accepted`, {
-        sessionId,
-        clientMessageId: clientMessageId || null,
-        textLength: text.length,
-        fallback: !!result?.fallback,
-        turnId: result?.turnId || null,
-      });
-      logCodexSteeringDebug(entry, 'accepted', {
-        clientMessageId: clientMessageId || null,
-        textLength: text.length,
-        fallback: !!result?.fallback,
-        turnId: result?.turnId || null,
-      });
-      wsSend(ws, {
-        type: 'steer_result',
-        accepted: true,
-        sessionId,
-        clientMessageId,
-        text,
-        fallback: !!result?.fallback,
-        turnId: result?.turnId || null,
-      });
-    }).catch((error: unknown) => {
-      // steer 失败也保留用户消息，避免网络或协议错误造成静默丢消息；用户可从输入框重试。
-      plog?.('WARN', steerAgy ? 'agy_acp_steer_rejected' : steerOpenCode ? 'opencode_service_steer_rejected' : 'codex_app_server_steer_rejected', {
-        sessionId,
-        clientMessageId: clientMessageId || null,
-        message: error instanceof Error ? error.message : String(error),
-        code: (error as any)?.code || null,
-        stack: error instanceof Error ? error.stack : null,
-      });
-      logCodexSteeringDebug(entry, 'rejected', {
-        clientMessageId: clientMessageId || null,
-        message: error instanceof Error ? error.message : String(error),
-        ...(agent === 'codex' && prepared?.skills.length ? { errorKind: classifyCodexTurnError(error) } : {
-          code: (error as any)?.code || null,
-          stack: error instanceof Error ? error.stack : null,
-        }),
-      });
-      wsSend(ws, {
-        type: 'steer_result',
-        accepted: false,
-        sessionId,
-        message: (error instanceof Error ? error.message : undefined) || '运行中追加消息失败',
-        clientMessageId,
-        text,
-        ...(steerAgy ? {} : { errorKind: classifyCodexTurnError(error) }),
-      });
-    });
-  }
-
   return {
     handleAbort,
     handleRetryFailedSession,
-    handleSteer,
+    ...steerControls,
   };
 }

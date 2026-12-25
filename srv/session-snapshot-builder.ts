@@ -23,6 +23,8 @@ type SnapshotBuilderDeps = {
   resolveDisplayModel: (session: SessionLike) => string;
   /** 可选读取 Antigravity 已缓存的模型/思考强度选项，随会话快照首帧透传。 */
   getAgySessionOptions?: (session: SessionLike) => AgySessionOptions | null;
+  /** 可选读取内存态待发队列快照，保证刷新和多端同步看到同一队列。 */
+  getSessionFollowUpQueue?: (sessionId: string) => import('../src/shared/followup-queue').SessionQueueSnapshot;
 };
 
 /** 重置后的有序事件与兼容广播都要使用当前目录，避免客户端继续保留旧上下文的选项。 */
@@ -114,6 +116,7 @@ export function createSessionSnapshotBuilder(deps: SnapshotBuilderDeps) {
       ? (activeEntry?.agent === 'agy' ? activeEntry.agyOptions : null) ?? deps.getAgySessionOptions?.(session1)
       : undefined;
     const settings = projectSessionSettings({ ...session1, agent }, options);
+    const followUpQueue = deps.getSessionFollowUpQueue?.(session1.id) ?? { items: [], pausedReason: null };
     return {
       type: 'session_info',
       title: session1.title,
@@ -129,6 +132,8 @@ export function createSessionSnapshotBuilder(deps: SnapshotBuilderDeps) {
       ...getSessionReadState(session1),
       eventSequence: session1.eventSequence || 0,
       isRunning: deps.activeProcesses.has(session1.id),
+      queuedMessages: followUpQueue.items,
+      queuePausedReason: followUpQueue.pausedReason,
       ...(activeEntry ? { turnModel: projectTurnModel(activeEntry) } : {}),
       ...buildRuntimeMeta(session1, deps),
       ...overrides,

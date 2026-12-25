@@ -20,6 +20,18 @@ function normalizeOutlineText(text: string): string {
 // 与常量单一真源 AGENT_ORDER 保持同步，避免新增 Agent 时聊天气泡头像静默回退。
 const KNOWN_AGENT_ICON_IDS = new Set<string>(AGENT_ORDER);
 
+export interface UserDeliveryActions {
+  onRetry: (clientMessageId: string) => void;
+  onRemove: (clientMessageId: string) => void;
+}
+
+let userDeliveryActions: UserDeliveryActions | null = null;
+
+/** 显式注册本地失败气泡动作回调，避免全局无类型 CustomEvent 耦合。 */
+export function configureUserDeliveryActions(actions: UserDeliveryActions | null): void {
+  userDeliveryActions = actions;
+}
+
 function resolveMessageAgentId(message: ChatMessage | null): string {
   return String(message?.agent || sessionState.currentAgent || '').trim().toLowerCase();
 }
@@ -90,6 +102,15 @@ export function createMsgElement(
     div.dataset.outlineText = normalizeOutlineText(content);
     const identity = String(message?.clientMessageId || message?.timestamp || '').trim();
     if (identity) div.dataset.messageIdentity = identity;
+    if (message?.timestamp) div.dataset.messageTimestamp = String(message.timestamp);
+    if (message?.deliveryStatus === 'sending') {
+      div.classList.add('msg-delivery-sending');
+      div.dataset.deliveryStatus = 'sending';
+    } else if (message?.deliveryStatus === 'failed') {
+      div.classList.add('msg-delivery-failed');
+      div.dataset.deliveryStatus = 'failed';
+      if (message.deliveryError) div.dataset.deliveryError = String(message.deliveryError);
+    }
   }
 
   if (role === 'system') {
@@ -157,6 +178,34 @@ export function createMsgElement(
     header.appendChild(senderLabel);
     div.appendChild(header);
     div.appendChild(bubble);
+    if (message?.deliveryStatus === 'failed') {
+      const failureBar = document.createElement('div');
+      failureBar.className = 'msg-delivery-error-bar';
+      const errorText = document.createElement('span');
+      errorText.className = 'msg-delivery-error-text';
+      errorText.textContent = `未送达：${String(message.deliveryError || '发送失败')}`;
+      failureBar.appendChild(errorText);
+
+      const actionWrap = document.createElement('div');
+      actionWrap.className = 'msg-delivery-actions';
+      const retryBtn = document.createElement('button');
+      retryBtn.type = 'button';
+      retryBtn.className = 'msg-delivery-btn is-retry';
+      retryBtn.textContent = '重试';
+      retryBtn.addEventListener('click', () => {
+        userDeliveryActions?.onRetry(String(message.clientMessageId || ''));
+      });
+      const removeBtn = document.createElement('button');
+      removeBtn.type = 'button';
+      removeBtn.className = 'msg-delivery-btn';
+      removeBtn.textContent = '删除';
+      removeBtn.addEventListener('click', () => {
+        userDeliveryActions?.onRemove(String(message.clientMessageId || ''));
+      });
+      actionWrap.append(retryBtn, removeBtn);
+      failureBar.appendChild(actionWrap);
+      bubble.appendChild(failureBar);
+    }
     bubble.appendChild(createUserMetaBar({
       content,
       message,
@@ -205,4 +254,56 @@ export function appendUserMessage(text: string, attachments: unknown[] = [], mes
   }
   // 用户主动发送是明确的贴底意图；滚动接口会统一委托给虚拟列表。
   requestScrollToBottomFromUserAction();
+}
+
+function escapeSelectorId(id: string): string {
+  return typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+    ? CSS.escape(id)
+    : id.replace(/["\\]/g, '\\$&');
+}
+
+/** 按 clientMessageId 移除仅前端可见的临时用户气泡。 */
+export function removeUserMessageByClientId(clientMessageId: string): boolean {
+  if (!clientMessageId) return false;
+  const list = getActiveVirtualMessageList();
+  if (list?.isActive()) return list.removeLiveMessageByClientId(clientMessageId);
+  const messagesDiv = getMessagesDiv();
+  const node = messagesDiv?.querySelector(`.msg.user[data-message-identity="${escapeSelectorId(clientMessageId)}"]`);
+  if (!node) return false;
+  node.remove();
+  return true;
+}
+
+/** 按 clientMessageId 原地更新临时用户气泡状态（发送中 -> 已确认 / 未送达）。 */
+export function updateUserMessageByClientId(
+  clientMessageId: string,
+  updater: (message: ChatMessage) => ChatMessage,
+  fallbackMessage?: ChatMessage,
+): boolean {
+  if (!clientMessageId) return false;
+  const list = getActiveVirtualMessageList();
+  if (list?.isActive()) {
+    return list.updateLiveMessageByClientId(
+      clientMessageId,
+      updater,
+      (nextMessage) => createMsgElement('user', String(nextMessage.content || ''), nextMessage.attachments || [], nextMessage),
+    );
+  }
+  const messagesDiv = getMessagesDiv();
+  const node = messagesDiv?.querySelector(`.msg.user[data-message-identity="${escapeSelectorId(clientMessageId)}"]`) as HTMLElement | null;
+  if (!node) return false;
+  const currentMessage: ChatMessage = fallbackMessage ? { ...fallbackMessage } : {
+    role: 'user',
+    clientMessageId,
+    content: node.querySelector('.msg-text')?.textContent || '',
+    attachments: [],
+    ...(node.dataset?.messageTimestamp ? { timestamp: node.dataset.messageTimestamp } : {}),
+    ...(node.dataset?.deliveryStatus === 'sending' || node.dataset?.deliveryStatus === 'failed'
+      ? { deliveryStatus: node.dataset.deliveryStatus }
+      : {}),
+    ...(node.dataset?.deliveryError ? { deliveryError: node.dataset.deliveryError } : {}),
+  };
+  const nextMessage = updater(currentMessage);
+  node.replaceWith(createMsgElement('user', String(nextMessage.content || ''), nextMessage.attachments || [], nextMessage));
+  return true;
 }

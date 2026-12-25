@@ -6,25 +6,34 @@ import { rememberSessionEventAck } from './session-event-transport';
 import { traceTerminalEventAck } from './session-terminal-delivery';
 
 export function setupWsDispatch(handlers) {
-  const sessionMutations = new Set(['answer_agy_permission', 'answer_user_input', 'stop_user_input', 'abort', 'message', 'steer', 'retry_failed_session', 'delete_session', 'rename_session', 'set_session_flagged',
+  const sessionMutations = new Set(['answer_agy_permission', 'answer_user_input', 'stop_user_input', 'abort', 'message', 'steer',
+    'cancel_queued_message', 'resume_queued_messages', 'clear_queued_messages',
+    'retry_failed_session', 'delete_session', 'rename_session', 'set_session_flagged',
     'truncate_session_for_edit', 'set_mode', 'set_session_model', 'set_session_reasoning_effort', 'set_session_provider', 'set_agy_session_option']);
   function dispatchMessage(ws, msg) {
     // 专用诊断信封独立于会话命令与权威事件同步，不进入业务分支。
     if (handlers.handleDiagnosticMessage?.(ws, msg)) return;
-    if (sessionMutations.has(msg?.type) && handlers.isSessionClearing?.(String(msg.sessionId || ''))) {
+    const boundSessionId = String(msg?.sessionId || handlers.wsSessionMap?.get(ws) || '').trim();
+    if (sessionMutations.has(msg?.type) && boundSessionId && handlers.isSessionClearing?.(boundSessionId)) {
       const message = '会话正在重置或清理，请稍后再操作。';
-      const { sessionId, clientMessageId } = msg;
-      // 技能草稿已在浏览器乐观清空，即使未进入发送处理器也必须按原消息身份拒绝。
-      if (Array.isArray(msg.skillBindings) && msg.skillBindings.length) {
-        if (msg.type === 'message') {
-          return handlers.wsSend(ws, { type: 'error', code: 'skill_rejected', sessionId, clientMessageId, message });
-        }
-        if (msg.type === 'steer') {
-          return handlers.wsSend(ws, { type: 'steer_result', accepted: false, sessionId, clientMessageId,
-            text: typeof msg.text === 'string' ? msg.text : '', message });
-        }
+      const { clientMessageId } = msg;
+      // 清理窗口对所有 steer 统一返回带 disposition 的拒绝回执，避免无技能请求长期卡在 sending。
+      if (msg.type === 'steer') {
+        return handlers.wsSend(ws, {
+          type: 'steer_result',
+          accepted: false,
+          disposition: 'rejected',
+          sessionId: boundSessionId,
+          clientMessageId,
+          text: typeof msg.text === 'string' ? msg.text : '',
+          message,
+        });
       }
-      handlers.wsSend(ws, { type: 'system_message', sessionId, message });
+      // 技能草稿已在浏览器乐观清空，即使未进入发送处理器也必须按原消息身份拒绝。
+      if (Array.isArray(msg.skillBindings) && msg.skillBindings.length && msg.type === 'message') {
+        return handlers.wsSend(ws, { type: 'error', code: 'skill_rejected', sessionId: boundSessionId, clientMessageId, message });
+      }
+      handlers.wsSend(ws, { type: 'system_message', sessionId: boundSessionId, message });
       return;
     }
     if (msg?.type === 'delete_project' && handlers.isProjectClearing?.(msg.projectId || msg.id)) {
@@ -272,6 +281,15 @@ export function setupWsDispatch(handlers) {
         break;
       case 'steer':
         handlers.handleSteer(ws, msg);
+        break;
+      case 'cancel_queued_message':
+        handlers.handleCancelQueuedMessage?.(ws, msg);
+        break;
+      case 'resume_queued_messages':
+        handlers.handleResumeQueuedMessages?.(ws, msg);
+        break;
+      case 'clear_queued_messages':
+        handlers.handleClearQueuedMessages?.(ws, msg);
         break;
       case 'retry_failed_session':
         handlers.handleRetryFailedSession(ws, msg);

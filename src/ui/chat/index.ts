@@ -30,7 +30,12 @@ export { renderComposerRunState } from './composer-run-state';
 export { renderMessages } from './message-renderer';
 export { prependHistoryMessages } from './history';
 export { appendToolCall, updateToolCall } from './tool-calls';
-export { appendUserMessage } from './message-element';
+export {
+  appendUserMessage,
+  configureUserDeliveryActions,
+  removeUserMessageByClientId,
+  updateUserMessageByClientId,
+} from './message-element';
 export { appendSystemMessage, appendError } from './errors';
 export { scrollToBottom, updateScrollbar, setupScrollbar, pauseFollowBottom } from './scrollbar';
 export { countRenderedMessages, getLastRenderedMessageIdentity } from './dom';

@@ -58,6 +58,7 @@ type SessionBroadcastDeps = {
   getSessionListSnapshot?: (options: JsonRecord) => unknown[] | null;
   getSessionAgent: (session: SessionLike) => string;
   getAgySessionOptions?: (session: SessionLike) => AgySessionOptions | null;
+  getSessionFollowUpQueue?: (sessionId: string) => import('../src/shared/followup-queue').SessionQueueSnapshot;
   logCodexSteeringDebug: (entry: JsonRecord, event: string, payload?: JsonRecord) => void;
   plog?: PlogFn;
   resolveSessionDisplayModel?: (session: SessionLike) => string | null;
@@ -107,6 +108,7 @@ export function createSessionBroadcast(deps: SessionBroadcastDeps) {
   function sendSessionSnapshot(ws: ViewerLike, session: SessionLike, overrides: JsonRecord = {}) {
     const computedIsRunning = activeProcesses.has(session.id);
     const activeEntry = activeProcesses.get(session.id);
+    const followUpQueue = deps.getSessionFollowUpQueue?.(session.id) ?? { items: [], pausedReason: null };
     const modelMeta = resolveSessionModelMeta(session, { buildSessionModelMeta, resolveSessionDisplayModel });
     const runningAssistant = computedIsRunning ? buildRunningAssistant(activeEntry, overrides) : null;
     const clientMessages = Array.isArray(session.messages)
@@ -152,6 +154,8 @@ export function createSessionBroadcast(deps: SessionBroadcastDeps) {
       updated: session.updated,
       eventSequence: session.eventSequence || 0,
       isRunning: computedIsRunning,
+      queuedMessages: followUpQueue.items,
+      queuePausedReason: followUpQueue.pausedReason,
       ...(activeEntry ? { turnModel: projectTurnModel(activeEntry) } : {}),
       ...buildSessionSettingsMeta(session, getSessionAgent(session), deps.getAgySessionOptions),
       ...buildSessionRuntimeMeta(session),
@@ -183,6 +187,7 @@ export function createSessionBroadcast(deps: SessionBroadcastDeps) {
   ) {
     const computedIsRunning = activeProcesses.has(session.id);
     const activeEntry = activeProcesses.get(session.id);
+    const followUpQueue = deps.getSessionFollowUpQueue?.(session.id) ?? { items: [], pausedReason: null };
     const modelMeta = resolveSessionModelMeta(session, { buildSessionModelMeta, resolveSessionDisplayModel });
     const runningAssistant = computedIsRunning ? buildRunningAssistant(activeEntry, overrides) : null;
     const projectedMessages = Array.isArray(session.messages)
@@ -204,6 +209,7 @@ export function createSessionBroadcast(deps: SessionBroadcastDeps) {
       agent: getSessionAgent(session), ...getSessionReadState(session), cwd: session.cwd || null, projectId: session.projectId || null,
       totalCost: session.totalCost || 0, totalUsage: session.totalUsage || null, historyTotal,
       historyBuffered: messages.length, historyPending: historyTotal > messages.length, updated: session.updated, isRunning: computedIsRunning,
+      queuedMessages: followUpQueue.items, queuePausedReason: followUpQueue.pausedReason,
       ...(activeEntry ? { turnModel: projectTurnModel(activeEntry) } : {}),
       projection: Number.isFinite(tailCount) && historyTotal > messages.length
         ? (options.turnTerminal ? SNAPSHOT_PROJECTIONS[2] : SNAPSHOT_PROJECTIONS[1])

@@ -33,6 +33,8 @@ import { streamingRenderScheduler } from '../ui/chat/streaming-render-scheduler'
 import { countRenderedMessages, isMessageRenderComplete, hasUnrenderedSnapshotUserMessages } from '../ui/chat/dom';
 import { getActiveVirtualMessageList } from '../ui/chat/virtual-list-registry';
 import { shouldPreserveStreamingSnapshot } from './session-snapshot-policy';
+import { getSessionQueueState, renderFollowUpQueueBar, setSessionQueueState } from '../ui/followup-queue-bar';
+import { reconcilePendingSteersWithSnapshot } from '../ui/codex-steering';
 import { renderComposerRunState } from '../ui/chat/composer-run-state';
 import { annotateTurnStartedAtMessages } from '../ui/message-meta-bar';
 import {
@@ -763,6 +765,23 @@ export function applySessionSnapshot(snapshot: any, options: any = {}): void {
   });
   _highlightActiveSession?.();
   _renderSessionList?.();
+  // 快照到达时按实际存在字段增量同步内存态待发队列，避免局部快照误清空已知列表。
+  const hasQueuedMessages = Array.isArray(snapshot.queuedMessages);
+  const hasPausedReason = snapshot.queuePausedReason !== undefined;
+  if (hasQueuedMessages || hasPausedReason) {
+    const currentQueue = getSessionQueueState(snapshot.sessionId);
+    setSessionQueueState(snapshot.sessionId, {
+      items: hasQueuedMessages ? snapshot.queuedMessages : currentQueue.items,
+      pausedReason: hasPausedReason ? (snapshot.queuePausedReason ?? null) : currentQueue.pausedReason,
+    });
+  } else {
+    // 缺省队列字段的局部/缓存快照仅刷新当前会话队列视图，不误清空已知队列。
+    renderFollowUpQueueBar(snapshot.sessionId);
+  }
+  // 仅权威快照参与在途追加对账，避免本地缓存快照里的 sending 气泡把自己误清掉。
+  if (options.renderSource !== 'session_cache') {
+    reconcilePendingSteersWithSnapshot(snapshot.sessionId, snapshot);
+  }
   // 仅报告已呈现正文自带的版本。预览与启动尾窗不能代替终态结果。
   if (options.renderSource !== 'session_cache' && (shouldRenderMessages || equivalentSnapshotRender)
     && sessionState.currentSessionId === snapshot.sessionId) {

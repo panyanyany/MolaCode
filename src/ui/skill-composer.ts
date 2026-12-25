@@ -94,7 +94,14 @@ export function setupSkillComposer(options: {
   }
 
   /** 追加的原文由现有回执处理器回填，仅在恢复成功时还原来源。 */
-  function sendSteer(packet: { sessionId: string; clientMessageId: string; skillBindings?: SkillBinding[] }) {
+  function sendSteer(packet: {
+    sessionId: string;
+    clientMessageId: string;
+    text: string;
+    attachments?: unknown[];
+    mode?: 'auto' | 'queue';
+    skillBindings?: SkillBinding[];
+  }) {
     // 切换会话不终止追加。保留绑定直至自己的回执到达或连接失效。
     if (packet.skillBindings) steering.set(packet.clientMessageId, { sessionId: packet.sessionId, bindings: packet.skillBindings });
     send(packet);
@@ -107,6 +114,18 @@ export function setupSkillComposer(options: {
     invalidateMenu('rejected');
     if (result.restored) {
       draft.resetInput(pending.bindings);
+      options.refreshDraft();
+    }
+  });
+  onWsEvent('queued_message_cancelled', (packet: {
+    sessionId: string;
+    restoreToInput?: boolean;
+    restored?: boolean;
+    item?: { skillBindings?: SkillBinding[] };
+  }) => {
+    if (!packet?.restoreToInput || !packet?.restored || packet.sessionId !== sessionState.currentSessionId) return;
+    if (packet.item?.skillBindings?.length) {
+      draft.resetInput(packet.item.skillBindings);
       options.refreshDraft();
     }
   });

@@ -218,4 +218,7 @@
   html[data-theme^="molacode"] .settings-modal-sticky-head { padding: 12px 14px 8px; }
   html[data-theme^="molacode"] .settings-modal-body { padding: 10px 12px 14px; }
   html[data-theme^="molacode"] .settings-section-card { padding: 10px 12px; }
+  html[data-theme^="molacode"] .followup-queue-bar { padding: 6px 8px; margin-bottom: 6px; }
+  html[data-theme^="molacode"] .followup-queue-item { gap: 6px; padding: 4px 5px; }
+  html[data-theme^="molacode"] .followup-queue-btn { padding: 2px 6px; font-size: 10.5px; }
 }

@@ -1,12 +1,13 @@
 import { applyCodexTurnModel } from './codex-turn-model';
 import type { CodexTurnRequest } from './codex-turn-input';
-import type { PlogFn, RuntimeEntryLike, SessionLike, ViewerLike } from './process-runner-types';
+import type { LiveSteerOutcome, PlogFn, RuntimeEntryLike, SessionLike, ViewerLike } from './process-runner-types';
 
 type StarterDeps = {
   manager: {
     isAvailable(): boolean;
     startRequest(session: SessionLike, spec: Record<string, any>, request: CodexTurnRequest,
       onPrepared: (state: any) => void): Promise<unknown>;
+    steer?(sessionId: string, text: string, clientMessageId: string, skills?: CodexTurnRequest['skills']): Promise<any>;
   } | undefined;
   activeProcesses: Map<string, RuntimeEntryLike>;
   buildStreamingEntry: (viewer: ViewerLike, session: SessionLike, spec: Record<string, any>, proc: any) => RuntimeEntryLike;
@@ -48,6 +49,25 @@ export function createCodexTurnStarter(deps: StarterDeps) {
       entry.codexStartCancelled = true;
       entry.codexStarting = false;
       deps.finalizeProcess(entry, 0, 'SIGTERM', '');
+    };
+    entry.steerAdapter = {
+      async tryLiveSteer({ text, clientMessageId, skills }): Promise<LiveSteerOutcome> {
+        if (entry.codexStarting || entry.codexStartCancelled || entry.finalized || !deps.manager?.steer) {
+          return { outcome: 'unavailable', reason: 'codex_turn_starting_or_closing' };
+        }
+        try {
+          const result = skills?.length
+            ? await deps.manager.steer(session.id, text, clientMessageId, skills)
+            : await deps.manager.steer(session.id, text, clientMessageId);
+          return { outcome: 'steered', turnId: result?.turnId ?? null, fallback: !!result?.fallback };
+        } catch (error) {
+          const code = (error as { code?: unknown })?.code;
+          if (!skills?.length && code === 'CODEX_SESSION_NOT_RUNNING') {
+            return { outcome: 'unavailable', reason: 'codex_session_unavailable' };
+          }
+          throw error;
+        }
+      },
     };
     deps.broadcastRunningSessionStart(session, entry, { isRunning: true });
     void deps.manager.startRequest(session, spec, request, (state) => {

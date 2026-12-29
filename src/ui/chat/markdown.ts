@@ -1,5 +1,6 @@
 import { openMermaidFullscreen } from './mermaid-fullscreen';
-import { openImageLightbox } from './image-lightbox';
+import { EXTERNAL_IMAGE_META } from './session-image-descriptors';
+import { openSessionImageLightbox } from './session-image-gallery';
 import { setupMermaidRendering } from './mermaid';
 import { setupLocalInlineImageRendering } from './local-inline-image';
 import { isClosedMermaidFence } from './mermaid-runtime';
@@ -237,12 +238,12 @@ export function setupMarkdownRendering(): void {
       if (target.closest('a')) return;
       const img = target as HTMLImageElement;
       if (!img.src) return;
-      openImageLightbox({
-        title: img.alt || '查看图片',
-        alt: img.alt || '图片预览',
+      openSessionImageLightbox({
+        title: img.alt || EXTERNAL_IMAGE_META.title,
+        alt: img.alt || EXTERNAL_IMAGE_META.alt,
         fullUrl: img.src,
         triggerEl: img,
-      });
+      }, img);
     });
   }
 }

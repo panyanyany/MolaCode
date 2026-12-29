@@ -80,11 +80,16 @@ export function extractFileLocation(raw: string): FileLocation | null {
   return location;
 }
 
+/** 判断给定路径是否为 POSIX 或 Windows 绝对路径。 */
+export function isAbsoluteFilePath(filePath: string): boolean {
+  return filePath.startsWith('/') || /^[A-Za-z]:[\\/]/.test(filePath);
+}
+
 /** 用消息绑定的根目录进行词法归一化；不读取随会话切换变化的全局 cwd。 */
 export function resolveClientFileLocation(raw: string, root: string): FileLocation {
   const location = extractFileLocation(raw);
   if (!location) throw new Error('无效文件路径');
-  const absolute = location.path.startsWith('/') || /^[A-Za-z]:[\\/]/.test(location.path);
+  const absolute = isAbsoluteFilePath(location.path);
   if (!absolute && !root.trim()) throw new Error('请先选择项目');
   const input = absolute ? location.path : `${root.replace(/[\\/]$/, '')}/${location.path}`;
   const windows = /^[A-Za-z]:[\\/]/.test(input);

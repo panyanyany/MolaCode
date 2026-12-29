@@ -1,9 +1,5 @@
 import { TOOL_GROUP_THRESHOLD } from '../../constants';
-import {
-  isAskQuestionToolSegment,
-  isDuplicateAskQuestionFallbackText,
-  normalizeAskQuestionList,
-} from '../../shared/ask-question-tool';
+import { isAskQuestionToolSegment } from '../../shared/ask-question-tool';
 import { isImageGenerationKind } from '../../shared/generated-images';
 import { questionHistorySegmentSchema } from '../../shared/question-history';
 import { toolKind } from './tool-model';
@@ -16,6 +12,7 @@ import { createRuntimeActivityElement } from '../runtime-activity';
 import { createQuestionHistoryElement } from '../user-input-card';
 import { createToolCallElement, createToolGroupElement } from './tool-elements';
 import { nextLocalId } from './context';
+import { dedupeAskQuestionFallbackSegments, getRawAssistantSegments } from './session-image-descriptors';
 import type { AssistantSegment, ChatMessage, DisplaySegment, RuntimeActivitySegment, TextSegment, ToolCallSegment } from './types';
 
 function isToolCallSegment(segment: AssistantSegment | DisplaySegment): segment is ToolCallSegment & { type: 'tool_call' } {
@@ -129,47 +126,12 @@ export function normalizeSegmentsForDisplay(segments: AssistantSegment[]): Displ
     })
     .filter((segment): segment is DisplaySegment => segment !== null
       && (segment.type === 'question_history' || isToolCallSegment(segment) || (isTextSegment(segment) && !!segment.text)));
-  // Antigravity ACP 在调用 ask_question 后会紧跟吐出一段重复的纯文本问题清单；
-  // 既然已有结构化提问卡片渲染，就过滤掉紧随其后的纯文本重复兜底（忽略夹在中间的纯空白文本段），避免页面重复展示。
-  const deduped: DisplaySegment[] = [];
-  for (let index = 0; index < normalized.length; index += 1) {
-    const segment = normalized[index];
-    if (isTextSegment(segment)) {
-      let prevIdx = deduped.length - 1;
-      while (prevIdx >= 0) {
-        const candidate = deduped[prevIdx];
-        if (!isTextSegment(candidate) || candidate.text.trim()) break;
-        prevIdx -= 1;
-      }
-      const previous = prevIdx >= 0 ? deduped[prevIdx] : null;
-      if (previous && isToolCallSegment(previous) && isAskQuestionToolSegment(previous)) {
-        const questions = normalizeAskQuestionList(previous.input);
-        if (isDuplicateAskQuestionFallbackText(segment.text, questions)) {
-          continue;
-        }
-      }
-    }
-    deduped.push(segment);
-  }
-  return annotateMessageSegmentPhases(collapseToolSegmentsForDisplay(deduped));
+  // Antigravity ACP 在调用 ask_question 后会紧跟吐出一段重复的纯文本问题清单；共用同一套去重规则避免渲染与画廊分叉。
+  return annotateMessageSegmentPhases(collapseToolSegmentsForDisplay(dedupeAskQuestionFallbackSegments(normalized)));
 }
 
 function normalizeMessageSegments(message: ChatMessage): DisplaySegment[] {
-  if (Array.isArray(message?.segments) && message.segments.length > 0) {
-    return normalizeSegmentsForDisplay(message.segments);
-  }
-
-  const fallback: AssistantSegment[] = [];
-  if (typeof message?.content === 'string' && message.content) {
-    fallback.push({ type: 'text', text: message.content });
-  }
-  if (Array.isArray(message?.toolCalls)) {
-    message.toolCalls.forEach((tool) => {
-      if (!tool) return;
-      fallback.push({ type: 'tool_call', ...tool, done: asDone(tool.done) });
-    });
-  }
-  return normalizeSegmentsForDisplay(fallback);
+  return normalizeSegmentsForDisplay(getRawAssistantSegments(message));
 }
 
 /** 分组身份绑定原消息与显示分段位置，分页或工具缺 ID 时仍可重复定位。 */

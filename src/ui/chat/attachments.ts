@@ -2,34 +2,14 @@ import { connectionState } from '../../state';
 import { showToast } from '../toast';
 import { renderAttachmentLabels } from './context';
 import { chatImageCache, ImageExpiredError, type GeneratedImageAsset } from './generated-image-cache';
-import { openImageLightbox } from './image-lightbox';
 import { observeLazyImage, releaseDetachedImageViews, trackImageView } from './image-view-lifecycle';
-
-interface MessageAttachment {
-  id?: string;
-  kind?: string;
-  filename?: string;
-  mime?: string;
-  size?: number;
-  storageState?: string;
-  expiresAt?: string | null;
-}
-
-function isImageAttachment(attachment: MessageAttachment): boolean {
-  if (attachment.kind === 'image') return true;
-  if (attachment.kind === 'file') return false;
-  const mime = String(attachment.mime || '').trim().toLowerCase();
-  return !mime || mime.startsWith('image/');
-}
-
-function isAttachmentExpired(attachment: MessageAttachment): boolean {
-  if (attachment.storageState === 'expired') return true;
-  if (attachment.expiresAt) {
-    const expiresAtMs = new Date(attachment.expiresAt).getTime();
-    if (Number.isFinite(expiresAtMs) && expiresAtMs <= Date.now()) return true;
-  }
-  return false;
-}
+import {
+  attachmentImageUrl,
+  isAttachmentExpired,
+  isImageAttachment,
+  type MessageAttachment,
+} from './session-image-descriptors';
+import { createAuthImageLightboxItem, openSessionImageLightbox, registerChatImageHost } from './session-image-gallery';
 
 function formatAttachmentBytes(size: number | undefined): string {
   const bytes = Number(size || 0);
@@ -132,17 +112,36 @@ function createAttachmentFileCard(attachment: MessageAttachment): HTMLElement {
   return card;
 }
 
-function createAttachmentThumbCard(attachment: MessageAttachment, token: string): HTMLElement {
+function createAttachmentThumbCard(attachment: MessageAttachment): HTMLElement {
   const id = String(attachment.id || '').trim();
   const name = String(attachment.filename || 'image');
   const card = document.createElement('div');
   card.className = 'msg-attachment-card';
 
-  const fullUrl = `/api/attachments/${encodeURIComponent(id)}`;
+  const fullUrl = attachmentImageUrl(id);
   const thumbUrl = `${fullUrl}?variant=thumb`;
+  // 缩略图与灯箱原图统一实时读取最新 authToken，避免挂载期间切换/清空凭据后产生同卡双轨。
+  const resolveToken = () => String(connectionState.authToken || '').trim();
   let released = false;
+  let expired = false;
+  let renderedThumbUrl: string | undefined;
+  let currentTriggerEl: HTMLButtonElement | null = null;
   let activeLease: { release(): void } | null = null;
   let cancelObserve: (() => void) | null = null;
+
+  const buildLightboxItem = () => {
+    if (expired) return null;
+    return createAuthImageLightboxItem({
+      title: name,
+      alt: name,
+      downloadName: name,
+      fullUrl,
+      thumbUrl,
+      getRenderedThumbUrl: () => renderedThumbUrl,
+      getTriggerEl: () => currentTriggerEl,
+    });
+  };
+  registerChatImageHost(card, buildLightboxItem);
 
   const cleanup = () => {
     released = true;
@@ -161,6 +160,9 @@ function createAttachmentThumbCard(attachment: MessageAttachment, token: string)
   };
 
   const renderExpired = () => {
+    expired = true;
+    renderedThumbUrl = undefined;
+    currentTriggerEl = null;
     card.classList.add('is-expired');
     card.replaceChildren(createAttachmentLabel(name, true, false));
   };
@@ -182,11 +184,13 @@ function createAttachmentThumbCard(attachment: MessageAttachment, token: string)
   };
 
   const display = (asset: GeneratedImageAsset) => {
+    renderedThumbUrl = asset.url;
     const trigger = document.createElement('button');
     trigger.type = 'button';
     trigger.className = 'msg-attachment-thumb-btn';
     trigger.title = `查看大图：${name}`;
     trigger.setAttribute('aria-label', `查看大图：${name}`);
+    currentTriggerEl = trigger;
     const img = document.createElement('img');
     img.className = 'msg-attachment-thumb-img';
     img.src = asset.url;
@@ -194,29 +198,29 @@ function createAttachmentThumbCard(attachment: MessageAttachment, token: string)
     img.decoding = 'async';
     img.onerror = () => {
       // 解码失败先失效缓存，避免点击重试继续命中同一损坏 Blob。
+      renderedThumbUrl = undefined;
+      currentTriggerEl = null;
       activeLease?.release();
       activeLease = null;
-      chatImageCache.invalidate(thumbUrl, token);
+      const currentToken = resolveToken();
+      if (currentToken) chatImageCache.invalidate(thumbUrl, currentToken);
       renderError();
     };
     trigger.appendChild(img);
     trigger.addEventListener('click', () => {
-      openImageLightbox({
-        title: name,
-        alt: name,
-        thumbUrl: asset.url,
-        downloadName: name,
-        loadFull: () => chatImageCache.acquire(fullUrl, token, { variant: 'full' }),
-        triggerEl: trigger,
-      });
+      const item = buildLightboxItem();
+      if (!item) return;
+      openSessionImageLightbox(item, card);
     });
     card.replaceChildren(trigger);
   };
 
   const startLoad = () => {
     if (released) return;
+    const currentToken = resolveToken();
+    if (!currentToken) return;
     activeLease?.release();
-    const lease = chatImageCache.acquire(thumbUrl, token, { variant: 'thumb' });
+    const lease = chatImageCache.acquire(thumbUrl, currentToken, { variant: 'thumb' });
     activeLease = lease;
     if (lease.image) {
       display(lease.image);
@@ -238,7 +242,8 @@ function createAttachmentThumbCard(attachment: MessageAttachment, token: string)
     });
   };
 
-  if (chatImageCache.peek(thumbUrl, token)) {
+  const initialToken = resolveToken();
+  if (initialToken && chatImageCache.peek(thumbUrl, initialToken)) {
     startLoad();
     return card;
   }
@@ -262,7 +267,7 @@ export function appendMessageAttachments(bubble: Element | null, attachments: un
     const expired = isAttachmentExpired(item);
     const isImg = isImageAttachment(item);
     if (item?.id && !expired) {
-      container.appendChild(isImg ? createAttachmentThumbCard(item, token) : createAttachmentFileCard(item));
+      container.appendChild(isImg ? createAttachmentThumbCard(item) : createAttachmentFileCard(item));
     } else {
       container.appendChild(createAttachmentLabel(String(item?.filename || (isImg ? 'image' : 'file')), expired, !isImg));
     }

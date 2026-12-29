@@ -5,18 +5,26 @@
  * - 动态读取最新认证凭据并在 webcoding-auth-restored 时重置重拉；流式刷新命中在途缓存时同步承接租约不中止下载。
  */
 
-import { connectionState } from '../../state';
+import { connectionState, sessionState } from '../../state';
 import { readMessageFileContext as readStampedMessageFileContext } from '../files/context';
 import { getCurrentFileContext } from '../files/current-context';
-import { resolveClientFileLocation } from '../files/paths';
 import { chatImageCache, type GeneratedImageAsset, type GeneratedImageCache } from './generated-image-cache';
-import { openImageLightbox } from './image-lightbox';
+import type { openImageLightbox } from './image-lightbox';
 import { observeLazyImage, releaseDetachedImageViews, trackImageView } from './image-view-lifecycle';
+import {
+  buildLocalFileImageUrl,
+  extractImageBasename,
+  type LocalImageFileContext,
+} from './session-image-descriptors';
+import {
+  clearLocalLinkUnavailableCache,
+  createAuthImageLightboxItem,
+  markLocalLinkImageUnavailable,
+  openSessionImageLightbox,
+  registerChatImageHost,
+} from './session-image-gallery';
 
-export interface LocalImageFileContext {
-  projectId?: string;
-  root?: string;
-}
+export { buildLocalFileImageUrl, type LocalImageFileContext };
 
 export interface HydrateLocalImageOptions {
   token?: string;
@@ -28,45 +36,6 @@ export interface HydrateLocalImageOptions {
 let observer: MutationObserver | undefined;
 let authListenerBound = false;
 const hostCleanupMap = new WeakMap<HTMLElement, () => void>();
-
-function extractBasename(filePath: string): string {
-  const parts = String(filePath || '').split(/[\\/]/).filter(Boolean);
-  return parts[parts.length - 1] || 'image';
-}
-
-function isAbsolutePath(filePath: string): boolean {
-  return filePath.startsWith('/') || /^[A-Za-z]:[\\/]/.test(filePath);
-}
-
-/** 构造经 Bearer 鉴权的 /api/files/image 请求路径；绝对路径不附加冗余 projectId，token 永不进 URL。 */
-export function buildLocalFileImageUrl(
-  rawPath: string,
-  context: LocalImageFileContext = {},
-  variant: 'full' | 'thumb' = 'full',
-): string | null {
-  const trimmed = String(rawPath || '').trim();
-  if (!trimmed) return null;
-  let targetPath = trimmed;
-  const projectId = String(context.projectId || '').trim();
-  const root = String(context.root || '').trim();
-  const absolute = isAbsolutePath(targetPath);
-  if (!absolute) {
-    if (!projectId && root) {
-      try {
-        targetPath = resolveClientFileLocation(targetPath, root).path;
-      } catch {
-        return null;
-      }
-    } else if (!projectId) {
-      return null;
-    }
-  }
-  const params = new URLSearchParams();
-  params.set('path', targetPath);
-  if (!isAbsolutePath(targetPath) && projectId) params.set('projectId', projectId);
-  if (variant === 'thumb') params.set('variant', 'thumb');
-  return `/api/files/image?${params.toString()}`;
-}
 
 /** 存在 .msg 祖先时严格使用该消息保存的快照上下文，不回退到后来切换的全局活动项目。 */
 function resolveHostFileContext(host: HTMLElement): LocalImageFileContext {
@@ -99,15 +68,34 @@ export function hydrateLocalInlineImage(host: HTMLElement, options: HydrateLocal
   }
 
   const cache = options.cache ?? chatImageCache;
-  const openLightboxFn = options.openLightbox ?? openImageLightbox;
+  // 水合开始时固化宿主所属 sessionId，避免异步错误回调误把失效记录写进切走后的新会话。
+  const hostSessionId = sessionState.currentSessionId || '';
   host.dataset.localImageState = 'pending';
-  const basename = extractBasename(rawPath);
+  const basename = extractImageBasename(rawPath);
   const alt = (host.dataset.localImageAlt || '').trim() || basename;
   const title = (host.dataset.localImageTitle || '').trim() || alt;
 
   let released = false;
+  let renderedThumbUrl: string | undefined;
+  let currentTriggerEl: HTMLButtonElement | null = null;
   let activeLease: { release(): void } | null = null;
   let cancelObserve: (() => void) | null = null;
+
+  const buildLightboxItem = () => {
+    if (host.hidden || (mode === 'link' && host.dataset.localImageState === 'error')) return null;
+    return createAuthImageLightboxItem({
+      title,
+      alt,
+      downloadName: basename,
+      fullUrl,
+      thumbUrl,
+      cache,
+      resolveToken,
+      getRenderedThumbUrl: () => renderedThumbUrl,
+      getTriggerEl: () => currentTriggerEl,
+    });
+  };
+  registerChatImageHost(host, buildLightboxItem);
 
   const cleanup = () => {
     released = true;
@@ -128,9 +116,12 @@ export function hydrateLocalInlineImage(host: HTMLElement, options: HydrateLocal
   };
 
   const renderError = (message: string, quietForLink: boolean) => {
+    renderedThumbUrl = undefined;
+    currentTriggerEl = null;
     host.dataset.localImageState = 'error';
     if (quietForLink) {
       // 文件链接自动展开预览遇到 404/413/415（不存在、超限或非栅格图）时静默收起占位，保留上方文件链接不干扰阅读。
+      markLocalLinkImageUnavailable(hostSessionId, fullUrl);
       host.hidden = true;
       host.replaceChildren();
       return;
@@ -156,16 +147,20 @@ export function hydrateLocalInlineImage(host: HTMLElement, options: HydrateLocal
   const display = (asset: GeneratedImageAsset) => {
     host.hidden = false;
     host.dataset.localImageState = 'ready';
+    renderedThumbUrl = asset.url;
     const trigger = document.createElement('button');
     trigger.type = 'button';
     trigger.className = 'chat-image-trigger chat-local-image-trigger';
     trigger.title = '点击查看大图';
     trigger.setAttribute('aria-label', `查看大图：${alt}`);
+    currentTriggerEl = trigger;
     const image = document.createElement('img');
     image.src = asset.url;
     image.alt = alt;
     image.decoding = 'async';
     image.onerror = () => {
+      renderedThumbUrl = undefined;
+      currentTriggerEl = null;
       activeLease?.release();
       activeLease = null;
       const currentToken = resolveToken();
@@ -175,18 +170,13 @@ export function hydrateLocalInlineImage(host: HTMLElement, options: HydrateLocal
     trigger.append(image);
 
     trigger.addEventListener('click', () => {
-      openLightboxFn({
-        title,
-        alt,
-        thumbUrl: asset.url,
-        downloadName: basename,
-        loadFull: (forceRefresh) => {
-          const currentToken = resolveToken();
-          if (forceRefresh && currentToken) cache.invalidate(fullUrl, currentToken);
-          return cache.acquire(fullUrl, currentToken, { variant: 'full' });
-        },
-        triggerEl: trigger,
-      });
+      const item = buildLightboxItem();
+      if (!item) return;
+      if (options.openLightbox) {
+        options.openLightbox(item);
+        return;
+      }
+      openSessionImageLightbox(item, host);
     });
 
     host.replaceChildren(trigger);
@@ -235,6 +225,7 @@ export function rehydrateLocalInlineImagesOnAuthRestored(
   root: Element | null,
   options: HydrateLocalImageOptions = {},
 ): void {
+  clearLocalLinkUnavailableCache();
   if (!root) return;
   const targets: HTMLElement[] = [];
   if (root.matches('[data-local-image-path]')) targets.push(root as HTMLElement);

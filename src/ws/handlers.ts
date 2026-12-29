@@ -2,6 +2,7 @@ import type { SessionMeta } from '../types';
 import type { CachedSessionSnapshot } from '../session/session-cache-types';
 import type { ChatMessage, ChatTextDelta } from '../ui/chat/types';
 import { chatImageCache } from '../ui/chat/generated-image-cache';
+import { clearLocalLinkUnavailableCache } from '../ui/chat/session-image-gallery';
 import { beginCompletionScrollTrace, recordCompletionScrollStage } from '../ui/chat/completion-scroll-debug';
 import { getRenderedMessageElementsInOrder } from '../ui/chat/dom';
 // === Server Message Handlers ===
@@ -2306,7 +2307,7 @@ export function handleServerMessage(msg: unknown): void | SnapshotApplicationRes
     && typeof m.token === 'string' && !!m.token && m.token === _d?.connectionState.authToken;
   if ((m?.type === 'auth_result' && !sameCredentialReconnect) || m?.type === 'force_logout'
     || (m?.type === 'password_changed' && m.success === true)) {
-    resetHttpSessionSnapshotCache(); previewQueue.reset(); chatImageCache.clearAll(); streamingReconciler.clearAll(); replayDeduplicator.clearAll();
+    resetHttpSessionSnapshotCache(); previewQueue.reset(); chatImageCache.clearAll(); clearLocalLinkUnavailableCache(); streamingReconciler.clearAll(); replayDeduplicator.clearAll();
   }
   // focus 同步服务端已知的阅读进度，不产生新的已读确认。
   if (m?.type === 'session_focused') {

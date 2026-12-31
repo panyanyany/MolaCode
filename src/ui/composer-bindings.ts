@@ -12,7 +12,7 @@ type ComposerBindingsOptions = {
   voiceInputBtn: HTMLElement | null;
   quickMessageToggle: HTMLElement | null;
   skillToggle: HTMLButtonElement;
-  skillMenu: ToolbarPanelController & { open(query?: string): Promise<void> };
+  skillMenu: ToolbarPanelController & { open(query?: string): Promise<void>; setupInline?(beforeOpen: () => void): void };
   commandToggle: HTMLElement | null;
   modeControlButton: HTMLElement | null;
   modeControlLabel: HTMLElement | null;
@@ -144,6 +144,7 @@ export function bindComposerUi(options: ComposerBindingsOptions) {
     options.sessionDebugPanelController?.closePanel();
     options.quickMessagesController.setPanelOpen(!options.quickMessagesController.isPanelOpen());
   });
+  options.skillMenu.setupInline?.(() => panelCoordinator.closeOthers('skills'));
   /** 同名消歧和手动打开共用同一互斥入口。 */
   function openSkills(query = '') {
     panelCoordinator.closeOthers('skills');
@@ -212,6 +213,7 @@ export function bindComposerUi(options: ComposerBindingsOptions) {
       if (e.key === 'Tab') { e.preventDefault(); options.selectCmdMenuItem(); return; }
       if (e.key === 'Escape') { options.hideCmdMenu(); return; }
     }
+    if (e.isComposing || e.keyCode === 229) return;
     if (e.key === 'Enter' && !e.shiftKey) {
       if (options.isMobileInputMode()) {
         options.mobileEnterDebug.logAction('mobile-enter', {

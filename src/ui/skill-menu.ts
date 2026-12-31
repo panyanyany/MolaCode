@@ -1,19 +1,22 @@
 import type { SkillItem, SkillList } from '../shared/skill-menu';
-import { rankSkills } from '../shared/skill-ranking';
+import { bindInlineSkills, type InlineSkill } from './skill-inline';
+import { rankSkillMatches } from '../shared/skill-ranking';
 
 type SkillMenuOptions = {
   panel: HTMLElement;
   button: HTMLButtonElement;
   cached?(): SkillList | undefined;
   load(force?: boolean): Promise<SkillList>;
-  select(item: SkillItem): void;
+  select(item: SkillItem, token?: InlineSkill): void;
+  input?: HTMLTextAreaElement;
+  enabled?(): boolean;
 };
 
 const scopes = { all: '全部', system: '系统', project: '本项目' } as const;
 type Scope = keyof typeof scopes;
 
 /** 面板只选择来源明确的技能，草稿编辑和消息发送由输入区负责。 */
-export function createSkillMenuController({ panel, button, cached, load, select }: SkillMenuOptions) {
+export function createSkillMenuController({ panel, button, cached, load, select, input, enabled }: SkillMenuOptions) {
   const make = <K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, text = '') => {
     const element = panel.ownerDocument.createElement(tag);
     element.className = cls;
@@ -48,6 +51,28 @@ export function createSkillMenuController({ panel, button, cached, load, select 
   let visible: SkillItem[] = [];
   let refreshError = '';
 
+  let inline: InlineSkill | undefined;
+  let binding: ReturnType<typeof bindInlineSkills> | undefined;
+  /** 复用工具栏互斥逻辑，普通菜单仍使用自己的搜索框。 */
+  function setupInline(beforeOpen: () => void) {
+    if (!input || !enabled) return;
+    binding = bindInlineSkills(input, panel, {
+      enabled, close: closePanel, key: handleKey,
+      open(token) {
+        beforeOpen();
+        inline = token;
+        input.setAttribute('aria-controls', list.id);
+        input.setAttribute('aria-autocomplete', 'list');
+        void open(token.query, true);
+      },
+      update(token) {
+        inline = token;
+        search.value = token.query;
+        render();
+      },
+    });
+  }
+
   let generation = 0;
   let active = 0;
   const tabs = (Object.keys(scopes) as Scope[]).map(key => {
@@ -65,11 +90,12 @@ export function createSkillMenuController({ panel, button, cached, load, select 
   function highlight(index: number) {
     list.children[active]?.setAttribute('aria-selected', 'false');
     active = index;
+    const field = inline && input ? input : search;
     const option = list.children[active];
     if (option) {
       option.setAttribute('aria-selected', 'true');
-      search.setAttribute('aria-activedescendant', option.id);
-    } else search.removeAttribute('aria-activedescendant');
+      field.setAttribute('aria-activedescendant', option.id);
+    } else field.removeAttribute('aria-activedescendant');
   }
 
   function handleKey(event: KeyboardEvent) {
@@ -84,7 +110,7 @@ export function createSkillMenuController({ panel, button, cached, load, select 
       button.focus({ preventScroll: true });
       return;
     }
-    if (event.currentTarget !== search || !['Enter', 'ArrowUp', 'ArrowDown'].includes(event.key)) return;
+    if ((event.currentTarget !== search && event.currentTarget !== input) || !['Enter', 'ArrowUp', 'ArrowDown'].includes(event.key)) return;
     event.preventDefault();
     event.stopPropagation();
     const length = list.children.length;
@@ -99,6 +125,13 @@ export function createSkillMenuController({ panel, button, cached, load, select 
   panel.addEventListener('keydown', handleKey);
 
   function closePanel() {
+    binding?.clear();
+    if (inline) {
+      input?.removeAttribute('aria-controls');
+      input?.removeAttribute('aria-autocomplete');
+      input?.removeAttribute('aria-activedescendant');
+      inline = undefined;
+    }
     ++generation;
     data = undefined;
     visible = [];
@@ -108,11 +141,34 @@ export function createSkillMenuController({ panel, button, cached, load, select 
     search.setAttribute('aria-expanded', 'false');
   }
 
+  /** 只用文本节点和 mark 构建命中片段，避免将目录内容当作 HTML。 */
+  function labelWithMatches(tag: 'strong' | 'span', cls: string, text: string, hits: number[]) {
+    const el = make(tag, cls);
+    if (!hits.length) el.textContent = text;
+    else {
+      let start = 0;
+      const endOf = (offset: number) => offset + ((text.codePointAt(offset) ?? 0) > 0xffff ? 2 : 1);
+      for (let i = 0; i < hits.length; i++) {
+        const from = hits[i];
+        let end = endOf(from);
+        while (hits[i + 1] === end) {
+          i++;
+          end = endOf(hits[i]);
+        }
+        el.append(text.slice(start, from), make('mark', 'search-match', text.slice(from, end)));
+        start = end;
+      }
+      el.append(text.slice(start));
+    }
+    return el;
+  }
+
   /** 仅用纯文本展示 Agent 返回的名称和描述。 */
   function render(background = false) {
     for (const { key, tab } of tabs) tab.setAttribute('aria-pressed', String(key === scope));
     if (!data) return;
-    const matches = rankSkills(data.items, search.value, scope);
+    const ranked = rankSkillMatches(data.items, search.value, scope, !!inline);
+    const matches = ranked.map(match => match.item);
     count.textContent = data.items.length ? matches.length + ' 项' : '';
     const empty = data.unsupported || (!data.items.length ? '暂无可用技能' : !matches.length ? '无匹配的技能' : '');
     status.replaceChildren();
@@ -127,16 +183,22 @@ export function createSkillMenuController({ panel, button, cached, load, select 
     const selectedId = background ? visible[active]?.id : undefined;
     const scroll = background ? list.scrollTop : 0;
     visible = matches;
-    list.replaceChildren(...matches.map((item, i) => {
+    list.replaceChildren(...ranked.map(({ item, namePositions, descriptionPositions }, i) => {
       const option = make('div', 'skill-option');
       option.id = 'skill-option-' + i;
       option.setAttribute('role', 'option');
       const label = scopes[item.scope];
       const source = item.source && item.source !== label ? label + ' · ' + item.source : label;
-      option.append(make('strong', 'skill-name', item.name), make('span', 'skill-source', source));
-      if (item.description) option.append(make('span', 'skill-description', item.description));
+      option.append(labelWithMatches('strong', 'skill-name', item.name, inline ? namePositions : []), make('span', 'skill-source', source));
+      if (item.description) option.append(labelWithMatches('span', 'skill-description', item.description, inline ? descriptionPositions : []));
       option.title = [item.name, source, item.description].join('\n');
-      option.addEventListener('click', () => { closePanel(); select(item); });
+      option.addEventListener('click', () => {
+        if (list.children[i] !== option) return;
+        if (inline && !binding?.valid()) return closePanel();
+        const token = inline;
+        closePanel();
+        select(item, token);
+      });
       return option;
     }));
     highlight(selectedId ? Math.max(0, matches.findIndex(item => item.id === selectedId)) : 0);
@@ -180,10 +242,12 @@ export function createSkillMenuController({ panel, button, cached, load, select 
   }
 
   function focusSearch() {
-    if (!globalThis.matchMedia?.('(pointer: coarse)').matches) search.focus({ preventScroll: true });
+    if (!inline && !globalThis.matchMedia?.('(pointer: coarse)').matches) search.focus({ preventScroll: true });
   }
 
-  async function open(query = '') {
+  async function open(query = '', fromInput = false) {
+    if (!fromInput) closePanel();
+    search.hidden = fromInput;
     panel.hidden = false;
     button.setAttribute('aria-expanded', 'true');
     search.setAttribute('aria-expanded', 'true');
@@ -197,5 +261,5 @@ export function createSkillMenuController({ panel, button, cached, load, select 
     await refresh();
   }
 
-  return { open, closePanel, isPanelOpen: () => !panel.hidden };
+  return { open, closePanel, setupInline, isPanelOpen: () => !panel.hidden };
 }

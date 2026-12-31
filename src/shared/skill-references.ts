@@ -159,3 +159,16 @@ export function resolveSkillReferences(text: string, agent: string, items: reado
   for (const remaining of pending.values()) throw new SkillReferenceError('stale', remaining.start, remaining.end);
   return result;
 }
+
+/** 常见环境变量只在行内补全中暂时隐藏，发送校验仍排除这些名称。 */
+export function isEnvironmentVariableQuery(query: string): boolean {
+  return /^(?:PATH|HOME|SHELL|USER|PWD|LANG|TERM|TMPDIR)$/.test(query);
+}
+
+/** 只补全光标前独立的英文片段。手写引用和目录中的完整技能名仍按原规则校验。 */
+export function inlineSkillAt(text: string, end: number) {
+  const match = /\$([a-zA-Z_-]*)$/.exec(text.slice(0, end));
+  if (!match || !hasValidReferenceBoundary(text, match.index, end) || isInsideCodeSpan(text, match.index)) return null;
+  const query = match[1];
+  return { start: match.index, end, query };
+}

@@ -1,4 +1,5 @@
 import { composeState, connectionState, sessionRunRevision, sessionState, subscribeAuthToken, subscribeWorkspaceContext } from '../state';
+import { isSkillAgent } from '../shared/skill-references';
 import type { SkillBinding } from '../shared/skill-menu';
 import type { AttachmentItem } from '../types';
 import { send } from '../ws/connection';
@@ -37,7 +38,9 @@ export function setupSkillComposer(options: {
     input, send, choose, notify: showToast, context,
     connected: () => !!connectionState.authToken && connectionState.ws?.readyState === WebSocket.OPEN,
   });
-  const menu = createSkillMenuController({ panel, button, load: draft.load, cached: draft.cached, select: draft.select });
+  const menu = createSkillMenuController({ panel, button, input,
+    enabled: () => !!sessionState.currentSessionId && isSkillAgent(sessionState.currentAgent),
+    load: draft.load, cached: draft.cached, select: draft.select });
   const steering = new Map<string, { sessionId: string; bindings: SkillBinding[] }>();
   const contextKey = () => JSON.stringify(context());
   let owner = contextKey();

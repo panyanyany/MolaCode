@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { applySkillUsage, rankSkills, skillWeight } from '../../src/shared/skill-ranking';
+import { applySkillUsage, rankSkillMatches, rankSkills, skillMatchPositions, skillWeight } from '../../src/shared/skill-ranking';
 
 const now = Date.UTC(2026, 11, 13);
 const day = 86_400_000;
@@ -54,6 +54,15 @@ test('来源筛选与搜索可同时使用，保留不同来源的同名技能',
   assert.deepEqual(rankSkills(input, 'review', 'project'), [project, frequent]);
   assert.deepEqual(rankSkills(input, 'review', 'system'), [old]);
   assert.deepEqual(rankSkills(input, '', 'all'), [frequent, project, once, old]);
+});
+
+test('Unicode 小写展开时排序与高亮共用原文 UTF-16 位置', () => {
+  const turkish = item('😀İx');
+  const ranked = rankSkillMatches([turkish], 'ix', 'all', true);
+  assert.deepEqual(rankSkills([turkish], 'ix', 'all', true), [turkish]);
+  assert.deepEqual(ranked[0].namePositions, [2, 3]);
+  assert.deepEqual(skillMatchPositions(turkish.name, 'ix'), [2, 3]);
+  assert.deepEqual(skillMatchPositions('İ', 'i'), [0]);
 });
 
 test('仅收到个别技能的增量时，其他热度同步衰减，重复或过时更新不能改变顺序', () => {

@@ -91,13 +91,146 @@ async (page) => {
     return packet;
   }
 
+  // 真正走浏览器剪贴板，覆盖粘贴后继续输入、计时中粘贴及列表已展开。
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  async function paste(text) {
+    await page.evaluate(value => navigator.clipboard.writeText(value), text);
+    await input.press('Control+v');
+  }
+  await input.focus();
+  await paste('说明 $aa');
+  await input.pressSequentially('b');
+  await page.waitForTimeout(600);
+  if (await menu.isVisible() || await input.inputValue() !== '说明 $aab') throw Error('粘贴的美元符号触发补全');
+  await input.fill('');
+  await input.pressSequentially('$');
+  await paste('rv');
+  await page.waitForTimeout(600);
+  if (await menu.isVisible() || await input.inputValue() !== '$rv') throw Error('粘贴未取消定时器');
+  await input.fill('');
+  await input.pressSequentially('$');
+  await menu.waitFor();
+  await paste(' $rv');
+  await page.waitForTimeout(600);
+  if (await menu.isVisible() || await input.inputValue() !== '$ $rv') throw Error('粘贴后列表仍打开');
+
+  // 已知变量在计时期间和展开后都暂时隐藏；继续输入合法后缀应沿用原起点。
+  await input.fill('');
+  await input.pressSequentially('$PATH');
+  await page.waitForTimeout(600);
+  if (await menu.isVisible()) throw Error('$PATH 被当作技能补全');
+  await input.pressSequentially('X');
+  await menu.waitFor();
+  await input.press('Escape');
+  await menu.waitFor({ state: 'hidden' });
+  await input.fill('');
+  await input.pressSequentially('$AA_BB');
+  await menu.waitFor();
+  await input.press('Escape');
+  await menu.waitFor({ state: 'hidden' });
+  await page.setViewportSize({ width: 390, height: 844 });
+  // 移动端在 500ms 计时内收起键盘，计时和候选仍应按原光标继续。
+  await input.fill('');
+  await input.pressSequentially('$');
+  await page.waitForTimeout(150);
+  await input.evaluate(el => el.blur());
+  await page.waitForTimeout(450);
+  await menu.waitFor();
+  await input.focus();
+  await input.press('Escape');
+  await menu.waitFor({ state: 'hidden' });
+  // 展开候选后收起键盘，点选应替换原片段且不重新抢焦点。
+  await input.fill('');
+  await input.pressSequentially('$rv');
+  await menu.waitFor();
+  await input.evaluate(el => el.blur());
+  await page.waitForTimeout(30);
+  if (!await menu.isVisible()) throw Error('移动端收起键盘关闭了已展开候选');
+  await option(/本项目/).click();
+  if (await input.inputValue() !== '$review ' || await input.evaluate(el => el === document.activeElement)) {
+    throw Error('移动端失焦点选抢回输入焦点或没有替换原片段');
+  }
+  // 计时阶段和展开阶段的外点都应关闭补全。
+  await input.focus();
+  await input.fill('');
+  await input.pressSequentially('$');
+  await page.waitForTimeout(120);
+  await button('快捷消息').click();
+  await menu.waitFor({ state: 'hidden' });
+  await button('快捷消息').click();
+  await input.fill('');
+  await input.pressSequentially('$rv');
+  await menu.waitFor();
+  await input.evaluate(el => el.blur());
+  await button('快捷消息').click();
+  await menu.waitFor({ state: 'hidden' });
+  await button('快捷消息').click();
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await input.fill('');
+  await paste('$PATH');
+  await page.waitForTimeout(600);
+  if (await menu.isVisible()) throw Error('粘贴的环境变量触发补全');
+
+  // 行内补全不抢焦点，非搜索字符在等待中和打开后都能取消。
+  await input.fill('');
+  await input.pressSequentially('$');
+  await page.waitForTimeout(200);
+  if (await menu.isVisible()) throw Error('补全提前打开');
+  await input.pressSequentially('1');
+  await page.waitForTimeout(400);
+  if (await menu.isVisible()) throw Error('金额触发补全');
+  await input.fill('');
+  await input.pressSequentially('$');
+  await menu.waitFor();
+  await input.pressSequentially('rv');
+  if (await menu.locator('mark').count() < 2 || !await input.evaluate(el => el === document.activeElement)) {
+    throw Error('模糊匹配没有高亮或焦点丢失');
+  }
+  await input.fill('$rv中');
+  await menu.waitFor({ state: 'hidden' });
+  if (await input.inputValue() !== '$rv中') throw Error('关闭时丢失草稿');
+  await input.fill('');
+  await input.pressSequentially('$rv');
+  await menu.waitFor();
+  await input.press('Escape');
+  await menu.waitFor({ state: 'hidden' });
+  if (await input.inputValue() !== '$rv') throw Error('Esc 未保留搜索片段');
+  await input.fill('前文  后文');
+  await input.evaluate(el => el.setSelectionRange(3, 3));
+  await input.pressSequentially('$rv');
+  await option(/本项目/).click();
+  await page.waitForTimeout(550);
+  if (await menu.isVisible() || await input.inputValue() !== '前文 $review 后文' || sent.length) throw Error('点击未原位补全');
+  await input.fill('');
+
   const picker = page.waitForEvent('filechooser');
   await button('上传文件').click();
   await (await picker).setFiles({ name: 'demo.txt', mimeType: 'text/plain', buffer: Buffer.from('demo') });
   const attached = page.getByText(/将随下一条消息发送/);
   await attached.waitFor();
-  await toggle.click();
-  await option(/本项目/).click();
+  await input.fill('');
+  await input.pressSequentially('$rv');
+  await option(/系统/).waitFor();
+  const sentBeforeHeldEnter = sent.length;
+  await page.keyboard.down('Enter');
+  await page.keyboard.press('Shift');
+  await page.keyboard.down('Enter');
+  await page.waitForTimeout(150);
+  await page.keyboard.up('Enter');
+  await menu.waitFor({ state: 'hidden' });
+  const heldText = (await input.inputValue()).trim();
+  if (sent.length !== sentBeforeHeldEnter || heldText !== '$review') {
+    throw Error('长按 Enter 重复发送或重复插入 ' + JSON.stringify({ sent: sent.length - sentBeforeHeldEnter, text: heldText }));
+  }
+  await input.fill('');
+  await input.pressSequentially('$rv');
+  await option(/系统/).waitFor();
+  // 刷新会重置夹具热度，按当前选中来源验证键盘导航。
+  const project = option(/本项目/);
+  if (await project.getAttribute('aria-selected') === 'true') await input.press('ArrowDown');
+  await input.press('ArrowDown');
+  if (await project.getAttribute('aria-selected') !== 'true') throw Error('键盘未切到项目技能');
+  await input.press('Enter');
   if ((await input.inputValue()).trim() !== '$review' || sent.length) throw new Error('点选应仅插入引用');
   const original = await send('message', 'project');
   if (!original.attachments?.length || original.command !== false) throw new Error('普通消息附件或来源不符');

@@ -3,6 +3,7 @@ import type { SkillBinding, SkillItem, SkillList, SkillUsageUpdate } from '../sh
 import { applySkillUsage } from '../shared/skill-ranking';
 import { SkillReferenceError, resolveSkillReferences, inspectSkillDraft, isSkillAgent } from '../shared/skill-references';
 import { waitForWsEvent } from '../ws/events';
+import { isMobileInputMode } from './composer-focus';
 
 type SkillSession = { sessionId: string | null; agent: string; cwd?: string | null };
 type Reply = SkillList & SkillSession & { requestId: string; error?: string };
@@ -138,22 +139,31 @@ export function createSkillDraft(options: Options) {
   input.addEventListener('input', sync);
 
   /** 仅插入引用，触发输入框原有的自适应高度与保存按钮更新。 */
-  function select(item: SkillItem) {
+  function select(item: SkillItem, inline?: { start: number; end: number }) {
+    const shouldRestoreFocus = !inline || !isMobileInputMode() || document.activeElement === input;
     sync();
     revision++;
-    const at = input.selectionStart;
+    const at = inline?.start ?? input.selectionStart;
     const replace = repair?.start === at && repair.end === input.selectionEnd;
-    const end = replace ? input.selectionEnd : at;
+    const end = inline?.end ?? (replace ? input.selectionEnd : at);
     repair = undefined;
-    const left = !replace && at && !/\s/.test(input.value[at - 1]) ? ' ' : '';
-    const right = replace || /\s/.test(input.value[at] || '') ? '' : ' ';
+    const left = !inline && !replace && at && !/\s/.test(input.value[at - 1]) ? ' ' : '';
+    // 行内补全保留右侧标点；点号/冒号后紧跟名称字符时先分隔，避免 $ 引用词元吞掉后缀。
+    const next = input.value[end] || '';
+    const punctuation = /[，、。；：？！,;:!?.]/.test(next);
+    // 斜杠引用只有位于消息开头时，冒号才可能扩展为命令名。
+    const suffix = input.value.slice(end);
+    const inlineSuffix = inline && (item.reference.startsWith('$')
+      ? /^[.:][\p{L}\p{N}_+-]/u.test(suffix)
+      : !input.value.slice(0, at).trim() && /^:[\w-]+(?=\s|$)/.test(suffix));
+    const right = replace || /\s/.test(next) || (inline && punctuation && !inlineSuffix) ? '' : ' ';
     input.setRangeText(left + item.reference + right, at, end, 'end');
     // 菜单插入已知确切区间，即使新旧文字完全相同也不能按公共前缀推断位置。
     rebase(at, end);
     const start = at + left.length;
     selected.push({ id: item.id, start, end: start + item.reference.length });
     input.dispatchEvent(new Event('input', { bubbles: true }));
-    input.focus();
+    if (shouldRestoreFocus) input.focus();
   }
 
   /** 普通消息和追加在清空输入框之前，共用去首尾空白后的最终引用位置。 */

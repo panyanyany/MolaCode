@@ -78,6 +78,40 @@ test('光标插入保留草稿，已有附件仍在，手动确认后用最终�
   assert.deepEqual({ attachments: composeState.pendingAttachments, bindings: ready[0] }, { attachments: [{ name: '图片' }], bindings: [{ id: 'b', start: 2, end: 9 }] });
 });
 
+test('行内补全紧贴逗号等原有标点，最终绑定只覆盖技能引用', async () => {
+  const { input, draft, prepare, reply, ready } = fixture();
+  input.value = '$rev, 然后继续';
+  input.setSelectionRange(4, 4);
+  draft.select(review, { start: 0, end: 4 });
+  assert.equal(input.value, '$review, 然后继续');
+  const pending = prepare();
+  reply();
+  await pending;
+  assert.deepEqual(ready, [[{ id: 'a', start: 0, end: 7 }]]);
+});
+
+test('普通菜单插入仍沿用原有标点间距规则', () => {
+  const { input, draft } = fixture();
+  input.value = ', 后续';
+  input.setSelectionRange(0, 0);
+  draft.select(review);
+  assert.equal(input.value, '$review , 后续');
+});
+
+test('行内补全分隔点号或冒号后的名称，保留最终绑定', async () => {
+  for (const suffix of [':variant', '.variant']) {
+    const { input, draft, prepare, reply, ready } = fixture();
+    input.value = '$rev' + suffix;
+    input.setSelectionRange(4, 4);
+    draft.select(review, { start: 0, end: 4 });
+    assert.equal(input.value, '$review ' + suffix);
+    const pending = prepare();
+    reply();
+    await pending;
+    assert.deepEqual(ready, [[{ id: 'a', start: 0, end: 7 }]]);
+  }
+});
+
 test('连续选取后编辑正文，保留未改动的来源，只解析改过的引用；删除后普通消息同步放行', async () => {
   const { input, draft, ready, prepare, reply, sent } = fixture();
   draft.select(local);
@@ -473,4 +507,19 @@ test('最早记录满三十天后重开会后台校正，分数推送不延长�
   reply({ items: [local, review] });
   assert.equal(sent.length, 2);
   assert.equal((await refresh).items[1].score, undefined);
+});
+
+test('斜杠技能保留点号后缀，只分隔会扩展首条命令的冒号后缀', async () => {
+  for (const [suffix, expected] of [['.variant', '/review.variant'], [':variant', '/review :variant']]) {
+    const { context, input, draft, prepare, ready, reply } = fixture();
+    context.agent = 'claude';
+    input.value = '$rv' + suffix;
+    input.setSelectionRange(3, 3);
+    draft.select({ ...review, reference: '/review' }, { start: 0, end: 3 });
+    assert.equal(input.value, expected);
+    const pending = prepare();
+    reply({ items: [{ ...review, reference: '/review' }] });
+    await pending;
+    assert.deepEqual(ready, [[{ id: 'a', start: 0, end: 7 }]]);
+  }
 });

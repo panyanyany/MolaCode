@@ -137,6 +137,7 @@ class FakeElement {
     const match = (el: FakeElement): boolean => {
       if (selector === '.history-banner') return el.classList.contains('history-banner');
       if (selector === '.welcome-msg') return el.classList.contains('welcome-msg');
+      if (selector === '.msg-meta-left') return el.classList.contains('msg-meta-left');
       if (selector === '.msg-bubble') return el.classList.contains('msg-bubble');
       if (selector === '.msg-segment-pending') return el.classList.contains('msg-segment-pending');
       if (selector === '.error-dismiss-btn') return el.classList.contains('error-dismiss-btn');
@@ -820,6 +821,7 @@ test('实时助手始终留在虚拟列表内，接管只允许同会话 streami
     Object.defineProperty(globalThis, 'document', {
       configurable: true,
       value: {
+        addEventListener() {},
         createElement: (tag: string) => new FakeElement(tag.toUpperCase()),
         getElementById: (id: string) => findById(container, id),
         querySelector: (selector: string) => {
@@ -889,6 +891,7 @@ test('实时助手始终留在虚拟列表内，接管只允许同会话 streami
     // 3) 即使尾部有 status=streaming，但后面已有新发用户气泡（非虚拟舞台作末尾子节点）时，也不得抽离并颠倒顺序
     const liveStreaming = findById(container, 'streaming-msg');
     assert.ok(liveStreaming);
+    assert.match(liveStreaming.querySelector('.msg-meta-left')?.textContent || '', /等待中/);
     assert.equal(list.releaseLiveMessage(liveStreaming as unknown as HTMLElement, true), true);
     const streamingThenUser: ChatMessage[] = [
       completedHistory[0],

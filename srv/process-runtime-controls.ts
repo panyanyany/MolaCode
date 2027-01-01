@@ -29,6 +29,7 @@ type RuntimeControlsDeps = {
   wsSessionMap: Map<ViewerLike, string>;
   wsSend: WsSendFn;
   plog?: PlogFn;
+  hasUserMessage?: (sessionId: string, clientMessageId: string) => boolean;
   loadSession: (sessionId: string) => SessionLike | null;
   resolveMessageAttachments: (attachments: any[]) => any[];
   saveSession: (session: SessionLike) => void;
@@ -66,6 +67,7 @@ export function createRuntimeControls(deps: RuntimeControlsDeps) {
 
   const checks = createSkillCheckQueue<RuntimeEntryLike | string>(deps.skillMenu);
   const steerControls = createProcessSteerControls({
+    hasUserMessage: deps.hasUserMessage,
     checks,
     turnCoordinator: deps.turnCoordinator,
     maxMessageAttachments: deps.maxMessageAttachments,

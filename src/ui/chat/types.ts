@@ -22,7 +22,7 @@ export interface ChatMessage {
   attachments?: unknown[];
   clientMessageId?: string;
   /** 仅前端内存态使用的两阶段投递状态；未确认送达前不进入服务端历史。 */
-  deliveryStatus?: 'sending' | 'failed';
+  deliveryStatus?: 'sending' | 'unconfirmed' | 'failed';
   deliveryError?: string | null;
   timestamp?: string;
   segments?: AssistantSegment[];
@@ -37,6 +37,7 @@ export interface ChatMessage {
   };
   firstResponseAt?: unknown;
   lastAppendedAt?: unknown;
+  completedAt?: unknown;
   runtimeId?: string | null;
   streamSeq?: number;
   [key: string]: unknown;

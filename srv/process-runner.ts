@@ -507,6 +507,7 @@ export function setupProcessRunner(deps) {
     handleResumeQueuedMessages,
     handleClearQueuedMessages,
   } = createRuntimeControls({
+    hasUserMessage: sessionStore?.hasUserMessage?.bind(sessionStore),
     skillMenu: deps.skillMenu,
     cancelPendingSkillChecks,
     contextReset,

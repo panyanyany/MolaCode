@@ -32,7 +32,9 @@ import { deepClone } from '../utils';
 import { emitWsEvent, onWsEvent } from './events';
 import { getAuthStartedAt, getWsConnectionId, send } from './connection';
 import { getSessionInfoFrameBytes } from './frame-size';
-import { settleSteeringResult } from '../ui/codex-steering';
+import { replyIso } from '../session/reply-time';
+import type { SkillBinding } from '../shared/skill-menu';
+import { getPendingSteerRecord, queryUnconfirmedSteers, settleSteeringResult } from '../ui/codex-steering';
 import { setSessionQueueState } from '../ui/followup-queue-bar';
 import { reconcileStreamingQuestions } from '../session/streaming-question-history';
 import { StreamingTurnReconciler, type StreamingCursor } from '../session/streaming-reconciler';
@@ -145,7 +147,7 @@ export interface MessageHandlerDeps {
   markStreamingProcessTextSegments: () => void;
   renderPendingAttachments: () => void;
   autoResize: () => void;
-  restoreComposerDraft?: (text: string, attachments?: any[]) => boolean;
+  restoreComposerDraft?: (text: string, attachments?: any[], bindings?: SkillBinding[]) => boolean;
 
   // Auth / password
   showForceChangePassword: () => void;
@@ -261,7 +263,7 @@ function ensureCachedStreamingAssistantMessage(snapshot: any): any {
   if (!Array.isArray(snapshot.messages)) snapshot.messages = [];
   const displayModel = streamingSnapshotDisplayModel(snapshot);
   const explicitModel = String((snapshot.turnModel ? snapshot.turnModel.model : snapshot.model) || '').trim();
-  const nowIso = new Date().toISOString();
+  const nowIso = replyIso();
   // 本页新起的一轮没有服务端投影：状态与等待起点必须在这里补，否则 meta 会显示成「完成」。
   const turnStartedAt = resolveTurnStartedAtIso(snapshot.messages, nowIso);
   const lastMessage = snapshot.messages[snapshot.messages.length - 1];
@@ -295,8 +297,18 @@ function ensureCachedStreamingAssistantMessage(snapshot: any): any {
 function startNextCachedStreamingTurn(sessionId: string): void {
   updateCachedSession(sessionId, (snapshot) => {
     const previous = ensureCachedStreamingAssistantMessage(snapshot);
-    const nowIso = new Date().toISOString();
+    // 运行身份只属于活段，封存段不能让终态索引屏蔽后续同 ID 增量。
+    const identity = previous.status === 'streaming' ? {
+      messageId: previous.messageId, assistantItemId: previous.assistantItemId,
+    } : {};
+    if (previous.status === 'streaming') {
+      previous.status = 'completed';
+      delete previous.messageId;
+      delete previous.assistantItemId;
+    }
+    const nowIso = replyIso();
     const nextMessage = {
+      ...identity,
       role: 'assistant',
       content: '',
       segments: [],
@@ -323,7 +335,7 @@ function startNextCachedStreamingTurn(sessionId: string): void {
   });
 }
 
-function touchAssistantMessageTimes(message: any, nowIso = new Date().toISOString()): void {
+function touchAssistantMessageTimes(message: any, nowIso = replyIso()): void {
   if (!message.firstResponseAt) {
     message.firstResponseAt = message.timestamp || nowIso;
   }
@@ -502,6 +514,7 @@ function handleAuthResultMessage(msg: any): void {
     document.dispatchEvent(new CustomEvent('webcoding-auth-restored'));
     _d!.loginOverlay.hidden = true;
     _d!.appEl.hidden = false;
+    queryUnconfirmedSteers(send);
     send({ type: 'get_codex_config' });
     send({ type: 'get_opencode_config' });
     send({ type: 'get_projects' });
@@ -1514,7 +1527,7 @@ function handleTextDeltaMessage(msg: ChatTextDelta): void {
     });
   }
   if (phase !== 'process') _d!.recordStreamingDeltaMetrics(String(msg.text || '').length);
-  const nowIso = new Date().toISOString();
+  const nowIso = replyIso();
   let suppressAskFallbackStream = false;
   let flushNonFallbackFromSegments = false;
   const updatedMessage = syncCachedStreamingState(msg.sessionId || _d!.sessionState.currentSessionId, (_snapshot, message) => {
@@ -1595,7 +1608,7 @@ function handleToolStartMessage(msg: any): void {
   }
   // 渲染器直接读取工具对象；错误示范：只用 Map 键保存身份，更新生图卡片时 tool.id 会丢失。
   _d!.composeState.activeToolCalls.set(msg.toolUseId, { id: msg.toolUseId, name: msg.name, input: msg.input, kind: msg.kind || null, meta: msg.meta || null, done: false });
-  const nowIso = new Date().toISOString();
+  const nowIso = replyIso();
   syncCachedStreamingState(msg.sessionId || _d!.sessionState.currentSessionId, (_snapshot, message) => {
     touchAssistantMessageTimes(message, nowIso);
     const segments = Array.isArray(message.segments) ? message.segments : [];
@@ -1622,7 +1635,7 @@ function handleToolEndMessage(msg: any): void {
     if (msg.meta) _d!.composeState.activeToolCalls.get(msg.toolUseId).meta = msg.meta;
     _d!.composeState.activeToolCalls.get(msg.toolUseId).result = msg.result;
   }
-  const nowIso = new Date().toISOString();
+  const nowIso = replyIso();
   syncCachedStreamingState(msg.sessionId || _d!.sessionState.currentSessionId, (_snapshot, message) => {
     touchAssistantMessageTimes(message, nowIso);
     const segments = Array.isArray(message.segments) ? message.segments : [];
@@ -1651,7 +1664,7 @@ function handleRuntimeActivityStreamMessage(msg: any): void {
     });
     _d!.startGenerating('runtime_activity');
   }
-  const nowIso = new Date().toISOString();
+  const nowIso = replyIso();
   const nextSegment = toRuntimeActivitySegment(msg, _d!.sessionState.currentAgent || '', nowIso);
   if (!nextSegment) return;
   const updatedMessage = syncCachedStreamingState(msg.sessionId || _d!.sessionState.currentSessionId, (_snapshot, message) => {
@@ -1715,14 +1728,15 @@ function handleSteerResultMessage(msg: any): void {
     message: msg.message || null,
   });
   const current = isActiveSessionScopedMessage(msg);
+  const pending = getPendingSteerRecord(msg.clientMessageId);
   const { disposition, restored } = settleSteeringResult(msg, {
     isCurrentSession: current,
     canRestoreToInput: (attachments) => !_d!.msgInput.value.trim()
       && (attachments.length === 0
         || (_d!.composeState.pendingAttachments.length === 0 && (_d!.composeState.uploadingAttachments?.length ?? 0) === 0)),
-    restoreDraft: (text, attachments) => {
+    restoreDraft: (text, attachments, bindings) => {
       if (_d!.restoreComposerDraft) {
-        return _d!.restoreComposerDraft(text, attachments);
+        return _d!.restoreComposerDraft(text, attachments, bindings);
       }
       _d!.msgInput.value = text;
       if (attachments.length > 0) {
@@ -1737,6 +1751,7 @@ function handleSteerResultMessage(msg: any): void {
   });
   // 后台会话也要释放在途绑定，只有实际回填原文时才能恢复来源。
   emitWsEvent('steer_result', {
+    hadBindings: pending?.sessionId === msg.sessionId && !!pending?.skillBindings?.length,
     sessionId: msg.sessionId,
     clientMessageId: msg.clientMessageId,
     accepted: !!msg.accepted,

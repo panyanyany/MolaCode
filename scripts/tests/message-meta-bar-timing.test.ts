@@ -153,3 +153,27 @@ test('没有未完成 task 时不显示等待子代理', () => {
 
   assert.equal(text.includes('等待子代理'), false);
 });
+
+test('静默工具等待按整轮计时，完成后冻结且最后输出时间独立', () => {
+  const msg = { turnStartedAt: START, timestamp: FIRST, firstResponseAt: FIRST, lastAppendedAt: LAST };
+  const now = Date.parse(START) + 1440000;
+  assert.match(formatReplyTiming({ ...msg, status: 'streaming' }, now), /已耗时 24m 0s/);
+  const done = { ...msg, status: 'completed', completedAt: new Date(now).toISOString() };
+  assert.match(formatReplyTiming(done, now + 60000), /完成 .*（24m 0s）/);
+});
+
+test('正负设备偏差和高延迟探针均不改变静默运行时长', async () => {
+  const { syncReplyClock, replyIso } = await import('../../src/session/reply-time');
+  try {
+    for (const skew of [-300000, 300000]) {
+      syncReplyClock(100, 150 + skew, 200);
+      const start = replyIso();
+      syncReplyClock(100, 999999, 5000);
+      const first = replyIso();
+      const text = formatReplyTiming({ status: 'streaming', turnStartedAt: start,
+        firstResponseAt: first, lastAppendedAt: first }, Date.parse(start) + 240000);
+      assert.match(text, /已耗时 4m 0s/);
+      assert.ok(Math.abs(Date.parse(first) - Date.now() - skew) < 1000);
+    }
+  } finally { syncReplyClock(0, 0, 0); }
+});

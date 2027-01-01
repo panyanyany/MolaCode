@@ -103,9 +103,9 @@ export function createMsgElement(
     const identity = String(message?.clientMessageId || message?.timestamp || '').trim();
     if (identity) div.dataset.messageIdentity = identity;
     if (message?.timestamp) div.dataset.messageTimestamp = String(message.timestamp);
-    if (message?.deliveryStatus === 'sending') {
+    if (message?.deliveryStatus === 'sending' || message?.deliveryStatus === 'unconfirmed') {
       div.classList.add('msg-delivery-sending');
-      div.dataset.deliveryStatus = 'sending';
+      div.dataset.deliveryStatus = message.deliveryStatus;
     } else if (message?.deliveryStatus === 'failed') {
       div.classList.add('msg-delivery-failed');
       div.dataset.deliveryStatus = 'failed';
@@ -178,6 +178,13 @@ export function createMsgElement(
     header.appendChild(senderLabel);
     div.appendChild(header);
     div.appendChild(bubble);
+    if (message?.deliveryStatus === 'unconfirmed') {
+      // 移动端可能隐藏元信息栏，直接在气泡中展示待核实状态。
+      const notice = document.createElement('div');
+      notice.className = 'msg-delivery-pending';
+      notice.textContent = '等待确认送达，请勿重复发送';
+      bubble.appendChild(notice);
+    }
     if (message?.deliveryStatus === 'failed') {
       const failureBar = document.createElement('div');
       failureBar.className = 'msg-delivery-error-bar';
@@ -298,7 +305,7 @@ export function updateUserMessageByClientId(
     content: node.querySelector('.msg-text')?.textContent || '',
     attachments: [],
     ...(node.dataset?.messageTimestamp ? { timestamp: node.dataset.messageTimestamp } : {}),
-    ...(node.dataset?.deliveryStatus === 'sending' || node.dataset?.deliveryStatus === 'failed'
+    ...(node.dataset?.deliveryStatus === 'unconfirmed' || node.dataset?.deliveryStatus === 'sending' || node.dataset?.deliveryStatus === 'failed'
       ? { deliveryStatus: node.dataset.deliveryStatus }
       : {}),
     ...(node.dataset?.deliveryError ? { deliveryError: node.dataset.deliveryError } : {}),

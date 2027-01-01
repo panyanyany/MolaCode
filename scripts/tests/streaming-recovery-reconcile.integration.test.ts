@@ -427,7 +427,7 @@ test('并行 focus_session + 在途 HTTP 快照竞态：跳号 delta 先到不�
 
 test('Codex 多子回合 codex_turn_boundary 后对账仅渲染 Turn 2 切片，不重复写回 Turn 1（F-05）', async () => {
   const sessionId = 'codex-multi-turn-session';
-  await withHandlerHarness(sessionId, async ({ handleServerMessage, renderCalls, counts }) => {
+  await withHandlerHarness(sessionId, async ({ handleServerMessage, renderCalls, counts, sessionState }) => {
     handleServerMessage({
       type: 'resume_generating',
       sessionId,
@@ -449,6 +449,15 @@ test('Codex 多子回合 codex_turn_boundary 后对账仅渲染 Turn 2 切片，
       turnSegmentStart: 2,
     });
     assert.equal(counts.nextStreamingTurns, 1);
+    const cached = sessionState.sessionCache.get(sessionId).snapshot.messages;
+    assert.equal(cached.at(-2).status, 'completed');
+    assert.equal(cached.at(-2).messageId, undefined);
+    assert.equal(cached.at(-1).messageId, 'msg-codex');
+    const { rememberTerminalMessages } = await import('../../src/ws/handlers');
+    rememberTerminalMessages(sessionId, cached);
+    handleServerMessage({ type: 'text_delta', sessionId, runtimeId: 'rt-codex',
+      streamSeq: 3, messageId: 'msg-codex', text: 'Turn 2' });
+    assert.match(sessionState.sessionCache.get(sessionId).snapshot.messages.at(-1).content, /Turn 2/);
 
     // 随后同 runtimeId 快照携整份 3 个分段抵达 -> 仅把第 3 段（Turn 2）写入 Turn 2 气泡！
     handleServerMessage({

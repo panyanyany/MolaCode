@@ -5,7 +5,7 @@ import { recordTraffic } from './session-recorder';
 const outgoing = new Set(['ping', 'list_sessions', 'new_session', 'load_session', 'focus_session', 'session_read', 'preload_session',
   'request_session_history', 'replay_session_events', 'session_event_ack', 'delete_session', 'rename_session', 'set_session_flagged',
   'truncate_session_for_edit', 'set_mode', 'set_session_model', 'set_session_reasoning_effort', 'set_session_provider',
-  'message', 'steer', 'cancel_queued_message', 'resume_queued_messages', 'clear_queued_messages',
+  'message', 'steer', 'steer_status', 'cancel_queued_message', 'resume_queued_messages', 'clear_queued_messages',
   'retry_failed_session', 'abort', 'detach_view', 'get_user_input', 'stop_user_input']);
 const incoming = new Set(['pong', 'session_list', 'session_info', 'session_focused', 'session_read_state', 'session_cleared', 'session_event',
   'session_event_correction', 'session_truncated_for_edit', 'session_history_chunk', 'session_renamed', 'session_flagged', 'text_delta',

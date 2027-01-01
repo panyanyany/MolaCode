@@ -254,6 +254,7 @@ test('排队路径同样前置检查已落盘幂等性，且重复队列身份�
   let enqueueCount = 0;
   let drainCount = 0;
   h.deps.turnCoordinator = {
+    getSnapshot: () => ({ items: [{ clientMessageId: 'in-queue', text: '排队中', attachmentCount: 0 }] }),
     hasItem: (_id: string, clientId: string) => clientId === 'in-queue',
     enqueue(_sessionId: string, item: any) {
       enqueueCount++;
@@ -264,6 +265,8 @@ test('排队路径同样前置检查已落盘幂等性，且重复队列身份�
   const controls = createRuntimeControls(h.deps as any);
   await controls.handleSteer(h.viewer, { sessionId: h.session.id, text: '已完成', clientMessageId: 'dup-done' });
   assert.equal(h.viewer.sent.at(-1).disposition, 'steered');
+  controls.handleSteer(h.viewer, { type: 'steer_status', sessionId: h.session.id, clientMessageId: 'in-queue' });
+  assert.equal(h.viewer.sent.at(-1).queuedItem.text, '排队中');
   assert.equal(enqueueCount, 0);
   assert.equal(drainCount, 0);
 });
@@ -352,4 +355,32 @@ test('重试附件解析异常仅在服务端保留原因，原线程和重试�
   assert.equal(h.session.codexThreadId, 'original');
   assert.equal(h.session.messages[1].retryAction.used, undefined);
   assert.equal(h.session.saved, undefined);
+});
+
+test('并发追加及重连查询共用一次受理，历史查询不重复投递', async () => {
+  const { deps, controls, viewer, session } = createHarness();
+  viewer.sent = [];
+  const other = { sent: [] as any[] };
+  const input = { sessionId: session.id, text: '继续', clientMessageId: 'same' };
+  let calls = 0;
+  deps.codexAppServer.steer = async () => {
+    calls++;
+    return { fallback: false, turnId: 'turn-1' };
+  };
+  const pending = controls.handleSteer(viewer, input);
+  const conflict = { sent: [] as any[] };
+  controls.handleSteer(conflict, { ...input, text: '不同内容' });
+  assert.equal(conflict.sent[0].disposition, 'rejected');
+  assert.equal(conflict.sent[0].errorKind, 'identity_conflict');
+  assert.ok(conflict.sent[0].retryClientMessageId);
+  controls.handleSteer(other, input);
+  controls.handleSteer(other, { ...input, type: 'steer_status' });
+  await pending;
+  assert.equal(other.sent.length, 1);
+  assert.equal(other.sent[0].disposition, 'steered');
+  controls.handleSteer(other, { ...input, type: 'steer_status' });
+  controls.handleSteer(other, { ...input, type: 'steer_status', clientMessageId: 'unknown' });
+  assert.equal(other.sent.length, 2);
+  assert.equal(calls, 1);
+  assert.equal(session.messages.length, 1);
 });

@@ -75,7 +75,7 @@ export function handleClientProbe(ws: { send: (payload: string) => void }, msg: 
   const probe = msg as { type?: unknown; ts?: unknown } | null;
   if (String(probe?.type || '') !== 'ping') return false;
   try {
-    ws.send(JSON.stringify({ type: 'pong', ts: probe?.ts ?? null }));
+    ws.send(JSON.stringify({ type: 'pong', serverTime: Date.now(), ts: probe?.ts ?? null }));
   } catch {
     // 发送失败说明连接已断，交给 close 清理。
   }

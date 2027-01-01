@@ -1,3 +1,4 @@
+import { syncReplyClock } from '../session/reply-time';
 // === WebSocket Connection ===
 // connect / send / scheduleReconnect
 // 依赖注入模式避免与 session/render 模块的循环引用
@@ -329,6 +330,14 @@ export function connect(): void {
     // 用 WeakMap 替代消息对象上的魔法属性；只采样权威快照，不给高频消息增加编码成本。
     captureSessionInfoFrameBytes(msg, e.data);
     const typedMessage = msg as { type?: string; sessionId?: string; text?: string };
+    // 第一轮发送前先用认证往返校时，随后由探针持续校准。
+    if (typedMessage.type === 'auth_result' && authStartedAt > 0) {
+      syncReplyClock(authStartedAt, (msg as { serverTime?: unknown }).serverTime);
+    }
+    if (typedMessage.type === 'pong') {
+      const probe = msg as { ts?: unknown; serverTime?: unknown };
+      syncReplyClock(probe.ts, probe.serverTime);
+    }
     lastMessageType = typedMessage.type ?? null;
     if (typedMessage.type === 'session_info') {
       const sessionInfo = msg as { messages?: Array<{ role?: string; clientMessageId?: string; timestamp?: string; content?: string }>; updated?: string; isRunning?: boolean; historyTotal?: number; historyBuffered?: number };

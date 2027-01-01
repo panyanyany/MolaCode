@@ -64,5 +64,5 @@ test('本地流式占位消息能渲染出「更新 / 已耗时 / 等待子代�
   markStreamingAssistantMessage(placeholder, resolveTurnStartedAtIso([{ role: 'user', timestamp: USER_AT }], USER_AT));
 
   const text = formatReplyTiming(placeholder, new Date('2026-09-30T13:00:00.000Z').getTime());
-  assert.match(text, /首响 \d{2}:\d{2}:\d{2}（等待 4s） · 更新 \d{2}:\d{2}:\d{2}（已耗时 4m 49s） · 等待子代理 1 个（explore） · 已 1m 51s$/);
+  assert.match(text, /首响 \d{2}:\d{2}:\d{2}（等待 4s） · 更新 \d{2}:\d{2}:\d{2}（已耗时 6m 44s） · 等待子代理 1 个（explore） · 已 1m 51s$/);
 });

@@ -50,6 +50,8 @@ test('SQLite 会话存储支持旧 JSON 自动懒迁移并归档原文件，热�
     assert.equal(meta.title, '遗留大会话');
     assert.equal(meta.messageCount, 60);
     assert.equal(meta.eventSequence, 42);
+    assert.equal(store.hasUserMessage(legacyId, 'leg-u-0'), true);
+    assert.equal(store.hasUserMessage(legacyId, 'leg-u-1'), false);
     assert.equal(fs.existsSync(legacyPath), false, '迁移后原根目录 JSON 应已移走');
     assert.equal(fs.existsSync(path.join(sessionsDir, '_migrated-json', `${legacyId}.json`)), true, '原 JSON 应保留备份在 _migrated-json/');
 

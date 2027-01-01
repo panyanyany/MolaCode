@@ -181,10 +181,15 @@ test('校验时继续编辑、重新提交或切换身份，迟到结果不能�
 test('追加携带选定来源，服务端拒绝时按原会话恢复文本，不覆盖新草稿', async () => {
   const { setupMessageHandlers, handleServerMessage } = await import('../../src/ws/handlers');
   const { sessionState, composeState } = await import('../../src/state');
-  const { sendRuntimeSteeringMessage } = await import('../../src/ui/codex-steering');
+  const { sendRuntimeSteeringMessage, markPendingSteersUnconfirmedOnDisconnect } = await import('../../src/ui/codex-steering');
   const { input, draft, sent, errors } = fixture();
   sessionState.currentSessionId = '1';
   setupMessageHandlers({ sessionState, composeState, msgInput: input, autoResize() {},
+    restoreComposerDraft(text: string, _attachments: unknown[], bindings: unknown) {
+      assert.deepEqual(bindings, [{ id: 'b', start: 0, end: 7 }]);
+      input.value = text;
+      return true;
+    },
     appendError: (error: string) => errors.push(error) } as any);
   draft.select(local);
   const check = draft.prepareSend(skillBindings => sendRuntimeSteeringMessage('1', input.value.trim(), {
@@ -194,6 +199,7 @@ test('追加携带选定来源，服务端拒绝时按原会话恢复文本，�
   await check;
   assert.deepEqual(sent[1].skillBindings, [{ id: 'b', start: 0, end: 7 }]);
   input.value = '';
+  markPendingSteersUnconfirmedOnDisconnect('1', () => true);
   const refusal = { ...sent[1], type: 'steer_result', accepted: false, message: '技能失效' };
   const restored: string[] = [];
   const off = onWsEvent('steer_result', (msg: any) => {

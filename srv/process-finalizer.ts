@@ -311,6 +311,8 @@ export function createProcessFinalizer(deps: ProcessFinalizerDeps) {
         }];
       // 收尾题属于整个回合的最终气泡，不能插入到早先的流式段落。
       const lastAssistant = assistantMessages[assistantMessages.length - 1];
+      // 分段回合只在最后一段记录实际结束时间，保留最后输出时间用于诊断。
+      if (lastAssistant) Object.assign(lastAssistant, { completedAt: now });
       if (closingQuestions.length && lastAssistant) {
         lastAssistant.segments = [...(lastAssistant.segments ?? []), ...closingQuestions];
       }

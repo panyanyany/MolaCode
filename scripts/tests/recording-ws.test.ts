@@ -161,3 +161,10 @@ test('真实connection入口录制双向会话、重连及发送失败，排除�
     for (const [key, descriptor] of descriptors) { if (descriptor) Object.defineProperty(globalThis, key, descriptor); else Reflect.deleteProperty(globalThis, key); }
   }
 });
+
+test('追加状态只读查询纳入出站诊断白名单', async () => {
+  const { isSessionWsFrame } = await import('../../src/diagnostics/recording-ws');
+  const packet = { type: 'steer_status', sessionId: 's', clientMessageId: 'id' };
+  assert.equal(isSessionWsFrame('send', packet), true);
+  assert.equal(isSessionWsFrame('receive', packet), false);
+});

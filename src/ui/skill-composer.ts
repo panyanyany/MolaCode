@@ -41,7 +41,6 @@ export function setupSkillComposer(options: {
   const menu = createSkillMenuController({ panel, button, input,
     enabled: () => !!sessionState.currentSessionId && isSkillAgent(sessionState.currentAgent),
     load: draft.load, cached: draft.cached, select: draft.select });
-  const steering = new Map<string, { sessionId: string; bindings: SkillBinding[] }>();
   const contextKey = () => JSON.stringify(context());
   let owner = contextKey();
   let warmup: ReturnType<typeof setTimeout>;
@@ -74,7 +73,6 @@ export function setupSkillComposer(options: {
   document.addEventListener('webcoding-auth-restored', scheduleWarmup);
   document.addEventListener('visibilitychange', scheduleWarmup);
   subscribeAuthToken(() => {
-    steering.clear();
     const pending = options.getPending();
     if (pending?.skillBindings) options.clearPending(pending.clientMessageId);
     reset();
@@ -96,29 +94,9 @@ export function setupSkillComposer(options: {
     });
   }
 
-  /** 追加的原文由现有回执处理器回填，仅在恢复成功时还原来源。 */
-  function sendSteer(packet: {
-    sessionId: string;
-    clientMessageId: string;
-    text: string;
-    attachments?: unknown[];
-    mode?: 'auto' | 'queue';
-    skillBindings?: SkillBinding[];
-  }) {
-    // 切换会话不终止追加。保留绑定直至自己的回执到达或连接失效。
-    if (packet.skillBindings) steering.set(packet.clientMessageId, { sessionId: packet.sessionId, bindings: packet.skillBindings });
-    send(packet);
-  }
-  onWsEvent('steer_result', (result: { sessionId: string; clientMessageId: string; accepted: boolean; restored: boolean }) => {
-    const pending = steering.get(result.clientMessageId);
-    if (!pending || pending.sessionId !== result.sessionId) return;
-    steering.delete(result.clientMessageId);
-    if (result.accepted || result.sessionId !== sessionState.currentSessionId) return;
-    invalidateMenu('rejected');
-    if (result.restored) {
-      draft.resetInput(pending.bindings);
-      options.refreshDraft();
-    }
+  // 追加草稿由投递记录统一恢复，断线不再丢失技能来源。
+  onWsEvent('steer_result', (result: { sessionId: string; accepted: boolean; hadBindings?: boolean }) => {
+    if (result.hadBindings && !result.accepted && result.sessionId === sessionState.currentSessionId) invalidateMenu('rejected');
   });
   onWsEvent('queued_message_cancelled', (packet: {
     sessionId: string;
@@ -135,7 +113,6 @@ export function setupSkillComposer(options: {
   onWsEvent('skill_usage', draft.updateUsage);
   onWsEvent('connection_disconnected', () => {
     clearTimeout(warmup);
-    steering.clear();
     invalidateMenu('context');
   });
 
@@ -157,5 +134,5 @@ export function setupSkillComposer(options: {
     appendError(packet.message || '技能引用失效，请重新选择。');
   });
 
-  return { menu, syncContext, contextKey, prepareSend, sendSteer, resetDraft: draft.resetInput };
+  return { menu, syncContext, contextKey, prepareSend, resetDraft: draft.resetInput };
 }

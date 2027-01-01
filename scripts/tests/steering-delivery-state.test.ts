@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-test('前端两阶段投递状态机：sending -> steered / queued / rejected / disconnect-failed', async () => {
+test('前端两阶段投递状态机：sending -> steered / queued / rejected / disconnect-unconfirmed', async () => {
   const descriptors = new Map(['document', 'window', 'location', 'localStorage', 'CustomEvent'].map(
     (key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)],
   ));
@@ -19,7 +19,8 @@ test('前端两阶段投递状态机：sending -> steered / queued / rejected / 
     const {
       clearAllPendingSteers,
       getPendingSteerRecord,
-      markPendingSteersFailedOnDisconnect,
+      markPendingSteersUnconfirmedOnDisconnect,
+      queryUnconfirmedSteers,
       reconcilePendingSteersWithSnapshot,
       sendRuntimeSteeringMessage,
       settleSteeringResult,
@@ -120,15 +121,36 @@ test('前端两阶段投递状态机：sending -> steered / queued / rejected / 
     assert.equal(restoredDraft, '新草稿');
     assert.equal(cacheMessages().find((m) => m.clientMessageId === id4)?.deliveryStatus, 'failed');
 
-    // 5. 断线时把仍处于 sending 的本地气泡显式标红为未确认送达，快照确认后清理追踪
+    // 重试未写入 socket 时，保留原失败记录且不插入第二条。
+    const offline = { ...sendOpts, nextLocalId: () => id4, send: () => false };
+    assert.equal(sendRuntimeSteeringMessage('s-two-phase', '将被拒绝2', offline), '');
+    assert.equal(getPendingSteerRecord(id4)?.status, 'failed');
+    assert.equal(cacheMessages().filter(m => m.clientMessageId === id4).length, 1);
+
+    // 撞号拒绝后旧 ID 的历史不得确认新草稿。
+    settleSteeringResult({ sessionId: 's-two-phase', clientMessageId: id4, disposition: 'rejected',
+      errorKind: 'identity_conflict', retryClientMessageId: 'unique-retry' }, {
+      isCurrentSession: false, canRestoreToInput: () => false, restoreDraft() {}, appendError() {},
+    });
+    reconcilePendingSteersWithSnapshot('s-two-phase', { messages: [{ role: 'user', clientMessageId: id4 }] });
+    assert.equal(getPendingSteerRecord('unique-retry')?.text, '将被拒绝2');
+    assert.equal(cacheMessages().find(m => m.clientMessageId === 'unique-retry')?.deliveryStatus, 'failed');
+
+    // 5. 断线时把仍处于 sending 的本地气泡标为待确认，快照确认后清理追踪
     const id5 = sendRuntimeSteeringMessage('s-two-phase', '断线消息', sendOpts);
-    markPendingSteersFailedOnDisconnect('s-two-phase', (id, updater) => {
+    markPendingSteersUnconfirmedOnDisconnect('s-two-phase', (id, updater) => {
       updated.push({ id, status: updater({ role: 'user', clientMessageId: id }).deliveryStatus });
       return true;
     });
-    assert.equal(cacheMessages().find((m) => m.clientMessageId === id5)?.deliveryStatus, 'failed');
+    assert.equal(cacheMessages().find((m) => m.clientMessageId === id5)?.deliveryStatus, 'unconfirmed');
+    const queries: unknown[] = [];
+    queryUnconfirmedSteers(packet => queries.push(packet));
+    assert.deepEqual(queries, [{ type: 'steer_status', sessionId: 's-two-phase', clientMessageId: id5 }]);
+    reconcilePendingSteersWithSnapshot('s-two-phase', { messages: [] });
+    assert.equal(getPendingSteerRecord(id5)?.status, 'unconfirmed');
     reconcilePendingSteersWithSnapshot('s-two-phase', { messages: [{ role: 'user', clientMessageId: id5 }] });
     assert.equal(getPendingSteerRecord(id5), undefined);
+    assert.equal(cacheMessages().find((m) => m.clientMessageId === id5)?.deliveryStatus, undefined);
 
     // 6. queue 模式或带附件直接走队列，不插入临时聊天气泡
     const id6 = sendRuntimeSteeringMessage('s-two-phase', '带附件排队', {
@@ -229,7 +251,7 @@ test('前端两阶段投递状态机：sending -> steered / queued / rejected / 
     assert.equal(r8.restored, false);
     assert.match(errors.at(-1) || '', /1 个附件/);
     const id9 = sendRuntimeSteeringMessage('s-two-phase', '断线队列消息', { ...sendOpts, mode: 'queue' });
-    const unconfirmed = markPendingSteersFailedOnDisconnect('s-two-phase', () => true);
+    const unconfirmed = markPendingSteersUnconfirmedOnDisconnect('s-two-phase', () => true);
     // id6（前面未收到回执的带附件排队）与 id9 均为未确认的非乐观队列消息，共 2 条。
     assert.equal(unconfirmed, 2);
     assert.ok(getPendingSteerRecord(id6));

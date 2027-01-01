@@ -279,6 +279,7 @@ export function setupWsDispatch(handlers) {
       case 'message':
         handlers.handleMessage(ws, msg);
         break;
+      case 'steer_status':
       case 'steer':
         handlers.handleSteer(ws, msg);
         break;

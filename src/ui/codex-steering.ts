@@ -1,3 +1,4 @@
+import { replyIso } from '../session/reply-time';
 import { canSteerAgent, type QueuedFollowUpSummary, type SteerDisposition } from '../shared/followup-queue';
 import type { WsSessionInfoMessage } from '../types';
 import type { SkillBinding } from '../shared/skill-menu';
@@ -24,7 +25,7 @@ export interface PendingSteerRecord {
   attachments: any[];
   skillBindings?: SkillBinding[];
   optimisticInChat: boolean;
-  status: 'sending' | 'failed';
+  status: 'sending' | 'unconfirmed' | 'failed';
   error?: string | null;
 }
 
@@ -42,13 +43,13 @@ interface SteeringOptions {
     attachments?: any[];
     mode?: 'auto' | 'queue';
     skillBindings?: SkillBinding[];
-  }) => void;
+  }) => unknown;
 }
 
 export interface SettleSteeringCallbacks {
   isCurrentSession: boolean;
   canRestoreToInput: (attachments: any[]) => boolean;
-  restoreDraft: (text: string, attachments: any[]) => boolean | void;
+  restoreDraft: (text: string, attachments: any[], bindings?: SkillBinding[]) => boolean | void;
   appendError: (message: string) => void;
   showToast?: (message: string) => void;
   removeUserBubble?: (clientMessageId: string) => boolean;
@@ -85,6 +86,13 @@ export function getPendingSteerRecord(clientMessageId: string): PendingSteerReco
   return pendingSteers.get(clientMessageId);
 }
 
+// 重新认证后按身份查证，包括后台会话；查询包不携带正文和附件。
+export function queryUnconfirmedSteers(send: (packet: unknown) => void): void {
+  for (const { sessionId, clientMessageId, status } of pendingSteers.values()) {
+    if (status === 'unconfirmed') send({ type: 'steer_status', sessionId, clientMessageId });
+  }
+}
+
 export function clearAllPendingSteers(): void {
   pendingSteers.clear();
 }
@@ -97,7 +105,19 @@ export function sendRuntimeSteeringMessage(sessionId: string, text: string, opti
   // 捕获先于本地身份与缓存变更，确保回放初态不包含尚未执行的追加。
   recordTraffic('action', { name: 'steer', sessionId, text }, { sessionId });
   const clientMessageId = options.nextLocalId('steer');
-  const timestamp = new Date().toISOString();
+  // 先同步写入连接。未写入时不消耗草稿，也不撤下原来的失败气泡。
+  const written = options.send({
+    type: 'steer',
+    ...(options.skillBindings?.length ? { skillBindings: options.skillBindings } : {}),
+    ...(attachments.length > 0 ? { attachments } : {}),
+    ...(requestedMode === 'queue' ? { mode: 'queue' } : {}),
+    text,
+    sessionId,
+    clientMessageId,
+  });
+  if (written === false) return '';
+  if (pendingSteers.get(clientMessageId)?.status === 'failed') removeFailedSteeringMessage(clientMessageId);
+  const timestamp = replyIso();
   let beforeStreaming = false;
   let alreadyCached = false;
   logCodexSteeringDebug('ui:send', {
@@ -193,16 +213,20 @@ export function sendRuntimeSteeringMessage(sessionId: string, text: string, opti
     status: 'sending',
   });
 
-  options.send({
-    type: 'steer',
-    ...(options.skillBindings?.length ? { skillBindings: options.skillBindings } : {}),
-    ...(attachments.length > 0 ? { attachments } : {}),
-    ...(requestedMode === 'queue' ? { mode: 'queue' } : {}),
-    text,
-    sessionId,
-    clientMessageId,
-  });
   return clientMessageId;
+}
+
+/** 回执和权威历史使用相同的确认路径，清除缓存与当前虚拟行的临时标记。 */
+function confirmDelivery(sessionId: string, id: string, update?: SettleSteeringCallbacks['updateUserBubble']) {
+  const clear = (message: ChatMessage) => {
+    if (!message.deliveryStatus) return message;
+    const next = { ...message };
+    delete next.deliveryStatus;
+    delete next.deliveryError;
+    return next;
+  };
+  updateMessageInCache(sessionId, id, clear);
+  update?.(id, clear);
 }
 
 /** 消费服务端 steer_result，精确完成 sending -> steered / queued / rejected|failed 状态迁移。 */
@@ -212,6 +236,8 @@ export function settleSteeringResult(
     clientMessageId?: string;
     accepted?: boolean;
     disposition?: SteerDisposition;
+    errorKind?: string;
+    retryClientMessageId?: string;
     queuedItem?: QueuedFollowUpSummary;
     text?: string;
     message?: string;
@@ -221,6 +247,7 @@ export function settleSteeringResult(
   const clientMessageId = String(msg?.clientMessageId || '').trim();
   const pending = clientMessageId ? pendingSteers.get(clientMessageId) : undefined;
   const sessionId = String(msg?.sessionId || pending?.sessionId || '').trim();
+  if (pending && pending.sessionId !== sessionId) return { disposition: 'rejected', restored: false };
   const disposition: SteerDisposition = msg?.disposition
     ?? (msg?.accepted ? 'steered' : 'rejected');
   const removeBubble = callbacks.removeUserBubble ?? removeUserMessageByClientId;
@@ -229,14 +256,7 @@ export function settleSteeringResult(
   if (disposition === 'steered') {
     if (clientMessageId) pendingSteers.delete(clientMessageId);
     if (sessionId && clientMessageId) {
-      const clearStatus = (message: ChatMessage): ChatMessage => {
-        const next = { ...message };
-        delete next.deliveryStatus;
-        delete next.deliveryError;
-        return next;
-      };
-      updateMessageInCache(sessionId, clientMessageId, clearStatus);
-      if (callbacks.isCurrentSession) updateBubble(clientMessageId, clearStatus);
+      confirmDelivery(sessionId, clientMessageId, callbacks.isCurrentSession ? updateBubble : undefined);
     }
     return { disposition: 'steered', restored: false };
   }
@@ -257,13 +277,15 @@ export function settleSteeringResult(
     return { disposition: 'queued', restored: false };
   }
 
+  // 已确认或已由快照收敛的身份，迟到拒绝不能删除权威消息或恢复草稿。
+  if (clientMessageId && !pending) return { disposition, restored: false };
   // rejected：绝不让未送达消息留在历史中。草稿为空时回填编辑；草稿已有新内容时转为本地可重试失败气泡或明确提示。
   const errorText = msg?.message || '运行中追加消息失败';
   const draftText = typeof msg?.text === 'string' && msg.text ? msg.text : (pending?.text || '');
   const draftAttachments = pending?.attachments || [];
   let restored = false;
   if (callbacks.isCurrentSession && (draftText || draftAttachments.length > 0) && callbacks.canRestoreToInput(draftAttachments)) {
-    const restoreResult = callbacks.restoreDraft(draftText, draftAttachments);
+    const restoreResult = callbacks.restoreDraft(draftText, draftAttachments, pending?.skillBindings);
     restored = restoreResult !== false;
   }
   if (callbacks.isCurrentSession && errorText) {
@@ -283,10 +305,19 @@ export function settleSteeringResult(
       if (callbacks.isCurrentSession) removeBubble(clientMessageId);
     }
   } else if (clientMessageId) {
+    // 身份冲突需与原回执及历史脱钩，其余明确拒绝仍复用原身份。
+    const retryId = msg.errorKind === 'identity_conflict' && msg.retryClientMessageId
+      ? msg.retryClientMessageId : clientMessageId;
+    if (retryId !== clientMessageId) {
+      pendingSteers.delete(clientMessageId);
+      pending.clientMessageId = retryId;
+      pendingSteers.set(retryId, pending);
+    }
     pending.status = 'failed';
     pending.error = errorText;
     const markFailed = (message: ChatMessage): ChatMessage => ({
       ...message,
+      clientMessageId: retryId,
       deliveryStatus: 'failed',
       deliveryError: errorText,
     });
@@ -297,27 +328,24 @@ export function settleSteeringResult(
 }
 
 /** 连接断开时把仍处于 sending 的本地气泡显式标为未确认送达，并保留非乐观排队记录待重连对账。 */
-export function markPendingSteersFailedOnDisconnect(
+export function markPendingSteersUnconfirmedOnDisconnect(
   currentSessionId: string | null | undefined,
   updateBubble: (clientMessageId: string, updater: (msg: ChatMessage) => ChatMessage) => boolean = updateUserMessageByClientId,
 ): number {
-  const errorText = '连接断开，未确认送达';
   let unconfirmedQueueCount = 0;
+  // 断线无法证明投递失败，未核实之前不提供重试。
+  const markUnknown = (message: ChatMessage): ChatMessage => ({
+    ...message, deliveryStatus: 'unconfirmed',
+  });
   for (const [id, record] of pendingSteers.entries()) {
     if (record.status !== 'sending') continue;
-    record.status = 'failed';
-    record.error = errorText;
+    record.status = 'unconfirmed';
     if (!record.optimisticInChat) {
       unconfirmedQueueCount += 1;
       continue;
     }
-    const markFailed = (message: ChatMessage): ChatMessage => ({
-      ...message,
-      deliveryStatus: 'failed',
-      deliveryError: errorText,
-    });
-    updateMessageInCache(record.sessionId, id, markFailed);
-    if (record.sessionId === currentSessionId) updateBubble(id, markFailed);
+    updateMessageInCache(record.sessionId, id, markUnknown);
+    if (record.sessionId === currentSessionId) updateBubble(id, markUnknown);
   }
   return unconfirmedQueueCount;
 }
@@ -344,6 +372,9 @@ export function reconcilePendingSteersWithSnapshot(
   for (const [id, record] of pendingSteers.entries()) {
     if (record.sessionId !== sessionId) continue;
     if (authoritativeMessageIds.has(id)) {
+      if (record.optimisticInChat) {
+        confirmDelivery(sessionId, id, sessionState.currentSessionId === sessionId ? updateUserMessageByClientId : undefined);
+      }
       pendingSteers.delete(id);
       continue;
     }
@@ -363,13 +394,10 @@ export function removeFailedSteeringMessage(
   removeBubble: (clientMessageId: string) => boolean = removeUserMessageByClientId,
 ): PendingSteerRecord | null {
   const record = pendingSteers.get(clientMessageId) ?? null;
+  if (record?.status !== 'failed') return null;
   pendingSteers.delete(clientMessageId);
-  if (record) {
-    removeMessageFromCache(record.sessionId, clientMessageId);
-    if (record.sessionId === sessionState.currentSessionId) removeBubble(clientMessageId);
-  } else {
-    removeBubble(clientMessageId);
-  }
+  removeMessageFromCache(record.sessionId, clientMessageId);
+  if (record.sessionId === sessionState.currentSessionId) removeBubble(clientMessageId);
   return record;
 }
 

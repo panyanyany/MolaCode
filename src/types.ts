@@ -39,6 +39,7 @@ export interface WsDebugSettingsMessage {
 
 export interface WsSteerResultMessage {
   type: 'steer_result';
+  retryClientMessageId?: string;
   accepted: boolean;
   disposition?: SteerDisposition;
   queuedItem?: QueuedFollowUpSummary;
@@ -235,7 +236,7 @@ export interface ChatMessage {
   createdAt?: number;
   clientMessageId?: string;
   /** 仅前端内存态使用的两阶段投递状态；未确认送达前不进入服务端历史。 */
-  deliveryStatus?: 'sending' | 'failed';
+  deliveryStatus?: 'sending' | 'unconfirmed' | 'failed';
   deliveryError?: string | null;
   timestamp?: string;
   attachments?: unknown[];

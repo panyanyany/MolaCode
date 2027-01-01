@@ -180,7 +180,7 @@ export function setupAuth(deps) {
       rememberActiveToken(nextAuthToken);
       ws.isAuthenticated = true;
       ws.authToken = nextAuthToken;
-      wsSend(ws, { type: 'auth_result', success: true, token: nextAuthToken, mustChangePassword: !!authConfig.mustChange });
+      wsSend(ws, { type: 'auth_result', success: true, serverTime: Date.now(), token: nextAuthToken, mustChangePassword: !!authConfig.mustChange });
       sendConnectionDebug?.(ws, 'auth-validated', { method: 'token' });
       return { authConfig, passwordHash, handled: true, authenticated: true };
     }
@@ -200,7 +200,7 @@ export function setupAuth(deps) {
       rememberActiveToken(nextAuthToken);
       ws.isAuthenticated = true;
       ws.authToken = nextAuthToken;
-      wsSend(ws, { type: 'auth_result', success: true, token: nextAuthToken, mustChangePassword: !!authConfig.mustChange });
+      wsSend(ws, { type: 'auth_result', success: true, serverTime: Date.now(), token: nextAuthToken, mustChangePassword: !!authConfig.mustChange });
       sendConnectionDebug?.(ws, 'auth-validated', { method: 'password' });
       return { authConfig, passwordHash, handled: true, authenticated: true };
     }

@@ -359,6 +359,15 @@ export class SessionSqliteStore {
     return this.db ? querySessionHistoryChunk(this.db, id, options) : null;
   }
 
+  /** 断线核实追加消息，只访问 client_message_id 索引，不解析整段聊天历史。 */
+  hasUserMessage(id: string, clientMessageId: string): boolean {
+    if (!isValidSessionId(id) || !clientMessageId) return false;
+    this.ensureSessionMigrated(id);
+    return !!this.db?.prepare(
+      "SELECT 1 FROM session_messages WHERE session_id = ? AND client_message_id = ? AND role = 'user' LIMIT 1",
+    ).get(id, clientMessageId);
+  }
+
   getSessionMessageById(id: string, messageId: string): { sessionMeta: SessionMetaRecord; message: JsonRecord } | null {
     if (!isValidSessionId(id) || !messageId) return null;
     this.ensureSessionMigrated(id);

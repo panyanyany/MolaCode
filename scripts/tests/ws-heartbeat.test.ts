@@ -87,7 +87,9 @@ test('收到 ping 立刻在同一连接回 pong，其它消息类型不受影响
   const ws = { send: (payload: string) => frames.push(payload) };
 
   assert.equal(handleClientProbe(ws, { type: 'ping', ts: 1790850000000 }), true);
-  assert.deepEqual(JSON.parse(frames[0]), { type: 'pong', ts: 1790850000000 });
+  const { serverTime, ...pong } = JSON.parse(frames[0]);
+  assert.ok(Number.isFinite(serverTime));
+  assert.deepEqual(pong, { type: 'pong', ts: 1790850000000 });
 
   assert.equal(handleClientProbe(ws, { type: 'auth' }), false);
   assert.equal(handleClientProbe(ws, null), false);

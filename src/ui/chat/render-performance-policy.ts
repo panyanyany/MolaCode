@@ -179,6 +179,7 @@ export interface FingerprintableMessage {
   turnStartedAt?: unknown;
   firstResponseAt?: unknown;
   lastAppendedAt?: unknown;
+  completedAt?: unknown;
   model?: unknown;
   displayModel?: unknown;
   agent?: unknown;
@@ -255,6 +256,7 @@ export function createSingleMessageFingerprint(message: FingerprintableMessage):
   hash = appendStructuredFnv(hash, message.turnStartedAt);
   hash = appendStructuredFnv(hash, message.firstResponseAt);
   hash = appendStructuredFnv(hash, message.lastAppendedAt);
+  hash = appendStructuredFnv(hash, message.completedAt);
   hash = appendStructuredFnv(hash, message.model);
   hash = appendStructuredFnv(hash, message.displayModel);
   hash = appendStructuredFnv(hash, message.agent);

@@ -10,7 +10,7 @@
 import {
   clearAllPendingSteers,
   getPendingSteerRecord,
-  markPendingSteersFailedOnDisconnect,
+  markPendingSteersUnconfirmedOnDisconnect,
   removeFailedSteeringMessage,
   sendRuntimeSteeringMessage,
 } from './ui/codex-steering';
@@ -46,7 +46,8 @@ import {
 } from './ui/session-debug';
 import { showToast, showBrowserNotification, requestNotificationPermission, setToastSessionOpener } from './ui/toast';
 import { isMobileInputMode } from './ui/composer-focus';
-import { connect, send, scheduleReconnect, setupConnectionHandlers, waitForSocketOpen } from './ws/connection';
+import { replyIso } from './session/reply-time';
+import { connect, send, isSocketOpen, scheduleReconnect, setupConnectionHandlers, waitForSocketOpen } from './ws/connection';
 import { normalizeAgent, getAgentSessionStorageKey, getAgentModeStorageKey, getLastSessionForAgent, setLastSessionForAgent, getSessionMeta, cloneMessages, estimateSessionMessageWeight, estimateSessionSnapshotWeight, normalizeActiveRuntime, normalizeSessionSnapshot, touchSessionCache, invalidateSessionCache, pruneSessionCache, cacheSessionSnapshot, updateCachedSession, cacheSessionSettings, reconcileSessionCacheWithSessions, getSessionCacheDisposition, buildCachedSessionSnapshot } from './session/cache';
 import { setupMessageHandlers, setupRelaySessionUi, handleServerMessage } from './ws/handlers';
 import { setupSessionAgyPermissions } from './ui/session-agy-permissions';
@@ -382,6 +383,8 @@ let composerUi: {
 } | null = null;
 
 function nextLocalId(prefix = 'tmp') {
+  // 独立标签页可能在同一毫秒使用相同计数，给追加消息分配跨页身份。
+  if (prefix === 'steer' && globalThis.crypto?.randomUUID) return 'steer-' + crypto.randomUUID();
   localIdCounter += 1;
   return `${prefix}-${Date.now()}-${localIdCounter}`;
 }
@@ -1154,16 +1157,28 @@ function submitRunningFollowUp(
   attachments: any[],
   skillBindings?: SkillBinding[],
   clearComposer = true,
+  retryId?: string,
 ) {
   const mode = canSteerAgent(sessionState.currentAgent) && attachments.length === 0 ? 'auto' : 'queue';
-  sendRuntimeSteeringMessage(sessionId, text, {
-    nextLocalId,
+  const sent = sendRuntimeSteeringMessage(sessionId, text, {
+    nextLocalId: retryId ? () => retryId : nextLocalId,
     appendUserMessage,
     skillBindings,
     attachments,
     mode,
-    send: skills.sendSteer,
+    send: packet => {
+      if (!isSocketOpen()) return false;
+      try { send(packet); return true; }
+      catch (error) {
+        console.warn('追加消息写入失败', error);
+        return false;
+      }
+    },
   });
+  if (!sent) {
+    showToast('连接不可用，消息尚未发送，请稍后重试。', sessionId);
+    return;
+  }
   if (clearComposer) {
     msgInput.value = '';
     composeState.pendingAttachments = [];
@@ -1220,7 +1235,7 @@ function submitPreparedMessage(skillBindings?: SkillBinding[]) {
   // 检查点必须先于乐观用户消息与运行状态，追加分支由其真实入口单独录制。
   recordTraffic('action', { name: 'submit', text, attachments }, sessionState.currentSessionId ? { sessionId: sessionState.currentSessionId } : {});
   const clientMessageId = nextLocalId('msg');
-  const messageTimestamp = new Date().toISOString();
+  const messageTimestamp = replyIso();
   const outgoingMessage = {
     role: 'user',
     content: text,
@@ -1835,7 +1850,7 @@ setupConnectionHandlers({
   getPendingAuthPassword: () => pendingAuthPassword,
   onDisconnected: () => {
     resetProjectsGitStatusScheduler();
-    const unconfirmedQueueCount = markPendingSteersFailedOnDisconnect(sessionState.currentSessionId);
+    const unconfirmedQueueCount = markPendingSteersUnconfirmedOnDisconnect(sessionState.currentSessionId);
     if (unconfirmedQueueCount > 0) {
       showToast('连接断开，部分排队消息尚未确认，重连后请核对待发送队列。', sessionState.currentSessionId);
     }
@@ -1952,17 +1967,13 @@ configureUserDeliveryActions({
     if (!clientMessageId) return;
     // 先校验目标状态与草稿冲突，确认可重发或回填后再移除失败气泡，防止静默丢消息。
     const failed = getPendingSteerRecord(clientMessageId);
-    if (!failed || !failed.sessionId) {
-      removeFailedSteeringMessage(clientMessageId);
-      return;
-    }
+    if (!failed?.sessionId || failed.status !== 'failed') return;
     if (sessionState.currentSessionId !== failed.sessionId) {
       showToast('请先切回原会话再重试该消息。');
       return;
     }
     if (composeState.isGenerating || sessionState.currentSessionRunning) {
-      removeFailedSteeringMessage(clientMessageId);
-      submitRunningFollowUp(failed.sessionId, failed.text, failed.attachments, failed.skillBindings, false);
+      submitRunningFollowUp(failed.sessionId, failed.text, failed.attachments, failed.skillBindings, false, clientMessageId);
       return;
     }
     if (!restoreComposerDraft(failed.text, failed.attachments, failed.skillBindings)) {

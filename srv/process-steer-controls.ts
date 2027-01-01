@@ -1,5 +1,6 @@
 // 追加与待发送队列控制面：统一承担 Steer 前置校验、先受理再落盘、排队降级及队列指令。
 
+import { isDeepStrictEqual } from 'node:util';
 import { canQueueWhileRunning } from '../src/shared/followup-queue';
 import { projectPublicAttachments } from './attachment-projection';
 import { resolveCarryoverAttachments } from './codex-carryover';
@@ -13,6 +14,7 @@ import { userInputErrorDetails } from './user-input-errors';
 export interface ProcessSteerControlsDeps {
   checks: ReturnType<typeof createSkillCheckQueue<RuntimeEntryLike | string>>;
   turnCoordinator?: Pick<SessionTurnCoordinator, 'enqueue' | 'drainNext' | 'cancelItem' | 'resume' | 'clear'> & {
+    getSnapshot?: SessionTurnCoordinator['getSnapshot'];
     hasItem?: (sessionId: string, clientMessageId: string) => boolean;
   };
   maxMessageAttachments?: number;
@@ -21,6 +23,7 @@ export interface ProcessSteerControlsDeps {
   wsSessionMap: Map<ViewerLike, string>;
   wsSend: WsSendFn;
   plog?: PlogFn;
+  hasUserMessage?: (sessionId: string, clientMessageId: string) => boolean;
   loadSession: (sessionId: string) => SessionLike | null;
   resolveMessageAttachments: (attachments: any[]) => any[];
   saveSession: (session: SessionLike) => void;
@@ -47,7 +50,7 @@ export function createProcessSteerControls(deps: ProcessSteerControlsDeps) {
     activeProcesses,
     codexAppServer,
     wsSessionMap,
-    wsSend,
+    wsSend: sendFrame,
     plog,
     loadSession,
     resolveMessageAttachments,
@@ -60,6 +63,26 @@ export function createProcessSteerControls(deps: ProcessSteerControlsDeps) {
     broadcastSessionListForSession,
   } = deps;
   const maxAttachments = deps.maxMessageAttachments ?? 8;
+
+  // 同一身份的并发请求共用一次投递；断线重连的只读查询也可以等待原回执。
+  const payload = (msg: Record<string, any>) => [msg.text, msg.attachments ?? [], msg.mode ?? 'auto', msg.skillBindings ?? []];
+  const pending = new Map<string, { viewers: Set<ViewerLike>; payload: unknown[] }>();
+  const receiptKey = (sessionId: string, id: string) => JSON.stringify([sessionId, id]);
+  const wsSend: WsSendFn = (ws, packet) => {
+    const key = packet.type === 'steer_result' && packet.clientMessageId
+      ? receiptKey(packet.sessionId, packet.clientMessageId) : null;
+    const viewers = key ? pending.get(key)?.viewers : undefined;
+    if (!key || !viewers) return sendFrame(ws, packet);
+    pending.delete(key);
+    for (const viewer of viewers) {
+      try { sendFrame(viewer, packet); }
+      catch (error) {
+        plog?.('WARN', 'steer_receipt_send_failed', {
+          sessionId: packet.sessionId, clientMessageId: packet.clientMessageId, ...userInputErrorDetails(error),
+        });
+      }
+    }
+  };
 
   /** 统一构造并发送 steer 拒绝回执，避免各校验分支重复拼装协议字段。 */
   function sendSteerRejection(
@@ -331,6 +354,52 @@ export function createProcessSteerControls(deps: ProcessSteerControlsDeps) {
 
   /** 校验会话能力后，先尝试实时注入当前回合，遇窗口期或非实时场景自动排入待发队列。 */
   function handleSteer(ws: ViewerLike, msg: Record<string, any>) {
+    const sessionId = String(msg.sessionId || wsSessionMap.get(ws) || '').trim();
+    const id = typeof msg.clientMessageId === 'string' ? msg.clientMessageId.trim() : '';
+    const key = receiptKey(sessionId, id);
+    const active = pending.get(key);
+    if (active) {
+      if (msg.type !== 'steer_status' && !isDeepStrictEqual(payload(msg), active.payload)) {
+        // 仅回给冲突方，不能用冲突拒绝结算最初的投递。
+        return sendFrame(ws, {
+          type: 'steer_result', sessionId, clientMessageId: id, accepted: false,
+          disposition: 'rejected', errorKind: 'identity_conflict', retryClientMessageId: createMessageId(), message: '消息 ID 已被不同内容占用，请重新发送。',
+        });
+      }
+      active.viewers.add(ws);
+      return;
+    }
+    if (msg.type === 'steer_status') {
+      // 只查询，不调用适配器，不重新入队。查无记录也不能断言未送达。
+      if (!sessionId || !id) return;
+      const stored = deps.hasUserMessage?.(sessionId, id)
+        ?? loadSession(sessionId)?.messages?.some(m => m.role === 'user' && m.clientMessageId === id);
+      const queuedItem = stored ? undefined : deps.turnCoordinator?.getSnapshot?.(sessionId)
+        .items.find(item => item.clientMessageId === id);
+      if (stored || queuedItem) sendFrame(ws, {
+        type: 'steer_result', accepted: true, sessionId, clientMessageId: id,
+        ...(queuedItem ? { disposition: 'queued', queuedItem } : { disposition: 'steered' }),
+      });
+      return;
+    }
+    if (!sessionId || !id) return startSteer(ws, msg);
+    const subscribers = { viewers: new Set([ws]), payload: payload(msg) };
+    pending.set(key, subscribers);
+    const cleanup = () => {
+      if (pending.get(key) === subscribers) pending.delete(key);
+    };
+    try {
+      const result = startSteer(ws, msg);
+      if (result) return Promise.resolve(result).finally(cleanup);
+      cleanup();
+    } catch (error) {
+      cleanup();
+      throw error;
+    }
+  }
+
+  /** 仅首次投递进入校验、排队或运行中追加。 */
+  function startSteer(ws: ViewerLike, msg: Record<string, any>) {
     const sessionId = String(msg?.sessionId || wsSessionMap.get(ws) || '').trim();
     const text = typeof msg?.text === 'string' ? msg.text.trim() : '';
     const clientMessageId = typeof msg?.clientMessageId === 'string' ? msg.clientMessageId.trim() : '';

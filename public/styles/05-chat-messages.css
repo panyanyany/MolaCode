@@ -676,3 +676,11 @@
   border-color: var(--danger, #dc2626);
   color: #fff;
 }
+
+.msg-delivery-pending {
+  margin-top: 6px;
+  padding: 4px 8px;
+  border-inline-start: 3px solid #d69d26;
+  background: rgb(214 157 38 / 12%);
+  font-size: 12px;
+}

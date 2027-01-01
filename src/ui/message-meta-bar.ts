@@ -1,3 +1,5 @@
+import { replyNow } from '../session/reply-time';
+import { bindReplyClock } from './reply-clock';
 import { createMessageActionMenu } from './message-meta-actions';
 import { rebuildCurrentSession, truncateSessionForEdit } from './chat/context';
 import { buildMessageAnchor, hasMessageAnchor } from './message-anchor';
@@ -20,9 +22,10 @@ type MessageLike = {
   status?: unknown;
   timestamp?: unknown;
   clientMessageId?: unknown;
-  deliveryStatus?: 'sending' | 'failed';
+  deliveryStatus?: 'sending' | 'unconfirmed' | 'failed';
   firstResponseAt?: unknown;
   lastAppendedAt?: unknown;
+  completedAt?: unknown;
   /** 本轮用户消息发出的时间：用来算「等了多久」，firstResponseAt 只覆盖输出阶段。 */
   turnStartedAt?: unknown;
   toolCalls?: unknown;
@@ -102,13 +105,14 @@ export function extractCopyText(message: MessageLike | null | undefined, fallbac
   return normalizeText(fallbackContent);
 }
 
-export function formatReplyTiming(message: MessageLike | null | undefined, now = Date.now()): string {
+export function formatReplyTiming(message: MessageLike | null | undefined, now = replyNow()): string {
   const start = parseTime(message?.timestamp);
   const first = parseTime(message?.firstResponseAt);
-  const last = parseTime(message?.lastAppendedAt);
+  const completed = parseTime(message?.completedAt);
   const turnStart = parseTime(message?.turnStartedAt);
   const status = String(message?.status || '');
   const streaming = status === 'streaming';
+  const last = (streaming ? null : completed) ?? parseTime(message?.lastAppendedAt);
   const label = streaming ? '更新' : status === 'failed' ? '中断' : '完成';
   const parts: string[] = [];
 
@@ -123,8 +127,14 @@ export function formatReplyTiming(message: MessageLike | null | undefined, now =
     const waited = formatDuration(now - turnStart);
     parts.push(waited ? `等待中 ${waited}` : '等待中');
   }
+  // 新记录按整轮起止时间计算，旧终态缺少完成时间，保留原有输出跨度。
+  const origin = streaming || completed !== null ? turnStart ?? start ?? first : start;
+  if (streaming && first !== null && last === null && origin !== null) {
+    parts.push('已耗时 ' + formatDuration(Math.max(0, now - origin)));
+  }
   if (last !== null) {
-    const spanMs = start !== null ? last - start : 0;
+    const end = streaming ? Math.max(now, last) : last;
+    const spanMs = origin !== null ? end - origin : 0;
     const spanText = formatDuration(spanMs);
     // 亚秒跨度不显示耗时（0s 没有信息量，还会让人以为这一轮瞬间完成）。
     // 错误示范：对仍在流式的消息也写「完成」——它显示的其实是「最近一次追加内容的时间」，
@@ -240,12 +250,15 @@ export function updateAssistantMetaLeft(bubble: HTMLElement | null, message: Mes
   const left = bar?.querySelector(META_LEFT_SELECTOR);
   if (!(left instanceof HTMLElement)) return;
   left.textContent = formatAssistantMetaLeft(message);
+  bindReplyClock(left, message?.status === 'streaming' ? () => formatAssistantMetaLeft(message) : null);
 }
 
 export function createAssistantMetaBar(options: AssistantMetaOptions): HTMLDivElement {
   const { bar, left, right } = createMetaBar();
   bar.dataset.metaRole = 'assistant';
-  left.textContent = formatAssistantMetaLeft(options.message);
+  const message = options.message;
+  left.textContent = formatAssistantMetaLeft(message);
+  bindReplyClock(left, message?.status === 'streaming' ? () => formatAssistantMetaLeft(message) : null);
   right.appendChild(createMessageActionMenu({
     copyText: options.copyText,
     text: extractCopyText(options.message),
@@ -279,13 +292,17 @@ export function createUserMetaBar(options: UserMetaOptions): HTMLDivElement {
   const normalized = normalizeText(options.content);
   const deliveryStatus = options.message?.deliveryStatus;
   const alreadySaved = !!normalized && options.hasQuickMessage(normalized);
+  if (deliveryStatus === 'unconfirmed') {
+    bar.hidden = true;
+    return bar;
+  }
   if (deliveryStatus === 'sending') {
     left.textContent = '发送中…';
     bar.dataset.deliveryStatus = 'sending';
     return bar;
   }
   if (deliveryStatus === 'failed') {
-    left.textContent = '未确认送达';
+    left.textContent = '发送失败';
     bar.dataset.deliveryStatus = 'failed';
     return bar;
   }

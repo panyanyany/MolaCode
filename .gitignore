@@ -38,3 +38,6 @@ MotherDuck_Design_System.md
 public/vendor/mermaid-*.min.js
 # CodeMirror 本地按需资源由 build/dev 生成。
 public/vendor/file-editor.js*
+
+# 本地 Rope 工作记录
+/.rope/

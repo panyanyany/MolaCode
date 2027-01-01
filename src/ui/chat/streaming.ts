@@ -1,3 +1,5 @@
+import { replyIso } from '../../session/reply-time';
+import { bindReplyClock } from '../reply-clock';
 import { composeState, sessionState } from '../../state';
 import { setCurrentSessionRunningState } from '../../session/manager';
 import { createAssistantMetaBar, updateAssistantMetaLeft } from '../message-meta-bar';
@@ -126,8 +128,13 @@ function ensureStreamingTextSegment(): HTMLElement | null {
 
 function ensureBubbleHasPlaceholder(bubble: Element | null): void {
   if (!(bubble instanceof HTMLElement) || getStreamingContentTail(bubble)) return;
-  bubble.innerHTML = '';
-  bubble.appendChild(createStreamingPlaceholder());
+  bubble.insertBefore(createStreamingPlaceholder(), bubble.querySelector('.msg-meta-bar'));
+}
+
+/** 释放活气泡时冻结最后读数，避免已封存的分段继续走时。 */
+function stopBubbleClock(row: HTMLElement): void {
+  const left = row.querySelector<HTMLElement>('.msg-meta-left');
+  if (left) bindReplyClock(left, null);
 }
 
 function appendNewStreamingMessage(
@@ -144,16 +151,21 @@ function appendNewStreamingMessage(
   if (assistantMessageId) msgEl.dataset.assistantMessageId = assistantMessageId;
   if (assistantItemId) msgEl.dataset.assistantItemId = assistantItemId;
   if (sessionState.currentSessionId) msgEl.dataset.sessionId = sessionState.currentSessionId;
-  ensureBubbleHasPlaceholder(msgEl.querySelector('.msg-bubble'));
+  const bubble = msgEl.querySelector('.msg-bubble');
+  ensureBubbleHasPlaceholder(bubble);
+  const messages = sessionState.sessionCache.get(sessionState.currentSessionId || '')?.snapshot.messages;
+  const tail = messages?.[messages.length - 1];
+  const message: ChatMessage = {
+    role: 'assistant',
+    content: '',
+    status: 'streaming',
+    turnStartedAt: (tail?.role === 'user' ? tail.timestamp : tail?.turnStartedAt) || replyIso(),
+    ...(assistantMessageId ? { messageId: assistantMessageId } : {}),
+    ...(sessionState.currentSessionId ? { sessionId: sessionState.currentSessionId } : {}),
+  };
+  bubble?.appendChild(createAssistantMetaBar({ message, copyText }));
   const list = getActiveVirtualMessageList();
   if (list) {
-    const message: ChatMessage = {
-      role: 'assistant',
-      content: '',
-      status: 'streaming',
-      ...(assistantMessageId ? { messageId: assistantMessageId } : {}),
-      ...(sessionState.currentSessionId ? { sessionId: sessionState.currentSessionId } : {}),
-    };
     list.appendLiveMessage(sessionState.currentSessionId || null, message, msgEl, { followBottom });
   } else {
     // 未装配虚拟列表的独立 DOM 场景保留兼容入口。
@@ -265,6 +277,7 @@ export function startNextStreamingTurn(): void {
     ? current?.dataset.assistantMessageId : undefined;
   if (current) {
     getActiveVirtualMessageList()?.releaseLiveMessage(current, false);
+    stopBubbleClock(current);
     current.removeAttribute('id');
     delete current.dataset.freshStreamingPlaceholder;
     // 一个运行条目可分出多个流式气泡；助手运行身份只留在当前活气泡。
@@ -356,6 +369,7 @@ export function finishGenerating(sessionId?: string, source = 'unknown'): void {
 
   const streamEl = document.getElementById('streaming-msg');
   if (streamEl) {
+    stopBubbleClock(streamEl);
     const bubble = streamEl.querySelector<HTMLElement>('.msg-bubble');
     // 只清理本轮创建且仍只有等待标记的节点。复用的历史气泡不在这里删除。
     const removeEmptyPlaceholder = streamEl.dataset.freshStreamingPlaceholder === 'true' && !!bubble

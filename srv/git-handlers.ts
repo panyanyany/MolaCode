@@ -1,5 +1,7 @@
 // @ts-nocheck
 
+import { QueryClient, isCancelledError } from '@tanstack/query-core';
+import fastq from 'fastq';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -15,11 +17,11 @@ export function setupGitHandlers(deps) {
   const conflictCodes = new Set(['DD', 'AU', 'UD', 'UA', 'DU', 'AA', 'UU']);
   // 项目批量状态查询的短时缓存，避免侧栏频繁刷新时反复拉起大量 git 子进程。
   const PROJECT_GIT_STATUS_CACHE_TTL_MS = 5000;
-  const PROJECT_GIT_STATUS_MAX_PROJECTS = 64;
-  const PROJECT_GIT_STATUS_MAX_CACHE_ENTRIES = 256;
-  const PROJECT_GIT_STATUS_CONCURRENCY = 4;
-  const PROJECT_GIT_PROBE_TIMEOUT_MS = 3000;
-  const projectGitStatusCache = new Map();
+  // 所有连接共用工作树查询与进程预算。短时缓存只保留摘要，不保留文件列表。
+  const queries = new QueryClient({ defaultOptions: { queries: { gcTime: 5000 } } });
+  const concurrency = 4;
+  const queue = fastq.promise(async (job) => job(), concurrency);
+  let revision = 0;
 
   function isPathInside(targetPath, rootDir) {
     const relative = path.relative(rootDir, targetPath);
@@ -41,16 +43,29 @@ export function setupGitHandlers(deps) {
     }
   }
 
-  /** 写入有界项目 Git 状态缓存，超过上限时按插入顺序淘汰最旧条目。 */
-  function writeProjectGitStatusCache(key, status, checkedAt = Date.now()) {
-    if (!key) return;
-    if (projectGitStatusCache.has(key)) projectGitStatusCache.delete(key);
-    projectGitStatusCache.set(key, { checkedAt, status });
-    while (projectGitStatusCache.size > PROJECT_GIT_STATUS_MAX_CACHE_ENTRIES) {
-      const oldestKey = projectGitStatusCache.keys().next().value;
-      if (oldestKey === undefined) break;
-      projectGitStatusCache.delete(oldestKey);
+  /** 真实路径下最近的 .git 文件或目录标识独立工作树，不能按父目录前缀合并嵌套仓库。 */
+  function workspaceOf(dir) {
+    for (let root = dir; ensureGitCwdAllowed(root); root = path.dirname(root)) {
+      if (fs.existsSync(path.join(root, '.git'))) return root;
+      if (path.dirname(root) === root) break;
     }
+    return dir;
+  }
+
+  /** 详情与摘要统一按真实工作树归组，空键代表不可探测路径。 */
+  function projectWorkspaces() {
+    const config = loadProjectsConfig?.();
+    const groups = new Map();
+    const paths = Object.create(null);
+    for (const { id, path: dir } of Array.isArray(config?.projects) ? config.projects : []) {
+      if (!id) continue;
+      paths[id] = dir;
+      const real = resolveCanonicalPath(dir);
+      const root = real && ensureGitCwdAllowed(real) ? workspaceOf(real) : '';
+      if (!groups.has(root)) groups.set(root, []);
+      groups.get(root).push(id);
+    }
+    return { groups, paths };
   }
 
   /** 仅将明确的“非 Git 仓库”判定缓存为 isRepo: false；超时或锁冲突属于临时失败，不得污染缓存。 */
@@ -96,51 +111,41 @@ export function setupGitHandlers(deps) {
     };
   }
 
-  /** 清除指定路径或全部项目的 Git 状态缓存，确保提交/暂存/切分支后立即可见。 */
-  function invalidateProjectGitStatusCache(targetPaths = []) {
-    const paths = (Array.isArray(targetPaths) ? targetPaths : [targetPaths])
-      .map((item) => resolveCanonicalPath(item) || String(item || '').trim())
-      .filter(Boolean);
-    if (paths.length === 0) {
-      projectGitStatusCache.clear();
-      return;
-    }
-    for (const p of paths) {
-      projectGitStatusCache.delete(p);
-      // 同一仓库下子目录路径也可能被缓存，顺带清理仓库内条目。
-      for (const cachedKey of Array.from(projectGitStatusCache.keys())) {
-        if (isPathInside(cachedKey, p) || isPathInside(p, cachedKey)) {
-          projectGitStatusCache.delete(cachedKey);
-        }
-      }
-    }
+  /** 写操作使旧查询退出缓存，后续读取不会复用操作前的在途结果。 */
+  function invalidateProjectGitStatusCache(paths) {
+    for (const root of paths) queries.removeQueries({ queryKey: [root], exact: true });
   }
 
-  /** 轻量探测单个真实路径的 Git 状态，单次 git status 即可兼得仓库判定与变更计数。 */
-  async function probeProjectGitStatusByRealPath(realPath, force = false) {
-    if (!realPath || !ensureGitCwdAllowed(realPath)) {
-      return { isRepo: false };
+  /** 强制刷新优先排队。普通请求共享在途查询，短暂失败只重试一次，不发布假清洁状态。 */
+  async function readSummary(root, force, priority) {
+    const queryKey = [root];
+    // 强刷必须越过事件前的读取，同时让其他连接完成原来的等待。
+    if (force) {
+      const pending = queries.getQueryCache().find({ queryKey })?.promise;
+      if (pending) await pending.catch(() => {});
     }
-
-    const now = Date.now();
-    const cached = projectGitStatusCache.get(realPath);
-    if (!force && cached && now - cached.checkedAt < PROJECT_GIT_STATUS_CACHE_TTL_MS) {
-      return cached.status;
+    const version = ++revision;
+    try {
+      return await queries.fetchQuery({
+        queryKey, staleTime: force ? 0 : PROJECT_GIT_STATUS_CACHE_TTL_MS, gcTime: 5000,
+        networkMode: 'always', retry: 1, retryDelay: 300,
+        queryFn: ({ signal }) => {
+          const read = async () => {
+            signal.throwIfAborted();
+            const result = await execGit(['status', '--porcelain=1', '--branch'], root, 3000);
+            if (!result.ok && !isConfirmedNonRepoError(result)) throw new Error('Git 状态暂不可用', { cause: result.error });
+            const status = result.ok ? toProjectGitSummary(parseGitStatusPorcelain(result.stdout)) : { isRepo: false };
+            return { status, version };
+          };
+          return priority ? queue.unshift(read) : queue.push(read);
+        },
+      });
+    } catch (error) {
+      if (!isCancelledError(error)) plog?.('WARN', 'git_summary_failed', {
+        root, code: error.cause?.code, reason: String(error.cause?.message || error.message).slice(0, 240),
+      });
+      return null;
     }
-
-    const result = await execGit(['status', '--porcelain=1', '--branch'], realPath, PROJECT_GIT_PROBE_TIMEOUT_MS);
-    if (result.ok) {
-      const status = toProjectGitSummary(parseGitStatusPorcelain(result.stdout));
-      writeProjectGitStatusCache(realPath, status);
-      return status;
-    }
-    if (isConfirmedNonRepoError(result)) {
-      const status = { isRepo: false };
-      writeProjectGitStatusCache(realPath, status);
-      return status;
-    }
-    // 超时或 .git/index.lock 冲突等临时失败：保留上次缓存（若有），不把有效仓库误标成非仓库。
-    return cached?.status || { isRepo: false };
   }
 
   function formatGitError(result, fallback = 'Git 操作失败') {
@@ -304,12 +309,15 @@ export function setupGitHandlers(deps) {
   async function handleGitCommand(ws, msg) {
     const action = String(msg?.action || '').trim();
     const requestId = msg?.requestId || null;
+    const version = action === 'status' ? ++revision : undefined;
     let responseCwd = typeof msg?.cwd === 'string' ? String(msg.cwd).trim() : '';
     let originalRequestedCwd = responseCwd;
 
+    let projectPaths;
     function sendGitResult(success, data = null, error = '') {
       wsSend(ws, {
         type: 'git_result',
+        version, projectPaths,
         requestId,
         action,
         success: !!success,
@@ -344,6 +352,7 @@ export function setupGitHandlers(deps) {
 
       const repoProbe = await execGit(['rev-parse', '--show-toplevel'], targetCwd);
       if (!repoProbe.ok) {
+        if (!isConfirmedNonRepoError(repoProbe)) return sendGitResult(false, null, formatGitError(repoProbe, 'Git 状态暂不可用'));
         if (action === 'status') invalidateProjectGitStatusCache([targetCwd]);
         return sendGitResult(false, null, '当前目录不是 Git 仓库。');
       }
@@ -355,13 +364,20 @@ export function setupGitHandlers(deps) {
 
       switch (action) {
         case 'status': {
-          const result = await execGit(['status', '--porcelain=1', '--branch'], repoRoot);
+          const result = await queue.unshift(() => execGit(['status', '--porcelain=1', '--branch'], repoRoot));
           if (!result.ok) return sendGitResult(false, null, formatGitError(result, '读取 Git 状态失败。'));
           const parsed = parseGitStatusPorcelain(result.stdout);
-          const summary = toProjectGitSummary(parsed);
-          const now = Date.now();
-          writeProjectGitStatusCache(targetCwd, summary, now);
-          writeProjectGitStatusCache(repoRoot, summary, now);
+          // 详情不依赖项目配置可用性。已有更新查询时保留其结果。
+          try {
+            const { groups, paths } = projectWorkspaces();
+            projectPaths = Object.fromEntries((groups.get(repoRoot) || []).map(id => [id, paths[id]]));
+          } catch (error) {
+            plog?.('WARN', 'git_detail_projects_failed', { error: error.message });
+          }
+          const state = queries.getQueryState([repoRoot]);
+          if (state?.fetchStatus !== 'fetching' && !(state?.data?.version > version)) {
+            queries.setQueryData([repoRoot], { status: toProjectGitSummary(parsed), version });
+          }
           return sendGitResult(true, {
             cwd: responseCwd,
             requestedCwd: originalRequestedCwd || responseCwd,
@@ -474,56 +490,60 @@ export function setupGitHandlers(deps) {
 
   /**
    * 批量读取侧边栏各项目的 Git 状态摘要。
-   * 限制最大项目数与并发度，先规范化为真实路径再去重，并在连接断开时提前中止。
+   * 限制并发度，先规范化为真实路径再去重，并在连接断开时提前中止。
    */
   async function handleGetProjectsGitStatus(ws, msg) {
     const requestId = msg?.requestId || null;
     const force = msg?.force === true;
     const isSocketClosed = () => typeof ws?.readyState === 'number' && ws.readyState !== 1;
     try {
-      const config = typeof loadProjectsConfig === 'function' ? loadProjectsConfig() : { projects: [] };
-      const projectList = Array.isArray(config?.projects)
-        ? config.projects.slice(0, PROJECT_GIT_STATUS_MAX_PROJECTS)
-        : [];
-
-      const realPathToProjectIds = new Map();
-      const statuses = {};
-      for (const project of projectList) {
-        const id = String(project?.id || '').trim();
-        const rawPath = String(project?.path || '').trim();
-        if (!id) continue;
-        const realPath = rawPath ? resolveCanonicalPath(rawPath) : '';
-        if (!realPath || !ensureGitCwdAllowed(realPath)) {
+      const { groups, paths } = projectWorkspaces();
+      const targets = Array.isArray(msg.projectIds) ? new Set(msg.projectIds) : null;
+      let statuses = Object.create(null);
+      let versions = Object.create(null);
+      for (const id of groups.get('') || []) {
+        if (!targets || targets.has(id)) {
           statuses[id] = { isRepo: false };
-          continue;
+          versions[id] = ++revision;
         }
-        const list = realPathToProjectIds.get(realPath) || [];
-        list.push(id);
-        realPathToProjectIds.set(realPath, list);
       }
+      groups.delete('');
 
-      const entries = Array.from(realPathToProjectIds.entries());
+      // 定向请求也返回同工作树别名。新客户端先收当前项目，旧客户端仍只收一个完整响应。
+      const entries = [...groups].filter(([, ids]) => !targets || ids.some(id => targets.has(id)));
+      const active = msg.incremental && entries.find(([, ids]) => ids.includes(msg.priorityId));
+      async function load([root, ids], priority) {
+        const result = await readSummary(root, force, priority);
+        if (!result) return;
+        for (const id of ids) {
+          statuses[id] = result.status;
+          versions[id] = result.version;
+        }
+      }
+      /** 优先项目就绪或凑满一批即交付，避免其他慢仓库阻塞整个侧栏。 */
+      function flush() {
+        if (isSocketClosed()) return;
+        wsSend(ws, {
+          type: 'projects_git_status', requestId, statuses: { ...statuses }, versions: { ...versions },
+          paths: Object.fromEntries(Object.keys(statuses).map(id => [id, paths[id]])),
+        });
+        statuses = Object.create(null);
+        versions = Object.create(null);
+      }
+      if (active) entries.unshift(...entries.splice(entries.indexOf(active), 1));
       let cursor = 0;
-      const workerCount = Math.min(PROJECT_GIT_STATUS_CONCURRENCY, entries.length);
-      await Promise.all(Array.from({ length: workerCount }, async () => {
-        while (cursor < entries.length) {
-          if (isSocketClosed()) return;
-          const currentIndex = cursor;
-          cursor += 1;
-          const [realPath, ids] = entries[currentIndex];
-          const summary = await probeProjectGitStatusByRealPath(realPath, force);
-          for (const id of ids) {
-            statuses[id] = summary;
+      let flushed = false;
+      await Promise.all(Array.from({ length: Math.min(concurrency, entries.length) }, async () => {
+        while (cursor < entries.length && !isSocketClosed()) {
+          const entry = entries[cursor++];
+          await load(entry, entry === active || !!targets);
+          if (msg.incremental && (entry === active || Object.keys(statuses).length >= 16)) {
+            flush();
+            flushed = true;
           }
         }
       }));
-
-      if (isSocketClosed()) return;
-      wsSend(ws, {
-        type: 'projects_git_status',
-        requestId,
-        statuses,
-      });
+      if (!flushed || Object.keys(statuses).length) flush();
     } catch (error) {
       if (typeof plog === 'function') {
         plog('WARN', 'projects_git_status_failed', {

@@ -1,10 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  createProjectGitStatusStore,
   formatProjectGitBadge,
-  matchProjectsForGitStatus,
-  normalizeGitPathKey,
   projectGitSummaryFromStatusData,
 } from '../../src/ui/sidebar-project-git';
 
@@ -106,46 +103,4 @@ test('projectGitSummaryFromStatusData: 将单项目 git status 回执投影为�
     untracked: 1,
     conflicted: 0,
   });
-});
-
-test('matchProjectsForGitStatus: 兼容符号链接 requestedCwd、同仓子目录与 Windows 盘符大小写', () => {
-  assert.equal(normalizeGitPathKey('C:\\Work\\Repo\\'), 'c:/work/repo');
-  const projects = [
-    { id: 'p-link', name: 'link', path: '/home/u/link-repo' },
-    { id: 'p-sub', name: 'sub', path: '/srv/monorepo/packages/web' },
-    { id: 'p-win', name: 'win', path: 'D:\\Projects\\App' },
-    { id: 'p-other', name: 'other', path: '/srv/monorepo-other' },
-  ];
-
-  const symlinkMatched = matchProjectsForGitStatus(projects, {
-    cwd: '/real/repo',
-    requestedCwd: '/home/u/link-repo',
-    repoRoot: '/real/repo',
-  });
-  assert.deepEqual(symlinkMatched.map((p) => p.id), ['p-link']);
-
-  const monorepoMatched = matchProjectsForGitStatus(projects, {
-    cwd: '/srv/monorepo',
-    repoRoot: '/srv/monorepo',
-  });
-  assert.deepEqual(monorepoMatched.map((p) => p.id), ['p-sub']);
-
-  const windowsMatched = matchProjectsForGitStatus(projects, {
-    cwd: 'd:/projects/app/',
-  });
-  assert.deepEqual(windowsMatched.map((p) => p.id), ['p-win']);
-});
-
-test('createProjectGitStatusStore: 单项目 status 报非仓库失败时清除旧脏状态', () => {
-  const store = createProjectGitStatusStore();
-  const projects = [{ id: 'p1', name: 'demo', path: '/repo/demo' }];
-  store.setAll({ p1: { isRepo: true, total: 3, modified: 3 } }, null, projects);
-  assert.equal(store.get('p1')?.total, 3);
-
-  store.updateByStatusResult(projects, null, {
-    cwd: '/repo/demo',
-    success: false,
-    error: '当前目录不是 Git 仓库。',
-  });
-  assert.equal(store.get('p1')?.isRepo, false);
 });

@@ -119,6 +119,7 @@ test('handleGetProjectsGitStatus: 符号链接真实路径去重、TTL 与 force
     assert.equal(sent[0].success, true);
     assert.equal(sent[0].requestedCwd, symlinkPath);
     assert.equal(sent[0].data.requestedCwd, symlinkPath);
+    assert.equal(sent[0].projectPaths['p-link'], symlinkPath);
   } finally {
     fs.rmSync(sandbox, { recursive: true, force: true });
   }
@@ -144,4 +145,34 @@ test('handleGetProjectsGitStatus: 配置读取异常被捕获不外泄，断连 
   sent.length = 0;
   await handleGetProjectsGitStatus({ readyState: 3 }, { type: 'get_projects_git_status', requestId: 'e2' });
   assert.equal(sent.length, 0);
+});
+
+test('第 65 个项目优先返回，定向刷新覆盖同工作树子目录且隔离嵌套仓库', async () => {
+  const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'git-coverage-'));
+  try {
+    const repo = createTempGitRepo(sandbox, 'repo');
+    const sub = path.join(repo, 'sub');
+    fs.mkdirSync(sub);
+    const nested = createTempGitRepo(repo, 'nested');
+    const projects = Array.from({ length: 64 }, (_, i) => ({ id: String(i + 1), path: nested }));
+    for (let i = 0; i < 5; i++) projects[i].path = createTempGitRepo(sandbox, 'other' + i);
+    projects.push({ id: '65', path: sub }, { id: '66', path: repo });
+    const sent: any[] = [];
+    const { handleGetProjectsGitStatus: read } = setupGitHandlers({
+      rootDir: sandbox, loadProjectsConfig: () => ({ projects }),
+      wsSend: (_ws: any, msg: any) => sent.push(msg),
+    });
+    await read({}, { incremental: true, priorityId: '65' });
+    const priority = sent.find(m => m.statuses['65']);
+    assert.equal(priority.versions['65'], 1);
+    assert.equal(priority.versions['65'], priority.versions['66']);
+    assert.equal(Object.keys(Object.assign({}, ...sent.map(m => m.statuses))).length, 66);
+    fs.writeFileSync(path.join(sub, 'draft'), 'test');
+    await read({}, { projectIds: ['65'], force: true });
+    assert.deepEqual(Object.keys(sent.at(-1).statuses), ['65', '66']);
+    assert.ok(sent.at(-1).statuses['66'].total > priority.statuses['65'].total);
+    assert.equal(sent.at(-1).paths['65'], sub);
+  } finally {
+    fs.rmSync(sandbox, { recursive: true, force: true });
+  }
 });

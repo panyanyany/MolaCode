@@ -115,17 +115,10 @@ export interface MessageHandlerDeps {
   renderGitPanel: () => void;
   updateGitPanelBadge: () => void;
   updateTopbarProjectDisplay?: () => void;
-  setProjectGitStatuses?: (statuses: Record<string, any>) => void;
-  syncCurrentProjectGitStatus?: (statuses: Record<string, any>) => void;
-  updateProjectGitStatusByPath?: (input: {
-    cwd?: string | null;
-    requestedCwd?: string | null;
-    repoRoot?: string | null;
-    success: boolean;
-    data?: any;
-    error?: string | null;
-  }) => void;
-  requestProjectsGitStatus?: (opts?: { force?: boolean }) => void;
+  applyGitSummaries?: (msg: any) => void;
+  reloadGitFiles?: () => void;
+  applyGitDetail?: (msg: any) => boolean;
+  requestProjectsGitStatus?: (opts?: { force?: boolean; sessionId?: string; projectId?: string; eventSequence?: number; cwd?: string }) => void;
   onProjectsGitStatusUnsupported?: () => void;
   appendError: (msg: string, opts?: any) => void;
   appendSystemMessage: (msg: string | any) => void;
@@ -2028,7 +2021,7 @@ function handleBackgroundDoneMessage(msg: any): void {
       log: (event, payload) => logSessionFlow(event, payload),
     });
   }
-  _d!.requestProjectsGitStatus?.({ force: true });
+  _d!.requestProjectsGitStatus?.({ force: true, sessionId: msg.sessionId, projectId: msg.projectId, eventSequence: msg.eventSequence });
 }
 
 function handleModelConfigMessage(msg: any): void {
@@ -2067,31 +2060,34 @@ function handleProjectsConfigMessage(msg: any): void {
 }
 
 function handleProjectsGitStatusMessage(msg: any): void {
-  const statuses = msg?.statuses || {};
-  _d!.setProjectGitStatuses?.(statuses);
-  _d!.syncCurrentProjectGitStatus?.(statuses);
+  _d!.applyGitSummaries?.(msg);
 }
 
 function handleGitResultMessage(msg: any): void {
   const responseCwd = msg?.data?.cwd || msg?.cwd || null;
   const requestedCwd = msg?.data?.requestedCwd || msg?.requestedCwd || null;
-  const staleForCurrentView = !!(responseCwd && _d!.sessionState.currentCwd && responseCwd !== _d!.sessionState.currentCwd && requestedCwd !== _d!.sessionState.currentCwd);
+  const staleForCurrentView = !!(responseCwd && responseCwd !== _d!.sessionState.currentCwd && requestedCwd !== _d!.sessionState.currentCwd);
 
   if (msg.action === 'status') {
-    _d!.updateProjectGitStatusByPath?.({
-      cwd: responseCwd,
-      requestedCwd,
-      repoRoot: msg?.data?.repoRoot || null,
-      success: !!msg.success,
-      data: msg.data,
-      error: msg.error || null,
-    });
+    // 旧命令只结算自己的等待器，不得清除新请求的加载状态。
+    const ownsView = !staleForCurrentView && msg.requestId === gitState.statusRequestId;
+    const accepted = _d!.applyGitDetail?.(msg) !== false;
+    if (!ownsView || !accepted) {
+      if (ownsView) {
+        gitState.statusRequestId = null;
+        gitState.loading = false;
+        if (gitState.panelOpen && gitState.activePanelView === 'status') _d!.reloadGitFiles?.();
+      }
+      emitWsEvent('git_result', msg);
+      return;
+    }
+    if (msg.success) gitState.statusRequestId = null;
   } else if (msg.success && (msg.action === 'add' || msg.action === 'commit' || msg.action === 'checkout' || (msg.action === 'branch' && msg.data?.created))) {
-    _d!.requestProjectsGitStatus?.({ force: true });
+    _d!.requestProjectsGitStatus?.({ force: true, cwd: requestedCwd || responseCwd });
   }
 
   if (!staleForCurrentView) {
-    gitState.loading = false;
+    if (msg.action === 'status') gitState.loading = false;
     if (msg.success) {
       gitState.lastError = '';
       if (msg.action === 'status') {
@@ -2110,12 +2106,12 @@ function handleGitResultMessage(msg: any): void {
       }
     } else {
       gitState.lastError = msg.error || 'Git 操作失败';
-      if (msg.action === 'status') gitState.status = null;
+      if (msg.action === 'status' && msg.error === '当前目录不是 Git 仓库。') gitState.status = null;
     }
     _d!.renderWorkspaceInsights();
     if (msg.action === 'status') {
       _d!.updateGitPanelBadge();
-      if (gitState.panelOpen) _d!.renderGitPanel();
+      if (gitState.panelOpen && gitState.activePanelView === 'status') _d!.renderGitPanel();
     }
   }
 
@@ -2254,7 +2250,7 @@ const SERVER_MESSAGE_HANDLERS: Record<string, (msg: any) => void | SnapshotAppli
         });
       }
     }
-    _d!.requestProjectsGitStatus?.({ force: true });
+    _d!.requestProjectsGitStatus?.({ force: true, sessionId: msg.sessionId, projectId: msg.projectId, eventSequence: msg.eventSequence });
   },
   system_message: (msg) => {
     if (!isActiveSessionScopedMessage(msg)) return;

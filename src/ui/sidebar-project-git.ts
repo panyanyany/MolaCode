@@ -29,15 +29,6 @@ export interface ProjectGitLikeProject {
   path?: string;
 }
 
-export interface ProjectGitStatusResultInput {
-  cwd?: string | null;
-  requestedCwd?: string | null;
-  repoRoot?: string | null;
-  success: boolean;
-  data?: any;
-  error?: string | null;
-}
-
 const GIT_BRANCH_ICON_MARKUP =
   '<svg class="project-group-git-icon" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
   + '<line x1="6" y1="3" x2="6" y2="15"/>'
@@ -61,37 +52,6 @@ export function normalizeGitPathKey(rawPath: unknown): string {
     normalized = normalized.toLowerCase();
   }
   return normalized;
-}
-
-/** 判断 childPath 是否与 parentPath 相同或位于其子目录内。 */
-function isSameOrSubpath(childPath: string, parentPath: string): boolean {
-  if (!childPath || !parentPath) return false;
-  if (childPath === parentPath) return true;
-  if (parentPath === '/') return childPath.startsWith('/');
-  return childPath.startsWith(`${parentPath}/`);
-}
-
-/** 根据单项目 git status 回执中的路径与仓库根，匹配所有受影响的侧边栏项目。 */
-export function matchProjectsForGitStatus<T extends ProjectGitLikeProject>(
-  projects: T[],
-  targets: { cwd?: string | null; requestedCwd?: string | null; repoRoot?: string | null },
-): T[] {
-  const exactTargets = new Set(
-    [targets.cwd, targets.requestedCwd, targets.repoRoot]
-      .map((item) => normalizeGitPathKey(item))
-      .filter(Boolean),
-  );
-  const repoRootKey = normalizeGitPathKey(targets.repoRoot);
-  if (exactTargets.size === 0 && !repoRootKey) return [];
-
-  return (Array.isArray(projects) ? projects : []).filter((project) => {
-    const projectKey = normalizeGitPathKey(project?.path);
-    if (!projectKey) return false;
-    if (exactTargets.has(projectKey)) return true;
-    // 同仓 monorepo 子目录项目共享同一 repoRoot，仓库状态更新时一并同步。
-    if (repoRootKey && isSameOrSubpath(projectKey, repoRootKey)) return true;
-    return false;
-  });
 }
 
 /** 根据单项目 git status 响应构造统一的侧边栏摘要对象。 */
@@ -337,13 +297,12 @@ export function createProjectGitBadgeElement(onActivate: (badgeEl: HTMLElement) 
 export function createProjectGitStatusStore() {
   const statuses = new Map<string, ProjectGitSummary>();
 
-  function patchGroupElements(container: ParentNode | null, projects: ProjectGitLikeProject[], targetIds?: Set<string>): void {
+  function patchGroupElements(container: ParentNode | null, projects: ProjectGitLikeProject[]): void {
     if (!container) return;
     const projectsById = new Map(projects.map((project) => [project.id, project]));
     for (const groupEl of Array.from(container.querySelectorAll<HTMLElement>('.project-group'))) {
       const projectId = groupEl.dataset.projectId || '';
       if (!projectId) continue;
-      if (targetIds && !targetIds.has(projectId)) continue;
       applyProjectGitBadgeElement(
         groupEl.querySelector<HTMLElement>('.project-group-git'),
         groupEl.querySelector<HTMLElement>('.project-group-header'),
@@ -367,28 +326,6 @@ export function createProjectGitStatusStore() {
         }
       }
       patchGroupElements(container, projects);
-    },
-    updateByStatusResult(projects: ProjectGitLikeProject[], container: ParentNode | null, input: ProjectGitStatusResultInput): void {
-      let summary: ProjectGitSummary | null = null;
-      if (input.success) {
-        summary = projectGitSummaryFromStatusData(input.data);
-      } else if (typeof input.error === 'string' && input.error.includes('不是 Git 仓库')) {
-        // 仓库 .git 被移除时显式清掉旧缓存，避免侧栏残留陈旧脏状态。
-        summary = { isRepo: false };
-      }
-      if (!summary) return;
-      const matched = matchProjectsForGitStatus(projects, {
-        cwd: input.cwd || input.data?.cwd || null,
-        requestedCwd: input.requestedCwd || input.data?.requestedCwd || null,
-        repoRoot: input.repoRoot || input.data?.repoRoot || null,
-      });
-      if (matched.length === 0) return;
-      const targetIds = new Set<string>();
-      for (const project of matched) {
-        statuses.set(project.id, summary);
-        targetIds.add(project.id);
-      }
-      patchGroupElements(container, projects, targetIds);
     },
   };
 }

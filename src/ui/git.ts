@@ -163,6 +163,7 @@ export function resetGitState(next: any = {}): void {
   Object.assign(gitState, {
     cwd: null,
     loading: false,
+    statusRequestId: null,
     lastError: '',
     status: null,
     logEntries: [],
@@ -201,6 +202,7 @@ export function sendGitCommand(action: string, params: any = {}, options: any = 
     predicate: (payload: any) => payload?.requestId === requestId && payload?.action === action,
   });
   if (action === 'status') {
+    gitState.statusRequestId = requestId;
     gitState.loading = true;
     gitState.lastError = '';
     gitState.cwd = cwd;
@@ -226,10 +228,16 @@ export function requestGitStatus(options: any = {}): Promise<any> {
     _renderWorkspaceInsights?.();
     return Promise.resolve(null);
   }
-  return sendGitCommand('status', {}, options).catch((error: any) => {
+  const cwd = sessionState.currentCwd;
+  const pending = sendGitCommand('status', {}, options);
+  const requestId = gitState.statusRequestId;
+  return pending.catch((error: any) => {
+    // 临时失败保留已确认的摘要，切换项目后不再更新旧请求的错误。
+    if (cwd !== sessionState.currentCwd || requestId !== gitState.statusRequestId) return null;
+    gitState.statusRequestId = null;
     gitState.loading = false;
-    gitState.status = null;
     gitState.lastError = error.message || '读取 Git 状态失败';
+    if (gitState.panelOpen && gitState.activePanelView === 'status') renderGitPanel();
     _renderWorkspaceInsights?.();
     if (!options.silent) _appendError?.(gitState.lastError);
     return null;
@@ -529,7 +537,7 @@ export function buildGitInsightsCardMarkup(): string {
       summary.untracked  ? `<span class="git-insights-badge untracked">未跟踪 ${summary.untracked}</span>` : '',
       summary.conflicted ? `<span class="git-insights-badge conflicted">冲突 ${summary.conflicted}</span>` : '',
     ].filter(Boolean).join('');
-    const hasChanges = statsBadges.length > 0;
+    const hasChanges = statsBadges.length > 0 || summary.total > 0;
     bodyHtml = `
       <div class="git-insights-summary">
         ${trackingParts.length ? `<span class="git-insights-track">${escapeHtml(trackingParts.join(' · '))}</span>` : ''}
@@ -581,7 +589,7 @@ export function openGitPanel(view = 'status'): void {
   syncGitPanelWidthForViewport();
   if (gitPanelBtn) gitPanelBtn.classList.add('active');
   renderGitPanel();
-  if (normalizedView === 'status' && sessionState.currentCwd && !gitState.status && !gitState.loading) {
+  if (normalizedView === 'status' && sessionState.currentCwd && !gitState.loading) {
     requestGitStatus({ silent: true });
   }
 }
@@ -657,12 +665,14 @@ function buildGitPanelStatusMarkup(): string {
             ${summary.modified ? `<span class="git-insights-badge modified">修改 ${summary.modified}</span>` : ''}
             ${summary.untracked ? `<span class="git-insights-badge untracked">未跟踪 ${summary.untracked}</span>` : ''}
             ${summary.conflicted ? `<span class="git-insights-badge conflicted">冲突 ${summary.conflicted}</span>` : ''}
-            ${!summary.staged && !summary.modified && !summary.untracked && !summary.conflicted ? '<span class="git-insights-clean">干净</span>' : ''}
+            ${!summary.total && !summary.staged && !summary.modified && !summary.untracked && !summary.conflicted ? '<span class="git-insights-clean">干净</span>' : ''}
           </div>
         </div>
         ${gitState.lastError ? `<div class="insights-note">${escapeHtml(gitState.lastError)}</div>` : ''}
         <div class="git-panel-tree-wrap">
-          ${buildGitFileTreeMarkup(status.files || [])}
+          ${status.filesPending
+            ? '<div class="insights-note">文件列表待更新，请稍候或点击刷新。</div>'
+            : buildGitFileTreeMarkup(status.files || [])}
         </div>
       </section>
     `;
@@ -696,6 +706,20 @@ function buildGitPanelLogMarkup(): string {
   return `<div class="git-panel-log-list">${items}</div>`;
 }
 
+/** 暂存数与提交按钮就地更新，保留草稿、焦点和在途提交。 */
+function stagedNote(count: number): string {
+  return count > 0 ? `当前有 ${count} 个已暂存文件。` : '当前没有已暂存文件，请先暂存后再提交。';
+}
+
+function syncCommitControls(): void {
+  const submit = document.getElementById('git-panel-commit-submit') as HTMLButtonElement | null;
+  const note = document.getElementById('git-panel-staged-note');
+  if (!submit || !note) return;
+  const count = gitState.status?.summary?.staged || 0;
+  note.textContent = stagedNote(count);
+  submit.disabled = !count || submit.dataset.pending === 'true';
+}
+
 function buildGitPanelCommitMarkup(): string {
   const stagedCount = gitState.status?.summary?.staged || 0;
   return `
@@ -704,7 +728,7 @@ function buildGitPanelCommitMarkup(): string {
       <textarea id="git-panel-commit-message" class="themed-textarea" rows="6"
         placeholder="例如：feat: add git panel"
         style="min-height:120px;resize:vertical;width:100%"></textarea>
-      <div class="settings-inline-note">${stagedCount > 0 ? `当前有 ${stagedCount} 个已暂存文件。` : '当前没有已暂存文件，请先暂存后再提交。'}</div>
+      <div class="settings-inline-note" id="git-panel-staged-note">${stagedNote(stagedCount)}</div>
       <div class="settings-status" id="git-panel-commit-status"></div>
       <button class="settings-btn primary" id="git-panel-commit-submit"${stagedCount > 0 ? '' : ' disabled'}>提交</button>
     </div>
@@ -722,21 +746,24 @@ function setupGitPanelCommitHandlers(): void {
       if (statusEl) { statusEl.textContent = '提交说明不能为空。'; statusEl.className = 'settings-status error'; }
       return;
     }
+    submitBtn.dataset.pending = 'true';
     (submitBtn as HTMLButtonElement).disabled = true;
     if (statusEl) { statusEl.textContent = '正在提交…'; statusEl.className = 'settings-status'; }
     sendGitCommand('commit', { message }).then(() => {
       if (statusEl) { statusEl.textContent = '提交完成'; statusEl.className = 'settings-status success'; }
       messageEl.value = '';
       showToast('Git 提交完成');
-      requestGitStatus({ silent: true }).then(() => openGitPanel('status'));
+      openGitPanel('status');
     }).catch((error: any) => {
       if (statusEl) { statusEl.textContent = error.message || 'Git 提交失败'; statusEl.className = 'settings-status error'; }
-      (submitBtn as HTMLButtonElement).disabled = false;
+      delete submitBtn.dataset.pending;
+      syncCommitControls();
     });
   });
 }
 
 export function updateGitPanelBadge(): void {
+  if (gitState.panelOpen && gitState.activePanelView === 'commit') syncCommitControls();
   const badge = document.getElementById('git-badge');
   if (!badge) return;
   const count = resolveGitBadgeCount(gitState.status?.summary);
@@ -752,21 +779,23 @@ export function updateGitPanelBadge(): void {
  * 在批量 projects_git_status 回执到达时，把当前激活项目的最新摘要同步到顶栏徽标与 gitState，
  * 防止任务结束（例如 Agent 执行 git commit 或改文件）后侧栏已刷新但顶栏仍停留在旧数字。
  */
-export function syncCurrentGitStateFromProjectSummary(summary: ProjectGitSummary | null | undefined): void {
-  const { changed, nextStatus, shouldRefreshFiles } = mergeProjectSummaryIntoGitStatus(
+export function syncCurrentGitStateFromProjectSummary(summary: ProjectGitSummary | null | undefined, refreshFiles = true): void {
+  const { changed, nextStatus } = mergeProjectSummaryIntoGitStatus(
     gitState.status,
     summary,
     sessionState.currentCwd,
   );
-  if (!changed) return;
-
-  gitState.status = nextStatus;
-  updateGitPanelBadge();
-  _renderWorkspaceInsights?.();
-  if (gitState.panelOpen) renderGitPanel();
-
-  // 若仍有变更且文件清单可能过时（或 Git 面板正处于展开状态），静默拉取完整文件列表保持详情一致。
-  if ((shouldRefreshFiles || gitState.panelOpen) && nextStatus && sessionState.currentCwd && !gitState.loading) {
+  const viewingFiles = gitState.panelOpen && gitState.activePanelView === 'status';
+  // 每份更新的脏摘要都使旧文件列表失效，即使文件总数未变。
+  const pending = refreshFiles && nextStatus && !nextStatus.clean;
+  if (changed || pending) {
+    gitState.status = pending ? { ...nextStatus, files: [], filesPending: true } : nextStatus;
+    updateGitPanelBadge();
+    _renderWorkspaceInsights?.();
+    if (viewingFiles) renderGitPanel();
+  }
+  // 仅摘要可触发文件读取。相同计数也可能对应不同文件，其他视图保留编辑现场。
+  if (refreshFiles && viewingFiles && nextStatus && (changed || summary?.total) && sessionState.currentCwd && !gitState.loading) {
     void requestGitStatus({ silent: true });
   }
 }

@@ -48,6 +48,7 @@ import { showToast, showBrowserNotification, requestNotificationPermission, setT
 import { isMobileInputMode } from './ui/composer-focus';
 import { replyIso } from './session/reply-time';
 import { connect, send, isSocketOpen, scheduleReconnect, setupConnectionHandlers, waitForSocketOpen } from './ws/connection';
+import { createProjectGitSync } from './ui/project-git-sync';
 import { normalizeAgent, getAgentSessionStorageKey, getAgentModeStorageKey, getLastSessionForAgent, setLastSessionForAgent, getSessionMeta, cloneMessages, estimateSessionMessageWeight, estimateSessionSnapshotWeight, normalizeActiveRuntime, normalizeSessionSnapshot, touchSessionCache, invalidateSessionCache, pruneSessionCache, cacheSessionSnapshot, updateCachedSession, cacheSessionSettings, reconcileSessionCacheWithSessions, getSessionCacheDisposition, buildCachedSessionSnapshot } from './session/cache';
 import { setupMessageHandlers, setupRelaySessionUi, handleServerMessage } from './ws/handlers';
 import { setupSessionAgyPermissions } from './ui/session-agy-permissions';
@@ -84,7 +85,7 @@ import {
   findBestProjectForSession,
   focusProjectGroup, renderSessionList, highlightActiveSession, updateSessionItemLoadedMessageCount,
   setProjectSearchQuery, showSidebarContextMenu,
-  setProjectGitStatuses, updateProjectGitStatusByPath,
+  setProjectGitStatuses,
   openSidebar, closeSidebar,
   handleSidebarSwipeStart, handleSidebarSwipeMove, handleSidebarSwipeEnd, clearSidebarSwipe,
   handleSidebarResizeStart, handleSidebarResizeMove, handleSidebarResizeEnd,
@@ -895,70 +896,43 @@ function handleModeSelectionChange(mode) {
 }
 
 
-const PROJECTS_GIT_STATUS_THROTTLE_MS = 4000;
-const PROJECTS_GIT_STATUS_FORCE_THROTTLE_MS = 800;
-let lastProjectsGitStatusRequestAt = 0;
-let pendingProjectsGitStatusTimer = null;
-let pendingProjectsGitStatusForce = false;
+
+const gitSync = createProjectGitSync(() => projects, (all, changed, detail) => {
+  setProjectGitStatuses(all);
+  const id = getCurrentProjectContext()?.id;
+  if (id && changed.has(id)) syncCurrentGitStateFromProjectSummary(all[id], !detail);
+});
 let unsupportedProjectsGitStatusWs = null;
+const gitCompletions = new Map();
 
-/** 断连/重连时重置批量 Git 状态节流与降级标记，避免重连后错过首次拉取。 */
+/** 重连后允许新的服务端版本从头计数。 */
 function resetProjectsGitStatusScheduler() {
-  lastProjectsGitStatusRequestAt = 0;
-  pendingProjectsGitStatusForce = false;
+  gitSync.reset();
+  gitCompletions.clear();
   unsupportedProjectsGitStatusWs = null;
-  if (pendingProjectsGitStatusTimer !== null) {
-    window.clearTimeout(pendingProjectsGitStatusTimer);
-    pendingProjectsGitStatusTimer = null;
-  }
 }
 
-/** 标记当前 WebSocket 连接的服务端暂不支持批量 Git 状态，避免重连前反复报错。 */
+/** 旧服务端保留单项目详情通道。 */
 function markProjectsGitStatusUnsupported() {
-  unsupportedProjectsGitStatusWs = connectionState.ws || null;
-  if (pendingProjectsGitStatusTimer !== null) {
-    window.clearTimeout(pendingProjectsGitStatusTimer);
-    pendingProjectsGitStatusTimer = null;
-  }
-  pendingProjectsGitStatusForce = false;
+  unsupportedProjectsGitStatusWs = connectionState.ws;
 }
 
-/** 按节流间隔向服务端批量请求侧边栏各项目的 Git 状态摘要；窗口内强制刷新会尾随补发。 */
-function requestProjectsGitStatus(options = {}) {
-  const force = options?.force === true;
-  if (!Array.isArray(projects) || projects.length === 0) {
-    setProjectGitStatuses({});
-    return;
+/** 生命周期事件校验所有项目；任务终态与写操作只刷新受影响的工作树。 */
+function requestProjectsGitStatus(options: any = {}) {
+  gitSync.merge({}, {});
+  if (!projects.length || connectionState.ws?.readyState !== WebSocket.OPEN || unsupportedProjectsGitStatusWs === connectionState.ws) return;
+  const active = getCurrentProjectContext()?.id;
+  const meta = options.sessionId && getSessionMeta(options.sessionId);
+  const target = options.projectId || meta?.projectId
+    || (options.cwd && projects.find(p => p.path === options.cwd)?.id)
+    || (options.sessionId === sessionState.currentSessionId && active);
+  if (target && options.eventSequence != null) {
+    const key = options.sessionId + '/' + options.eventSequence;
+    if (gitCompletions.get(target) === key) return;
+    gitCompletions.set(target, key);
   }
-  if (!connectionState.ws || connectionState.ws.readyState !== WebSocket.OPEN) return;
-  if (unsupportedProjectsGitStatusWs && unsupportedProjectsGitStatusWs === connectionState.ws) return;
-
-  const now = Date.now();
-  const minInterval = force ? PROJECTS_GIT_STATUS_FORCE_THROTTLE_MS : PROJECTS_GIT_STATUS_THROTTLE_MS;
-  const elapsed = now - lastProjectsGitStatusRequestAt;
-  if (elapsed < minInterval) {
-    if (!force && pendingProjectsGitStatusTimer !== null) return;
-    pendingProjectsGitStatusForce = pendingProjectsGitStatusForce || force;
-    if (pendingProjectsGitStatusTimer !== null) {
-      window.clearTimeout(pendingProjectsGitStatusTimer);
-    }
-    const delayMs = Math.max(50, minInterval - elapsed);
-    pendingProjectsGitStatusTimer = window.setTimeout(() => {
-      pendingProjectsGitStatusTimer = null;
-      const shouldForce = pendingProjectsGitStatusForce;
-      pendingProjectsGitStatusForce = false;
-      requestProjectsGitStatus({ force: shouldForce });
-    }, delayMs);
-    return;
-  }
-
-  if (pendingProjectsGitStatusTimer !== null) {
-    window.clearTimeout(pendingProjectsGitStatusTimer);
-    pendingProjectsGitStatusTimer = null;
-  }
-  pendingProjectsGitStatusForce = false;
-  lastProjectsGitStatusRequestAt = now;
-  send({ type: 'get_projects_git_status', force });
+  send({ type: 'get_projects_git_status', requestId: nextLocalId('git-summary'), incremental: true,
+    priorityId: target || active, projectIds: target ? [target] : undefined, force: options.force === true });
 }
 
 /** 更新顶栏居中显示的当前项目名称，点击可快速定位侧边栏对应项目。 */
@@ -1887,14 +1861,9 @@ setupMessageHandlers({
   renderGitPanel: () => renderGitPanel(),
   updateGitPanelBadge: () => updateGitPanelBadge(),
   updateTopbarProjectDisplay: () => updateTopbarProjectDisplay(),
-  setProjectGitStatuses: (statuses) => setProjectGitStatuses(statuses),
-  syncCurrentProjectGitStatus: (statuses) => {
-    const project = getCurrentProjectContext();
-    if (project?.id && statuses && Object.prototype.hasOwnProperty.call(statuses, project.id)) {
-      syncCurrentGitStateFromProjectSummary(statuses[project.id]);
-    }
-  },
-  updateProjectGitStatusByPath: (input) => updateProjectGitStatusByPath(input),
+  applyGitSummaries: (msg) => gitSync.merge(msg.statuses || {}, msg.versions || {}, msg.paths),
+  reloadGitFiles: () => requestGitStatus({ silent: true }),
+  applyGitDetail: (msg) => gitSync.detail(msg),
   requestProjectsGitStatus: (opts) => requestProjectsGitStatus(opts),
   onProjectsGitStatusUnsupported: () => markProjectsGitStatusUnsupported(),
   appendError: (msg, opts) => appendError(msg, opts),

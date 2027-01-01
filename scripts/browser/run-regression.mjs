@@ -19,6 +19,7 @@ const suites = {
   'files-review-regression.js': ['files-maintenance-fixture.ts', 8135],
   'session-question-mount-regression.js': ['session-traffic-fixture.ts', 8127],
   'session-question-order-regression.js': ['session-traffic-fixture.ts', 8127],
+  'project-git-sync-regression.js': ['session-traffic-fixture.ts', 8127],
   'theme-preferences-regression.js': ['session-traffic-fixture.ts', 8127],
   'session-completion-scroll-regression.js': ['session-traffic-fixture.ts', 8127],
   'session-local-image-row-height-regression.js': ['session-traffic-fixture.ts', 8127],

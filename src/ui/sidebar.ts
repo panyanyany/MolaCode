@@ -26,7 +26,6 @@ import {
   createProjectGitBadgeElement,
   createProjectGitStatusStore,
   syncProjectGitBadgeInteractivity,
-  type ProjectGitStatusResultInput,
   type ProjectGitSummary,
 } from './sidebar-project-git';
 
@@ -111,11 +110,6 @@ const projectGitStatusStore = createProjectGitStatusStore();
 /** 批量写入项目 Git 状态并原地刷新当前 DOM 中的侧边栏徽标。 */
 export function setProjectGitStatuses(statuses: Record<string, ProjectGitSummary> | null | undefined): void {
   projectGitStatusStore.setAll(statuses, getSessionList(), _getProjects?.() || []);
-}
-
-/** 在单项目 git status 回执到达时立即同步对应侧边栏项目徽标，无需额外往返。 */
-export function updateProjectGitStatusByPath(input: ProjectGitStatusResultInput): void {
-  projectGitStatusStore.updateByStatusResult(_getProjects?.() || [], getSessionList(), input);
 }
 
 /** 设置侧边栏项目名搜索词并重渲染；空串表示不过滤。 */

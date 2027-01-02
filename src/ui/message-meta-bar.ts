@@ -1,9 +1,10 @@
+import { assistantCopyText } from './assistant-copy';
 import { replyNow } from '../session/reply-time';
 import { bindReplyClock } from './reply-clock';
 import { createMessageActionMenu } from './message-meta-actions';
 import { rebuildCurrentSession, truncateSessionForEdit } from './chat/context';
 import { buildMessageAnchor, hasMessageAnchor } from './message-anchor';
-import { logAssistantCopyResolve, logAssistantCopyWrite, logAssistantRebuildMenuClick } from './message-meta-debug';
+import { logAssistantRebuildMenuClick } from './message-meta-debug';
 import { listPendingTasks, pendingTaskLabel } from '../shared/pending-tasks';
 
 type CopyTextFn = (text: string, onCopied?: () => void, onFailed?: () => void) => void;
@@ -223,27 +224,6 @@ function createMetaBar(): { bar: HTMLDivElement; left: HTMLDivElement; right: HT
   return { bar, left, right };
 }
 
-function extractRenderedBubbleTextFromMeta(root: HTMLElement | null): string {
-  const bubble = root?.closest('.msg-bubble');
-  if (!(bubble instanceof HTMLElement)) return '';
-  const clone = bubble.cloneNode(true) as HTMLElement;
-  clone.querySelectorAll('.msg-meta-bar, .msg-actions').forEach((node) => node.remove());
-  return (clone.innerText || clone.textContent || '').trim();
-}
-
-function summarizeMetaDom(root: HTMLElement | null): Record<string, unknown> {
-  const messageRoot = root?.closest('.msg');
-  const bubble = root?.closest('.msg-bubble');
-  return {
-    hasRoot: !!root,
-    rootConnected: !!root?.isConnected,
-    messageClass: messageRoot instanceof HTMLElement ? messageRoot.className : null,
-    bubbleChildCount: bubble?.children.length || 0,
-    messageTextNodes: bubble?.querySelectorAll('.msg-text, .msg-segment-text').length || 0,
-    bubbleTextLength: bubble instanceof HTMLElement ? (bubble.innerText || bubble.textContent || '').trim().length : 0,
-  };
-}
-
 export function updateAssistantMetaLeft(bubble: HTMLElement | null, message: MessageLike | null | undefined): void {
   if (!bubble) return;
   const bar = bubble.querySelector(META_BAR_SELECTOR);
@@ -261,25 +241,8 @@ export function createAssistantMetaBar(options: AssistantMetaOptions): HTMLDivEl
   bindReplyClock(left, message?.status === 'streaming' ? () => formatAssistantMetaLeft(message) : null);
   right.appendChild(createMessageActionMenu({
     copyText: options.copyText,
-    text: extractCopyText(options.message),
-    resolveText: (wrap) => {
-      const renderedText = extractRenderedBubbleTextFromMeta(wrap);
-      const cachedText = extractCopyText(options.message);
-      logAssistantCopyResolve(options.message, {
-        domTextLength: renderedText.length,
-        cachedTextLength: cachedText.length,
-        domEqualsCached: renderedText === cachedText,
-        domPreview: renderedText.slice(0, 240),
-        domTail: renderedText.slice(-240),
-        cachedPreview: cachedText.slice(0, 240),
-        cachedTail: cachedText.slice(-240),
-        ...summarizeMetaDom(wrap),
-      });
-      return renderedText;
-    },
-    logCopy: (payload) => {
-      logAssistantCopyWrite(options.message, payload);
-    },
+    text: '',
+    resolveText: (wrap, format) => assistantCopyText(wrap.closest('.msg-bubble'), format),
   }));
 
   return bar;

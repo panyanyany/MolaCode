@@ -124,11 +124,6 @@ export function logSessionDebug(event: string, payload: unknown = {}): void {
   appendDebugLog('connection-efficiency', event, payload);
 }
 
-export function logAssistantCopyDebug(event: string, payload: unknown = {}): void {
-  void event;
-  void payload;
-}
-
 export function logAssistantRebuildDebug(event: string, payload: unknown = {}): void {
   void event;
   void payload;

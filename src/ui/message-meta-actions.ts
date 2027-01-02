@@ -1,15 +1,10 @@
-type CopyTextFn = (text: string, onCopied?: () => void, onFailed?: () => void) => void;
-type LogCopyFn = ((payload: {
-  sourceTextLength: number;
-  sourceTextPreview: string;
-  sourceTextTail: string;
-}) => void) | null;
+import type { CopyFormat } from './assistant-copy';
 
+type CopyTextFn = (text: string, onCopied?: () => void, onFailed?: () => void) => void;
 type ActionMenuOptions = {
   copyText: CopyTextFn;
   text: string;
-  resolveText?: ((wrap: HTMLDivElement) => string) | null;
-  logCopy?: LogCopyFn;
+  resolveText?: ((wrap: HTMLDivElement, format: CopyFormat) => string) | null;
   onRebuildSession?: (() => void) | null;
   onTruncateSessionForEdit?: (() => void) | null;
 };
@@ -71,27 +66,30 @@ export function createMessageActionMenu(options: ActionMenuOptions): HTMLDivElem
   menu.hidden = true;
   attachMenuRoot(wrap, trigger, menu);
 
-  const copyButton = createItem('复制', '复制消息', !(options.text || typeof options.resolveText === 'function'), () => {
-    const resolvedText = (typeof options.resolveText === 'function' ? options.resolveText(wrap) : options.text).trim();
-    if (!resolvedText) return;
-    options.logCopy?.({
-      sourceTextLength: resolvedText.length,
-      sourceTextPreview: resolvedText.slice(0, 240),
-      sourceTextTail: resolvedText.slice(-240),
+  // 助手回复提供两种格式，用户消息沿用原有的单项复制。
+  function addCopyItem(label: string, format: CopyFormat, ariaLabel = label): void {
+    let resetTimer: number | undefined;
+    // 连续点击始终恢复原始格式名。
+    function feedback(text: string): void {
+      window.clearTimeout(resetTimer);
+      copyButton.textContent = text;
+      resetTimer = window.setTimeout(() => { copyButton.textContent = label; }, COPY_RESET_MS);
+    }
+    const copyButton = createItem(label, ariaLabel, !(options.text || options.resolveText), () => {
+      const resolvedText = options.resolveText?.(wrap, format) ?? options.text.trim();
+      if (!resolvedText) return;
+      options.copyText(resolvedText, () => feedback('已复制'), () => feedback('复制失败'));
+      menu.hidden = true;
+      trigger.setAttribute('aria-expanded', 'false');
     });
-    const original = copyButton.textContent || '复制';
-    options.copyText(resolvedText, () => {
-      copyButton.textContent = '已复制';
-      window.setTimeout(() => { copyButton.textContent = original; }, COPY_RESET_MS);
-    }, () => {
-      copyButton.textContent = '复制失败';
-      window.setTimeout(() => { copyButton.textContent = original; }, COPY_RESET_MS);
-    });
-    menu.hidden = true;
-    trigger.setAttribute('aria-expanded', 'false');
-  });
-
-  menu.appendChild(copyButton);
+    menu.appendChild(copyButton);
+  }
+  if (options.resolveText) {
+    addCopyItem('复制纯文本', 'plain');
+    addCopyItem('复制 Markdown', 'markdown');
+  } else {
+    addCopyItem('复制', 'plain', '复制消息');
+  }
   if (typeof options.onRebuildSession === 'function') {
     const rebuildButton = createItem('重建会话', '重建会话', false, () => {
       options.onRebuildSession?.();
